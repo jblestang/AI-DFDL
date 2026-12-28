@@ -42,6 +42,38 @@ use dfdl_infoset::value::DfdlValue;
 use dfdl_types::error::{DFDLError, DFDLResult};
 
 /// Compiled XML Schema simple-type constraining facets and DFDL representation mappings.
+/// Pre-parsed numeric bounds and coerced enumeration values for hot facet validation (`Lot S4`).
+#[derive(Debug, Clone, Default)]
+pub struct CompiledFacetCache {
+    /// Pre-parsed `xs:minInclusive` as `i128`.
+    pub min_inclusive_i128: Option<i128>,
+    /// Pre-parsed `xs:maxInclusive` as `i128`.
+    pub max_inclusive_i128: Option<i128>,
+    /// Pre-parsed `xs:minExclusive` as `i128`.
+    pub min_exclusive_i128: Option<i128>,
+    /// Pre-parsed `xs:maxExclusive` as `i128`.
+    pub max_exclusive_i128: Option<i128>,
+    /// Pre-parsed `xs:minInclusive` as `f32`.
+    pub min_inclusive_f32: Option<f32>,
+    /// Pre-parsed `xs:maxInclusive` as `f32`.
+    pub max_inclusive_f32: Option<f32>,
+    /// Pre-parsed `xs:minExclusive` as `f32`.
+    pub min_exclusive_f32: Option<f32>,
+    /// Pre-parsed `xs:maxExclusive` as `f32`.
+    pub max_exclusive_f32: Option<f32>,
+    /// Pre-parsed `xs:minInclusive` as `f64`.
+    pub min_inclusive_f64: Option<f64>,
+    /// Pre-parsed `xs:maxInclusive` as `f64`.
+    pub max_inclusive_f64: Option<f64>,
+    /// Pre-parsed `xs:minExclusive` as `f64`.
+    pub min_exclusive_f64: Option<f64>,
+    /// Pre-parsed `xs:maxExclusive` as `f64`.
+    pub max_exclusive_f64: Option<f64>,
+    /// Pre-coerced typed enumeration values when lowered with a numeric/boolean simple type.
+    pub typed_enumeration: Option<alloc::boxed::Box<[DfdlValue]>>,
+}
+
+/// Collection of XSD simple-type facets and `dfdlx:repValues` mappings lowered from a schema type.
 ///
 /// Instances are constructed during schema compilation by merging base simple-type restrictions
 /// with derived `xs:restriction` facets and optional `xs:union` member definitions. All runtime
@@ -118,6 +150,9 @@ pub struct SimpleTypeFacets {
     /// Validation succeeds only if at least one member's `SimpleTypeFacets` accepts the value
     /// in addition to any facets defined directly on the union restriction itself.
     pub union_members: Vec<SimpleTypeFacets>,
+    /// Boxed pre-parsed numeric bounds and coerced enumeration values (`Lot S4`).
+    /// Excluded from `PartialEq`/`Eq` so uncompiled and precompiled facets compare equal.
+    pub compiled_cache: Option<alloc::boxed::Box<CompiledFacetCache>>,
 }
 
 /// Compares two `SimpleTypeFacets` structurally by facet specifications, ignoring
@@ -159,6 +194,74 @@ impl PartialEq for SimpleTypeFacets {
 impl Eq for SimpleTypeFacets {}
 
 impl SimpleTypeFacets {
+    /// Pre-parses numeric ordering bounds and coerces numeric/boolean `xs:enumeration` values
+    /// into [`Self::compiled_cache`] (recursing into `union_members`) (`Lot S4`).
+    pub fn compile_cache_for_type(&mut self, simple_type: Option<dfdl_infoset::DfdlSimpleType>) {
+        let parse_i128 = |s: &Option<String>| {
+            s.as_deref()
+                .map(str::trim)
+                .map(|t| t.strip_prefix('+').unwrap_or(t))
+                .and_then(|t| t.parse::<i128>().ok())
+        };
+        let has_bounds = self.min_inclusive.is_some()
+            || self.max_inclusive.is_some()
+            || self.min_exclusive.is_some()
+            || self.max_exclusive.is_some();
+        let typed_enumeration = simple_type
+            .filter(|st| {
+                !self.enumeration.is_empty()
+                    && (st.is_numeric() || *st == dfdl_infoset::DfdlSimpleType::Boolean)
+            })
+            .and_then(|st| {
+                let mut out = Vec::with_capacity(self.enumeration.len());
+                for raw in &self.enumeration {
+                    let t = raw.trim();
+                    let val = match st {
+                        dfdl_infoset::DfdlSimpleType::Boolean => match t {
+                            "true" | "1" => DfdlValue::Boolean(true),
+                            "false" | "0" => DfdlValue::Boolean(false),
+                            _ => return None,
+                        },
+                        dfdl_infoset::DfdlSimpleType::Float => {
+                            DfdlValue::Float(parse_bound_f32(t)?)
+                        }
+                        dfdl_infoset::DfdlSimpleType::Double => {
+                            DfdlValue::Double(parse_bound_f64(t)?)
+                        }
+                        dfdl_infoset::DfdlSimpleType::Decimal => {
+                            DfdlValue::Decimal(String::from(t))
+                        }
+                        _ => {
+                            let clean = t.strip_prefix('+').unwrap_or(t);
+                            DfdlValue::Long(i64::try_from(clean.parse::<i128>().ok()?).ok()?)
+                        }
+                    };
+                    out.push(val);
+                }
+                Some(out.into_boxed_slice())
+            });
+        if has_bounds || typed_enumeration.is_some() {
+            self.compiled_cache = Some(alloc::boxed::Box::new(CompiledFacetCache {
+                min_inclusive_i128: parse_i128(&self.min_inclusive),
+                max_inclusive_i128: parse_i128(&self.max_inclusive),
+                min_exclusive_i128: parse_i128(&self.min_exclusive),
+                max_exclusive_i128: parse_i128(&self.max_exclusive),
+                min_inclusive_f32: self.min_inclusive.as_deref().and_then(parse_bound_f32),
+                max_inclusive_f32: self.max_inclusive.as_deref().and_then(parse_bound_f32),
+                min_exclusive_f32: self.min_exclusive.as_deref().and_then(parse_bound_f32),
+                max_exclusive_f32: self.max_exclusive.as_deref().and_then(parse_bound_f32),
+                min_inclusive_f64: self.min_inclusive.as_deref().and_then(parse_bound_f64),
+                max_inclusive_f64: self.max_inclusive.as_deref().and_then(parse_bound_f64),
+                min_exclusive_f64: self.min_exclusive.as_deref().and_then(parse_bound_f64),
+                max_exclusive_f64: self.max_exclusive.as_deref().and_then(parse_bound_f64),
+                typed_enumeration,
+            }));
+        }
+        for member in &mut self.union_members {
+            member.compile_cache_for_type(simple_type);
+        }
+    }
+
     /// Checks whether `val` satisfies all defined facets.
     ///
     /// # Arguments
@@ -357,11 +460,34 @@ impl SimpleTypeFacets {
         // Evaluate `xs:enumeration` if any allowed values are configured.
         if !self.enumeration.is_empty() {
             let is_string_ty = matches!(val, DfdlValue::String(_));
-            // At least one enumeration entry must match in XSD value space.
-            let matched = self
-                .enumeration
-                .iter()
-                .any(|e| enumeration_value_matches(val, str_rep, e));
+            // At least one enumeration entry must match in XSD value space (using pre-coerced cache when present).
+            let matched = if let Some(typed_enum) = self
+                .compiled_cache
+                .as_deref()
+                .and_then(|c| c.typed_enumeration.as_deref())
+            {
+                typed_enum.iter().any(|ev| match (val, ev) {
+                    (DfdlValue::Boolean(a), DfdlValue::Boolean(b)) => a == b,
+                    (DfdlValue::Float(a), DfdlValue::Float(b)) => {
+                        (a.is_nan() && b.is_nan()) || a == b
+                    }
+                    (DfdlValue::Double(a), DfdlValue::Double(b)) => {
+                        (a.is_nan() && b.is_nan()) || a == b
+                    }
+                    (DfdlValue::Decimal(a), DfdlValue::Decimal(b)) => {
+                        dfdl_core::util::cmp_decimal_str_arbitrary(a.trim(), b.trim())
+                            == Some(core::cmp::Ordering::Equal)
+                    }
+                    _ => match (val.as_i128(), ev.as_i128()) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => false,
+                    },
+                })
+            } else {
+                self.enumeration
+                    .iter()
+                    .any(|e| enumeration_value_matches(val, str_rep, e))
+            };
             if !matched {
                 // Preserve leading/trailing whitespace in diagnostics for strings, trim for scalars.
                 let pipe_joined = self.enumeration.join("|");
@@ -595,11 +721,20 @@ impl SimpleTypeFacets {
                 String::from(t)
             }
         };
+        let cache = self.compiled_cache.as_deref();
         // Returns `None` if `raw` cannot be parsed as a bound, `Some(None)` if incomparable (`NaN`),
         // or `Some(Some(ord))` for the ordering of `val` relative to the parsed bound.
-        let cmp_bound = |raw: &str| -> Option<Option<core::cmp::Ordering>> {
+        let cmp_bound = |idx: usize, raw: &str| -> Option<Option<core::cmp::Ordering>> {
             let clean = raw.trim().strip_prefix('+').unwrap_or(raw.trim());
             if let Some(iv) = int_val_opt {
+                if let Some(bi) = cache.and_then(|c| match idx {
+                    0 => c.min_inclusive_i128,
+                    1 => c.max_inclusive_i128,
+                    2 => c.min_exclusive_i128,
+                    _ => c.max_exclusive_i128,
+                }) {
+                    return Some(Some(iv.cmp(&bi)));
+                }
                 if let Ok(bi) = clean.parse::<i128>() {
                     return Some(Some(iv.cmp(&bi)));
                 }
@@ -615,10 +750,26 @@ impl SimpleTypeFacets {
                 }
             }
             if let Some(fv) = float_val_opt {
-                return parse_bound_f32(raw).map(|bf| fv.partial_cmp(&bf));
+                let bf_opt = cache
+                    .and_then(|c| match idx {
+                        0 => c.min_inclusive_f32,
+                        1 => c.max_inclusive_f32,
+                        2 => c.min_exclusive_f32,
+                        _ => c.max_exclusive_f32,
+                    })
+                    .or_else(|| parse_bound_f32(raw));
+                return bf_opt.map(|bf| fv.partial_cmp(&bf));
             }
+            let b_opt = cache
+                .and_then(|c| match idx {
+                    0 => c.min_inclusive_f64,
+                    1 => c.max_inclusive_f64,
+                    2 => c.min_exclusive_f64,
+                    _ => c.max_exclusive_f64,
+                })
+                .or_else(|| parse_bound_f64(raw));
             // Preserve NaN incomparability (`Some(None)`) so min/max facet checks reject NaN.
-            parse_bound_f64(raw).map(|b| num.partial_cmp(&b))
+            b_opt.map(|b| num.partial_cmp(&b))
         };
 
         // Table of `(facet_name, bound_opt, inclusive, rejected_ordering)` evaluated uniformly.
@@ -648,7 +799,9 @@ impl SimpleTypeFacets {
                 core::cmp::Ordering::Greater,
             ),
         ];
-        for (facet_name, bound_opt, inclusive, rejected_ord) in bounds {
+        for (idx, (facet_name, bound_opt, inclusive, rejected_ord)) in
+            bounds.into_iter().enumerate()
+        {
             let Some(ref bound_raw) = *bound_opt else {
                 continue;
             };
@@ -656,7 +809,7 @@ impl SimpleTypeFacets {
             let ok_ord = |ord: core::cmp::Ordering| {
                 ord != rejected_ord && (inclusive || ord != core::cmp::Ordering::Equal)
             };
-            match cmp_bound(bound_raw) {
+            match cmp_bound(idx, bound_raw) {
                 Some(Some(ord)) if ok_ord(ord) => {}
                 Some(_) => {
                     // Covers both out-of-range ordering and `Some(None)` (`NaN` comparison).

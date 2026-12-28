@@ -385,6 +385,10 @@ pub enum SemanticTermKind {
         simple_type: DfdlSimpleType,
         /// Whether `nillable="true"` is declared on the element.
         is_nillable: bool,
+        /// Precomputed effective `TextTrimKind` for this simple element (`Lot S5`).
+        effective_trim_kind: crate::types::TextTrimKind,
+        /// Precomputed effective `TextJustification` for this simple element (`Lot S5`).
+        effective_justification: crate::types::TextJustification,
         /// Optional XSD `default` value boxed to keep `SemanticTermKind` enum size compact.
         default_value: Option<alloc::boxed::Box<dfdl_infoset::DfdlValue>>,
         /// Physical wire codec plan with dynamic property expressions bound to `ExprId` handles.
@@ -415,7 +419,26 @@ pub enum SemanticTermKind {
     GroupRef(ResolvedGroupRef),
 }
 
-/// Boxed container for cold precomputed tables (`P1`–`P5`) kept off [`SemanticSchema`]
+/// Lookup key for pre-encoded static unparse delimiters (`Lot S3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EncodedUnparseDelimKey {
+    /// Interned static delimiter ID.
+    pub delim_id: StaticDelimId,
+    /// Interned character encoding ID.
+    pub encoding_id: EncodingId,
+    /// Canonical `outputNewLine` tag (`0` = LF, `1` = CRLF, `2` = CR, `3` = NEL, `4` = LS).
+    pub nl_kind: u8,
+    /// `true` when `dfdl:encodingErrorPolicy="error"`.
+    pub strict_policy: bool,
+}
+
+/// Pre-encoded byte sequence for a static delimiter (`Lot S3`).
+///
+/// Unparse-time encoding errors (e.g. `UnmappableCharacterException`) are omitted from the table
+/// so the runtime unparser raises the exact `DFDLErrorKind::Unparse`.
+pub type EncodedUnparseDelimResult = alloc::boxed::Box<[u8]>;
+
+/// Boxed container for cold precomputed tables (`P1`–`P5`, `Lot S3`) kept off [`SemanticSchema`]
 /// inline fields so `size_of::<SemanticSchema>()` stays well within its `<= 600` byte budget.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct SemanticColdTables {
@@ -424,6 +447,8 @@ pub(crate) struct SemanticColdTables {
         (StaticDelimId, EncodingId),
         alloc::sync::Arc<crate::common::CompiledDelimiter>,
     )>,
+    /// Sorted pool of pre-encoded static unparse delimiter bytes (`Lot S3`).
+    pub(crate) encoded_unparse_delims: Vec<(EncodedUnparseDelimKey, EncodedUnparseDelimResult)>,
     /// Per-`NodeId` reachable non-hidden element `QName`s for container groups (`P2`).
     pub(crate) term_reachable_qnames: Vec<Option<alloc::boxed::Box<[QName]>>>,
     /// Sorted cold table of lazily raised static Schema Definition Errors (`P5`).
@@ -475,6 +500,8 @@ pub struct SemanticSchemaParts {
         (StaticDelimId, EncodingId),
         alloc::sync::Arc<crate::common::CompiledDelimiter>,
     )>,
+    /// Sorted pool of pre-encoded static unparse delimiter bytes (`Lot S3`).
+    pub encoded_unparse_delims: Vec<(EncodedUnparseDelimKey, EncodedUnparseDelimResult)>,
     /// Deduplicated rare operational framing plans indexed by [`FramingPlan::extended_framing_id`](crate::semantic::framing::FramingPlan::extended_framing_id).
     pub extended_framing: Vec<ExtendedFramingPlan>,
     /// Deduplicated cold `dfdl:property()` introspection pool indexed by `term_introspection_ids`.
@@ -662,11 +689,13 @@ impl SemanticSchema {
     #[must_use]
     pub fn from_parts(parts: SemanticSchemaParts) -> Self {
         let has_cold = !parts.encoded_delims.is_empty()
+            || !parts.encoded_unparse_delims.is_empty()
             || !parts.term_reachable_qnames.is_empty()
             || !parts.term_deferred_sdes.is_empty();
         let cold_tables = has_cold.then(|| {
             alloc::boxed::Box::new(SemanticColdTables {
                 encoded_delims: parts.encoded_delims,
+                encoded_unparse_delims: parts.encoded_unparse_delims,
                 term_reachable_qnames: parts.term_reachable_qnames,
                 term_deferred_sdes: parts.term_deferred_sdes,
             })

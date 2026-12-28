@@ -144,8 +144,12 @@ impl<'a> ParserEngine<'a> {
                 None if term.framing.initiator.is_none() => (None, true),
                 None => {
                     // Dynamic initiator expression: evaluate at runtime and validate `%ES;` tokens.
-                    let evaluated =
-                        self.evaluate_delim_sir_cow(term, "initiator", None, builder)?;
+                    let evaluated = self.evaluate_delim_sir_cow(
+                        term,
+                        dfdl_sir::semantic::DynamicPropertyKey::Initiator,
+                        None,
+                        builder,
+                    )?;
                     let is_empty_init = evaluated.is_empty()
                         || evaluated
                             .split_whitespace()
@@ -186,7 +190,12 @@ impl<'a> ParserEngine<'a> {
             let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
             let eval_term = if !term.framing.terminator.is_none() {
                 let evaluated = self
-                    .evaluate_delim_sir_cow(term, "terminator", static_term, builder)?
+                    .evaluate_delim_sir_cow(
+                        term,
+                        dfdl_sir::semantic::DynamicPropertyKey::Terminator,
+                        static_term,
+                        builder,
+                    )?
                     .into_owned();
                 if evaluated.is_empty() {
                     None

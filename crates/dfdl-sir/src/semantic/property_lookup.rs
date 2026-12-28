@@ -177,6 +177,7 @@ impl SemanticSchema {
     ) -> Option<&dfdl_core::expr::ast::ExprAst> {
         // Reject QName-prefixed names early; only unprefixed DFDL property names match.
         // Parse against the canonical `PropertyKey` table; unknown keys return `None`.
+        use crate::semantic::DynamicPropertyKey;
         let key = (!prop_name.contains(':'))
             .then(|| PropertyKey::parse(prop_name))
             .flatten()?;
@@ -184,64 +185,74 @@ impl SemanticSchema {
         let pi = self.term_property_introspection(term_id);
         match key {
             // Dynamic byte order (`{ expr }` evaluating to `"bigEndian"` / `"littleEndian"`, DFDL §11).
-            PropertyKey::ByteOrder => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("byteOrder"))
-            }
+            PropertyKey::ByteOrder => self.term_expr_ast(
+                term_id,
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::ByteOrder),
+            ),
             // Dynamic character encoding (`{ expr }` evaluating to an encoding name, DFDL §11.1).
-            PropertyKey::Encoding => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("encoding"))
-            }
+            PropertyKey::Encoding => self.term_expr_ast(
+                term_id,
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::Encoding),
+            ),
             // Dynamic line-ending specification (`{ expr }` for `dfdl:outputNewLine`, DFDL §12.2).
-            PropertyKey::OutputNewLine => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("outputNewLine"))
-            }
+            PropertyKey::OutputNewLine => self.term_expr_ast(
+                term_id,
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::OutputNewLine),
+            ),
             // Dynamic explicit length expression (`{ expr }` in `lengthUnits`, DFDL §12.3.1).
             PropertyKey::Length => self.term_expr_ast(term_id, ExprOrigin::Length),
             // Dynamic array element count expression (`{ expr }` under `occursCountKind="expression"`, DFDL §16.1).
             PropertyKey::OccursCount => self.term_expr_ast(term_id, ExprOrigin::OccursCount),
             // Dynamic initiator delimiter expression (DFDL §12.2).
-            PropertyKey::Initiator => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("initiator"))
-            }
+            PropertyKey::Initiator => self.term_expr_ast(
+                term_id,
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::Initiator),
+            ),
             // Dynamic terminator delimiter expression (DFDL §12.2).
-            PropertyKey::Terminator => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("terminator"))
-            }
+            PropertyKey::Terminator => self.term_expr_ast(
+                term_id,
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::Terminator),
+            ),
             // Dynamic sequence separator delimiter expression (DFDL §14.2.1).
-            PropertyKey::Separator => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("separator"))
-            }
+            PropertyKey::Separator => self.term_expr_ast(
+                term_id,
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::Separator),
+            ),
             // Dynamic text number decimal separator character/string (DFDL §13.6).
             PropertyKey::TextStandardDecimalSeparator => self.term_expr_ast(
                 term_id,
-                ExprOrigin::DynamicProperty("textStandardDecimalSeparator"),
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::TextStandardDecimalSeparator),
             ),
             // Dynamic text number grouping separator character/string (DFDL §13.6).
             PropertyKey::TextStandardGroupingSeparator => self.term_expr_ast(
                 term_id,
-                ExprOrigin::DynamicProperty("textStandardGroupingSeparator"),
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::TextStandardGroupingSeparator),
             ),
             // Dynamic text number exponent marker string (DFDL §13.6).
             PropertyKey::TextStandardExponentRep => self.term_expr_ast(
                 term_id,
-                ExprOrigin::DynamicProperty("textStandardExponentRep"),
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::TextStandardExponentRep),
             ),
             // Dynamic text boolean `true` representation token (DFDL §13.10).
-            PropertyKey::TextBooleanTrueRep => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("textBooleanTrueRep"))
-            }
+            PropertyKey::TextBooleanTrueRep => self.term_expr_ast(
+                term_id,
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::TextBooleanTrueRep),
+            ),
             // Dynamic text boolean `false` representation token (DFDL §13.10).
-            PropertyKey::TextBooleanFalseRep => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("textBooleanFalseRep"))
-            }
+            PropertyKey::TextBooleanFalseRep => self.term_expr_ast(
+                term_id,
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::TextBooleanFalseRep),
+            ),
             // Dynamic BCP-47 calendar locale tag (DFDL §13.11).
-            PropertyKey::CalendarLanguage => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("calendarLanguage"))
-            }
+            PropertyKey::CalendarLanguage => self.term_expr_ast(
+                term_id,
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::CalendarLanguage),
+            ),
             // Dynamic binary float format (`"ieee"` vs `"ibm390Hex"`, DFDL §13.8).
-            PropertyKey::BinaryFloatRep => {
-                self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("binaryFloatRep"))
-            }
+            PropertyKey::BinaryFloatRep => self.term_expr_ast(
+                term_id,
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::BinaryFloatRep),
+            ),
             // Gate `inputValueCalc` AST lookup on `input_value_calc_is_expr` so literal/non-AST fallbacks return `None`.
             PropertyKey::InputValueCalc => pi
                 .is_some_and(|p| p.input_value_calc_is_expr)
@@ -257,20 +268,26 @@ impl SemanticSchema {
                 self.term_expr_ast(term_id, ExprOrigin::ChoiceDispatchKey)
             }
             // Dynamic `escapeCharacter` (DFDL §13.2.1): check `CompiledEscapeScheme` pool first,
-            // then fall back to `ExprOrigin::EscapeScheme("escapeCharacter")` in `TermExprPlan`.
+            // then fall back to `ExprOrigin::DynamicProperty(EscapeCharacter)` in `TermExprPlan`.
             PropertyKey::EscapeCharacter => self
                 .term_escape_scheme(term_id)
                 .and_then(|s| s.escape_character_ast.as_deref())
                 .or_else(|| {
-                    self.term_expr_ast(term_id, ExprOrigin::EscapeScheme("escapeCharacter"))
+                    self.term_expr_ast(
+                        term_id,
+                        ExprOrigin::DynamicProperty(DynamicPropertyKey::EscapeCharacter),
+                    )
                 }),
             // Dynamic `escapeEscapeCharacter` (DFDL §13.2.1): check `CompiledEscapeScheme` pool first,
-            // then fall back to `ExprOrigin::EscapeScheme("escapeEscapeCharacter")` in `TermExprPlan`.
+            // then fall back to `ExprOrigin::DynamicProperty(EscapeEscapeCharacter)` in `TermExprPlan`.
             PropertyKey::EscapeEscapeCharacter => self
                 .term_escape_scheme(term_id)
                 .and_then(|s| s.escape_escape_character_ast.as_deref())
                 .or_else(|| {
-                    self.term_expr_ast(term_id, ExprOrigin::EscapeScheme("escapeEscapeCharacter"))
+                    self.term_expr_ast(
+                        term_id,
+                        ExprOrigin::DynamicProperty(DynamicPropertyKey::EscapeEscapeCharacter),
+                    )
                 }),
             // All remaining properties are static-only or unsupported for AST evaluation.
             _ => None,
@@ -294,28 +311,8 @@ impl SemanticSchema {
             "inputValueCalc" => Some(ExprOrigin::InputValueCalc),
             "outputValueCalc" => Some(ExprOrigin::OutputValueCalc),
             "choiceDispatchKey" => Some(ExprOrigin::ChoiceDispatchKey),
-            "escapeCharacter" => Some(ExprOrigin::EscapeScheme("escapeCharacter")),
-            "escapeEscapeCharacter" => Some(ExprOrigin::EscapeScheme("escapeEscapeCharacter")),
-            "byteOrder" => Some(ExprOrigin::DynamicProperty("byteOrder")),
-            "encoding" => Some(ExprOrigin::DynamicProperty("encoding")),
-            "outputNewLine" => Some(ExprOrigin::DynamicProperty("outputNewLine")),
-            "initiator" => Some(ExprOrigin::DynamicProperty("initiator")),
-            "terminator" => Some(ExprOrigin::DynamicProperty("terminator")),
-            "separator" => Some(ExprOrigin::DynamicProperty("separator")),
-            "textStandardDecimalSeparator" => {
-                Some(ExprOrigin::DynamicProperty("textStandardDecimalSeparator"))
-            }
-            "textStandardGroupingSeparator" => {
-                Some(ExprOrigin::DynamicProperty("textStandardGroupingSeparator"))
-            }
-            "textStandardExponentRep" => {
-                Some(ExprOrigin::DynamicProperty("textStandardExponentRep"))
-            }
-            "textBooleanTrueRep" => Some(ExprOrigin::DynamicProperty("textBooleanTrueRep")),
-            "textBooleanFalseRep" => Some(ExprOrigin::DynamicProperty("textBooleanFalseRep")),
-            "calendarLanguage" => Some(ExprOrigin::DynamicProperty("calendarLanguage")),
-            "binaryFloatRep" => Some(ExprOrigin::DynamicProperty("binaryFloatRep")),
-            _ => None,
+            other => crate::semantic::DynamicPropertyKey::from_dfdl_name(other)
+                .map(ExprOrigin::DynamicProperty),
         };
         if let Some(orig) = origin {
             if let Some(err) = self.term_expr_deferred_error(term_id, orig) {
@@ -530,47 +527,44 @@ impl SemanticSchema {
             }
             // Initiator delimiter: resolve static pool entry, dynamic raw expression, or explicit `""`
             // (distinguishing explicit empty `initiator=""` via `initiator_defined` from unset -> SDE).
-            PropertyKey::Initiator => match framing.initiator {
-                // Borrow raw delimiter specification from the static delimiter pool.
-                DelimiterKind::Static(sd_id) => self
-                    .static_delim(sd_id)
-                    .map(|sd| Cow::Borrowed(sd.raw.as_ref()))
-                    .ok_or_else(sde),
-                // Borrow raw `{ expr }` source text from cold introspection metadata.
-                DelimiterKind::Dynamic => pi
-                    .and_then(|p| p.initiator_dyn_raw.as_deref())
-                    .map(Cow::Borrowed)
-                    .ok_or_else(sde),
-                // Return `""` only if `initiator=""` was explicitly declared; otherwise SDE.
-                DelimiterKind::None => {
-                    if framing.initiator_defined {
-                        Ok(Cow::Borrowed(""))
-                    } else {
-                        Err(sde())
+            PropertyKey::Initiator => {
+                if let Some(raw) = pi.and_then(|p| p.initiator_dyn_raw.as_deref()) {
+                    return Ok(Cow::Borrowed(raw));
+                }
+                match framing.initiator {
+                    DelimiterKind::Static(sd_id) => self
+                        .static_delim(sd_id)
+                        .map(|sd| Cow::Borrowed(sd.raw.as_ref()))
+                        .ok_or_else(sde),
+                    DelimiterKind::Dynamic => Err(sde()),
+                    DelimiterKind::None => {
+                        if framing.initiator_defined {
+                            Ok(Cow::Borrowed(""))
+                        } else {
+                            Err(sde())
+                        }
                     }
                 }
-            },
-            // Terminator delimiter: same static / dynamic / explicit-empty vs unset distinction.
-            PropertyKey::Terminator => match framing.terminator {
-                // Borrow raw delimiter specification from the static delimiter pool.
-                DelimiterKind::Static(sd_id) => self
-                    .static_delim(sd_id)
-                    .map(|sd| Cow::Borrowed(sd.raw.as_ref()))
-                    .ok_or_else(sde),
-                // Borrow raw `{ expr }` source text from cold introspection metadata.
-                DelimiterKind::Dynamic => pi
-                    .and_then(|p| p.terminator_dyn_raw.as_deref())
-                    .map(Cow::Borrowed)
-                    .ok_or_else(sde),
-                // Return `""` only if `terminator=""` was explicitly declared; otherwise SDE.
-                DelimiterKind::None => {
-                    if framing.terminator_defined {
-                        Ok(Cow::Borrowed(""))
-                    } else {
-                        Err(sde())
+            }
+            PropertyKey::Terminator => {
+                if let Some(raw) = pi.and_then(|p| p.terminator_dyn_raw.as_deref()) {
+                    return Ok(Cow::Borrowed(raw));
+                }
+                match framing.terminator {
+                    DelimiterKind::Static(sd_id) => self
+                        .static_delim(sd_id)
+                        .map(|sd| Cow::Borrowed(sd.raw.as_ref()))
+                        .ok_or_else(sde),
+                    DelimiterKind::Dynamic => Err(sde()),
+                    DelimiterKind::None => {
+                        if framing.terminator_defined {
+                            Ok(Cow::Borrowed(""))
+                        } else {
+                            Err(sde())
+                        }
                     }
                 }
-            },
+            }
             // Whether missing final terminator at EOF is permitted (`"yes"` / `"no"`).
             PropertyKey::DocumentFinalTerminatorCanBeMissing => {
                 Ok(yes_no(framing.document_final_terminator_can_be_missing))
@@ -584,8 +578,9 @@ impl SemanticSchema {
                 Ok(Cow::Borrowed(framing.empty_element_parse_policy.as_str()))
             }
             // Output newline entity/string specification; only present in `ExtendedFramingPlan` when set.
-            PropertyKey::OutputNewLine => ext
-                .and_then(|e| e.output_new_line.as_deref())
+            PropertyKey::OutputNewLine => pi
+                .and_then(|p| p.dyn_prop_raw(super::DynamicPropertyKey::OutputNewLine))
+                .or_else(|| ext.and_then(|e| e.output_new_line.as_deref()))
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
 
@@ -701,19 +696,22 @@ impl SemanticSchema {
                     .as_str(),
             )),
             // Single escape character or `{ expr }` text; SDE when absent or scheme uses `escapeBlock`.
-            PropertyKey::EscapeCharacter => self
-                .term_escape_scheme(term_id)
-                .ok_or_else(sde)?
-                .escape_character
-                .as_deref()
+            PropertyKey::EscapeCharacter => pi
+                .and_then(|p| p.dyn_prop_raw(super::DynamicPropertyKey::EscapeCharacter))
+                .or(self
+                    .term_escape_scheme(term_id)
+                    .ok_or_else(sde)?
+                    .escape_character
+                    .as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
-            // Escape-the-escape character or `{ expr }` text; SDE if not declared on the scheme.
-            PropertyKey::EscapeEscapeCharacter => self
-                .term_escape_scheme(term_id)
-                .ok_or_else(sde)?
-                .escape_escape_character
-                .as_deref()
+            PropertyKey::EscapeEscapeCharacter => pi
+                .and_then(|p| p.dyn_prop_raw(super::DynamicPropertyKey::EscapeEscapeCharacter))
+                .or(self
+                    .term_escape_scheme(term_id)
+                    .ok_or_else(sde)?
+                    .escape_escape_character
+                    .as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
             // Opening block delimiter for `escapeKind="escapeBlock"`; SDE if absent.
@@ -805,20 +803,25 @@ impl SemanticSchema {
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
             // Decimal separator defaults to `"."` when `text_fmt` is default-elided (DFDL §13.6).
-            PropertyKey::TextStandardDecimalSeparator => {
-                Ok(Cow::Borrowed(text_fmt.map_or(".", |t| {
-                    t.text_standard_decimal_separator.as_str()
-                })))
-            }
-            // Grouping separator defaults to `","` when `text_fmt` is default-elided (DFDL §13.6).
-            PropertyKey::TextStandardGroupingSeparator => {
-                Ok(Cow::Borrowed(text_fmt.map_or(",", |t| {
-                    t.text_standard_grouping_separator.as_str()
-                })))
-            }
-            // Exponent indicator string or `{ expr }` (for example `"E"`, DFDL §13.6); SDE if unset.
-            PropertyKey::TextStandardExponentRep => text_fmt
-                .and_then(|t| t.text_standard_exponent_rep.as_deref())
+            PropertyKey::TextStandardDecimalSeparator => Ok(Cow::Borrowed(
+                pi.and_then(|p| {
+                    p.dyn_prop_raw(super::DynamicPropertyKey::TextStandardDecimalSeparator)
+                })
+                .unwrap_or_else(|| {
+                    text_fmt.map_or(".", |t| t.text_standard_decimal_separator.as_str())
+                }),
+            )),
+            PropertyKey::TextStandardGroupingSeparator => Ok(Cow::Borrowed(
+                pi.and_then(|p| {
+                    p.dyn_prop_raw(super::DynamicPropertyKey::TextStandardGroupingSeparator)
+                })
+                .unwrap_or_else(|| {
+                    text_fmt.map_or(",", |t| t.text_standard_grouping_separator.as_str())
+                }),
+            )),
+            PropertyKey::TextStandardExponentRep => pi
+                .and_then(|p| p.dyn_prop_raw(super::DynamicPropertyKey::TextStandardExponentRep))
+                .or_else(|| text_fmt.and_then(|t| t.text_standard_exponent_rep.as_deref()))
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
             // Text number pad character (DFDL §13.6); SDE unless explicitly set on `text_fmt`.
@@ -882,15 +885,17 @@ impl SemanticSchema {
             ))),
             // Prefer raw `{ expr }` text when `binaryFloatRep` is dynamic; otherwise static IEEE/IBM enum.
             PropertyKey::BinaryFloatRep => {
-                match bin_fmt.and_then(|b| b.binary_float_rep_raw.as_deref()) {
-                    // Dynamic expression text takes precedence over the fallback enum.
-                    Some(raw) => Ok(Cow::Borrowed(raw)),
-                    // Static enum (`ieee` default when `bin_fmt` is default-elided).
-                    None => Ok(Cow::Borrowed(
+                if let Some(raw) = pi
+                    .and_then(|p| p.dyn_prop_raw(super::DynamicPropertyKey::BinaryFloatRep))
+                    .or_else(|| bin_fmt.and_then(|b| b.binary_float_rep_raw.as_deref()))
+                {
+                    Ok(Cow::Borrowed(raw))
+                } else {
+                    Ok(Cow::Borrowed(
                         bin_fmt
                             .map_or_else(BinaryFloatRep::default, |b| b.binary_float_rep)
                             .as_str(),
-                    )),
+                    ))
                 }
             }
             // Packed/BCD nibble validation policy (`lax` vs `strict`).
@@ -909,13 +914,14 @@ impl SemanticSchema {
 
             // §13.9–§13.16 Booleans, Calendars, Nillable
             // Text boolean `true` token or `{ expr }` (DFDL §13.10); SDE if undefined.
-            PropertyKey::TextBooleanTrueRep => text_fmt
-                .and_then(|t| t.text_boolean_true_rep.as_deref())
+            PropertyKey::TextBooleanTrueRep => pi
+                .and_then(|p| p.dyn_prop_raw(super::DynamicPropertyKey::TextBooleanTrueRep))
+                .or_else(|| text_fmt.and_then(|t| t.text_boolean_true_rep.as_deref()))
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
-            // Text boolean `false` token or `{ expr }` (DFDL §13.10); SDE if undefined.
-            PropertyKey::TextBooleanFalseRep => text_fmt
-                .and_then(|t| t.text_boolean_false_rep.as_deref())
+            PropertyKey::TextBooleanFalseRep => pi
+                .and_then(|p| p.dyn_prop_raw(super::DynamicPropertyKey::TextBooleanFalseRep))
+                .or_else(|| text_fmt.and_then(|t| t.text_boolean_false_rep.as_deref()))
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
             // Text boolean justification defaults to `Left` when `text_fmt` is default-elided.
@@ -973,8 +979,9 @@ impl SemanticSchema {
                     .as_str(),
             )),
             // Calendar time zone string or `{ expr }`; SDE when unset.
-            PropertyKey::CalendarTimeZone => cal
-                .and_then(|c| c.time_zone_raw.as_deref())
+            PropertyKey::CalendarTimeZone => pi
+                .and_then(|p| p.dyn_prop_raw(super::DynamicPropertyKey::CalendarTimeZone))
+                .or_else(|| cal.and_then(|c| c.time_zone_raw.as_deref()))
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
             // Daylight Saving Time observation flag defaults to `"yes"` (`true`) when `cal` is elided.
@@ -995,8 +1002,9 @@ impl SemanticSchema {
                 cal.map_or(53, |c| c.century_start)
             ))),
             // BCP-47 calendar language tag or `{ expr }`; SDE when unset.
-            PropertyKey::CalendarLanguage => cal
-                .and_then(|c| c.language.as_deref())
+            PropertyKey::CalendarLanguage => pi
+                .and_then(|p| p.dyn_prop_raw(super::DynamicPropertyKey::CalendarLanguage))
+                .or_else(|| cal.and_then(|c| c.language.as_deref()))
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
             // Binary calendar representation (`packed` vs `bcd` vs `binarySeconds` vs `binaryMilliseconds`).
@@ -1059,26 +1067,25 @@ impl SemanticSchema {
                 Ok(Cow::Borrowed(sk.as_str()))
             }
             // Sequence separator delimiter: static pool entry, dynamic raw expr, or explicit `""` vs SDE.
-            PropertyKey::Separator => match framing.separator {
-                // Borrow raw separator specification from the static delimiter pool.
-                DelimiterKind::Static(sd_id) => self
-                    .static_delim(sd_id)
-                    .map(|sd| Cow::Borrowed(sd.raw.as_ref()))
-                    .ok_or_else(sde),
-                // Borrow raw `{ expr }` source text from cold introspection metadata.
-                DelimiterKind::Dynamic => pi
-                    .and_then(|p| p.separator_dyn_raw.as_deref())
-                    .map(Cow::Borrowed)
-                    .ok_or_else(sde),
-                // Return `""` only if `separator=""` was explicitly declared; otherwise SDE.
-                DelimiterKind::None => {
-                    if framing.separator_defined {
-                        Ok(Cow::Borrowed(""))
-                    } else {
-                        Err(sde())
+            PropertyKey::Separator => {
+                if let Some(raw) = pi.and_then(|p| p.separator_dyn_raw.as_deref()) {
+                    return Ok(Cow::Borrowed(raw));
+                }
+                match framing.separator {
+                    DelimiterKind::Static(sd_id) => self
+                        .static_delim(sd_id)
+                        .map(|sd| Cow::Borrowed(sd.raw.as_ref()))
+                        .ok_or_else(sde),
+                    DelimiterKind::Dynamic => Err(sde()),
+                    DelimiterKind::None => {
+                        if framing.separator_defined {
+                            Ok(Cow::Borrowed(""))
+                        } else {
+                            Err(sde())
+                        }
                     }
                 }
-            },
+            }
             // Separator placement (`infix`, `prefix`, `postfix`, DFDL §14.2.1); sequences own it, others use `pi`.
             PropertyKey::SeparatorPosition => {
                 // Read canonical `SequencePlan::separator_position` on sequences; inherit from `pi` elsewhere.

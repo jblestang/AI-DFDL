@@ -715,6 +715,107 @@ pub(crate) fn encode_pad_bytes_for_unparse(
     dfdl_core::encoding::try_encode_text_string(pad_char_str, eff_enc)
 }
 
+/// Looks up a pre-encoded static pad character for `val` when `encoding` is static (`Lot S3`).
+fn lookup_compiled_pad<'s>(
+    schema: &'s SemanticSchema,
+    term: &SemanticTerm,
+    val: &DfdlValue,
+) -> Option<&'s dfdl_sir::semantic::CompiledPadEncoding> {
+    if term
+        .framing
+        .dynamic_props
+        .contains(dfdl_sir::semantic::DynamicPropertyKey::Encoding)
+    {
+        return None;
+    }
+    let tf = term.text_format(schema);
+    let extras = tf.and_then(|t| t.static_extras.as_deref());
+    let default_pad = extras.and_then(|e| e.encoded_string_pad.as_ref());
+    match val {
+        DfdlValue::Int(_)
+        | DfdlValue::Long(_)
+        | DfdlValue::Short(_)
+        | DfdlValue::Byte(_)
+        | DfdlValue::UnsignedInt(_)
+        | DfdlValue::UnsignedLong(_)
+        | DfdlValue::UnsignedShort(_)
+        | DfdlValue::UnsignedByte(_)
+        | DfdlValue::Float(_)
+        | DfdlValue::Double(_)
+        | DfdlValue::Decimal(_) => extras
+            .and_then(|e| e.encoded_number_pad.as_ref())
+            .or(default_pad),
+        DfdlValue::Boolean(_) => extras
+            .and_then(|e| e.encoded_boolean_pad.as_ref())
+            .or(default_pad),
+        DfdlValue::DateTime(_) | DfdlValue::Date(_) | DfdlValue::Time(_) => term
+            .calendar_plan(schema)
+            .and_then(|c| c.compiled_calendar_pad.as_deref())
+            .or(default_pad),
+        _ => default_pad,
+    }
+}
+
+/// Resolves byte-aligned pad bytes using pre-encoded SIR metadata when available (`Lot S3`).
+pub(super) fn resolve_pad_bytes_for_term<'a>(
+    engine: &UnparserEngine<'a>,
+    term: &SemanticTerm,
+    val: &DfdlValue,
+    pad_str: &str,
+    eff_enc: &dfdl_core::encoding::EncodingKind,
+) -> DFDLResult<alloc::borrow::Cow<'a, [u8]>> {
+    if !engine.core.fused_telemetry.force_general_exec {
+        if let Some(pre) = lookup_compiled_pad(engine.core.schema, term, val) {
+            match pre {
+                dfdl_sir::semantic::CompiledPadEncoding::Bytes(b) => {
+                    return Ok(alloc::borrow::Cow::Borrowed(b.as_ref()));
+                }
+                dfdl_sir::semantic::CompiledPadEncoding::DeferredError(e) => {
+                    return Err(e.to_dfdl_error());
+                }
+                dfdl_sir::semantic::CompiledPadEncoding::SubByte(_) => {}
+            }
+        }
+        // Match default-elided `encoded_string_pad == None` for ASCII space on UTF-8/ASCII-superset.
+        if pad_str == " "
+            && dfdl_core::encoding::encoding_char_bits(*eff_enc).is_none()
+            && (eff_enc.is_utf8() || eff_enc.is_ascii_superset())
+        {
+            return Ok(alloc::borrow::Cow::Borrowed(b" "));
+        }
+    }
+    encode_pad_bytes_for_unparse(pad_str, eff_enc, term.framing.encoding_error_policy_error)
+        .map(alloc::borrow::Cow::Owned)
+}
+
+/// Resolves a sub-byte pad code word using pre-encoded SIR metadata when available (`Lot S3`).
+pub(super) fn resolve_sub_byte_pad_code_for_term(
+    engine: &UnparserEngine<'_>,
+    term: &SemanticTerm,
+    val: &DfdlValue,
+    pad_str: &str,
+    eff_enc: &dfdl_core::encoding::EncodingKind,
+    cb: usize,
+) -> DFDLResult<u64> {
+    if !engine.core.fused_telemetry.force_general_exec {
+        if let Some(pre) = lookup_compiled_pad(engine.core.schema, term, val) {
+            match pre {
+                dfdl_sir::semantic::CompiledPadEncoding::SubByte(c) => return Ok(*c),
+                dfdl_sir::semantic::CompiledPadEncoding::DeferredError(e) => {
+                    return Err(e.to_dfdl_error());
+                }
+                dfdl_sir::semantic::CompiledPadEncoding::Bytes(_) => {}
+            }
+        }
+    }
+    sub_byte_pad_code(
+        pad_str,
+        eff_enc,
+        cb,
+        term.framing.encoding_error_policy_error,
+    )
+}
+
 /// Resolves the `cb`-bit integer code word for a pad character or `%#rXX;` raw byte entity
 /// in a sub-byte encoding.
 ///

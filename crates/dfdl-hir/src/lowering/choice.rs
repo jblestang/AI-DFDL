@@ -309,12 +309,27 @@ pub fn lower_choice_plan(
             }
             _ => None,
         };
+        // Lot S1: pre-resolve static branch when `choiceDispatchKey` constant-folded to a matching key.
+        let static_branch = match dispatch_bound_op {
+            Some(dfdl_sir::semantic::BoundExprOp::Literal(val)) => {
+                let key = alloc::format!("{}", val);
+                exact_keys.get(&key).copied().or_else(|| {
+                    let key_num = key.parse::<i128>().ok()?;
+                    key_ranges
+                        .iter()
+                        .find(|r| key_num >= r.min && key_num <= r.max)
+                        .map(|r| r.branch_id)
+                })
+            }
+            _ => None,
+        };
         ChoiceParseDispatch::Direct {
             exact_keys,
             key_ranges,
             is_constant_dispatch_key,
             constant_dispatch_key_raw,
             lookahead,
+            static_branch,
         }
     } else {
         ChoiceParseDispatch::Sequential {

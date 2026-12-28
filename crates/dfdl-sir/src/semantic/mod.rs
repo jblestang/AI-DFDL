@@ -107,7 +107,8 @@ pub use crate::common::compute_dual_grouping_sizes;
 // Flat public facade re-exporting core SIR plan types, handles, and capability entry points.
 pub use analysis::{BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis};
 pub use calendar::{
-    BcdFieldKind, BcdFieldSlot, BcdNumericLayout, CalendarPlan, CalendarPlanId, CompiledBinaryEpoch,
+    BcdFieldKind, BcdFieldSlot, BcdNumericLayout, CalendarPlan, CalendarPlanId,
+    CompiledBinaryEpoch, CompiledTimeZone,
 };
 pub use capability::{
     analyze_capability, analyze_choice_branch_capability, BackendProfile, CapabilityDiagnostic,
@@ -119,14 +120,15 @@ pub use choice::{
 };
 pub use codec::PhysicalCodecPlan;
 pub use expr_plan::{
-    BoundExprOp, CompiledExprEntry, DeferredExprError, DependencyDirection, ExprDependencies,
-    ExprId, ExprOrigin, PathDependencyKind, ResolvedPathRef, RuntimeValue, StaticExprType,
-    SuspensionPlan, SuspensionPlanId, TermExprPlan, TermExprPlanId, VarSlot,
+    BoundExprOp, CompiledExprEntry, DeferredExprError, DependencyDirection, DynamicPropMask,
+    DynamicPropertyKey, ExprDependencies, ExprId, ExprOrigin, PathDependencyKind, ResolvedPathRef,
+    RuntimeValue, StaticExprType, SuspensionPlan, SuspensionPlanId, TermExprPlan, TermExprPlanId,
+    VarSlot,
 };
 pub use format::{
-    BinaryFormatPlan, BinaryFormatPlanId, ExtendedFramingId, ExtendedFramingPlan,
-    PrefixLengthExtras, PropertyIntrospectionId, PropertyIntrospectionPlan, StaticTextFormatExtras,
-    StopValueAlt, StopValuePlan, TextFormatPlan, TextFormatPlanId,
+    BinaryFormatPlan, BinaryFormatPlanId, CompiledPadEncoding, ExtendedFramingId,
+    ExtendedFramingPlan, PrefixLengthExtras, PropertyIntrospectionId, PropertyIntrospectionPlan,
+    StaticTextFormatExtras, StopValueAlt, StopValuePlan, TextFormatPlan, TextFormatPlanId,
 };
 pub use frame_plan::{
     AlignedFieldKind, AlignedFieldOp, DirectBranchBody, DirectBranchPlan, DirectFramePlan,
@@ -135,14 +137,14 @@ pub use frame_plan::{
 };
 pub use framing::{
     collect_enclosing_group_chain, text_boolean_requires_equal_length_from_framing,
-    CompiledNilSpec, CompiledStaticDelimiter, ContentBoundary, DelimiterKind, EncodingId,
-    EscapeSchemeId, FillByteSpec, FramingPlan, NilLiteralAlt, NilLiteralCharSpec, NilLogicalAlt,
-    NilPlan, NilPlanId, StaticDelimId,
+    CompiledNilSpec, CompiledStaticDelimiter, ContentBoundary, DelimiterKind, EncodedNilExtras,
+    EncodingId, EscapeSchemeId, FillByteSpec, FramingPlan, NilLiteralAlt, NilLiteralCharSpec,
+    NilLogicalAlt, NilPlan, NilPlanId, StaticDelimId,
 };
 pub use group_ref::ResolvedGroupRef;
 pub use lowering::{
-    NamespaceEnvId, RuntimeTunables, SchemaCapabilities, SemanticSchema, SemanticSchemaParts,
-    SemanticTerm, SemanticTermKind,
+    EncodedUnparseDelimKey, EncodedUnparseDelimResult, NamespaceEnvId, RuntimeTunables,
+    SchemaCapabilities, SemanticSchema, SemanticSchemaParts, SemanticTerm, SemanticTermKind,
 };
 pub use sequence::{
     separator_obligation, DefaultSynthesisKind, FixedBinaryFieldStep,

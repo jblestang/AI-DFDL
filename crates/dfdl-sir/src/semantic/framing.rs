@@ -156,6 +156,20 @@ pub enum CompiledNilSpec {
     DeferredError(alloc::boxed::Box<super::DeferredExprError>),
 }
 
+/// Pre-encoded nil representation bytes for static byte-aligned encodings (`Lot S3`).
+///
+/// Unparse-time encoding errors are left as `None` so the runtime unparser raises the exact
+/// `DFDLErrorKind::Unparse`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EncodedNilExtras {
+    /// Pre-encoded bytes for first `nilKind="literalValue"` alternative.
+    pub unparse_literal_bytes: Option<alloc::boxed::Box<[u8]>>,
+    /// Pre-encoded single-char bytes for `nilKind="literalCharacter"`.
+    pub literal_char_bytes: Option<alloc::boxed::Box<[u8]>>,
+    /// Static repeat count for `nilKind="literalCharacter"` when length is explicit-constant or implicit-static.
+    pub literal_char_static_repeat: Option<usize>,
+}
+
 /// Lowered DFDL §13.15–§13.16 nil representation plan, pooled on [`SemanticSchema`](super::lowering::SemanticSchema).
 ///
 /// Captures all precomputed metadata needed by both parser and unparser to recognize or emit nil
@@ -194,6 +208,8 @@ pub struct NilPlan {
     /// binary (accounting for `xs:string` forcing text and `xs:hexBinary` forcing binary). `None`
     /// for text representations, complex elements, or non-implicit lengths.
     pub implicit_binary_nil_bytes: Option<usize>,
+    /// Boxed pre-encoded nil bytes and static repeat count for static byte-aligned encodings (`Lot S3`).
+    pub encoded_extras: Option<alloc::boxed::Box<EncodedNilExtras>>,
 }
 
 /// Compact index into `SemanticSchema`'s interned static delimiter table.
@@ -642,6 +658,8 @@ pub struct FramingPlan {
     pub has_dynamic_byte_order: bool,
     /// `true` when `dfdl:encoding` is a dynamic `{ expr }` expression.
     pub has_dynamic_encoding: bool,
+    /// Compact 16-bit mask of live (non-folded) dynamic properties on this term (`S2`).
+    pub dynamic_props: super::expr_plan::DynamicPropMask,
 }
 
 impl FramingPlan {

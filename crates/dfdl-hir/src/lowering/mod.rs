@@ -54,6 +54,7 @@ use dfdl_types::limits::{MAX_COMPILE_GRAPH_DEPTH, MAX_COMPILE_SCHEMA_TERMS};
 use dfdl_types::UnqualifiedPathStepPolicy;
 
 mod invariants;
+mod promote;
 mod term_lowering;
 mod wire_bounds;
 
@@ -208,6 +209,14 @@ pub fn try_lower_with_context(
         slot_len,
     )?;
 
+    // Phase 1C (Lot S1): Promote constant-folded `BoundExprOp::Literal` property expressions
+    // into static `DfdlProp::Constant` entries on a sparse clone, keeping `orig_terms` intact
+    // for `dfdl:property()` introspection.
+    let orig_terms = terms;
+    let promoted =
+        promote::promote_folded_terms(orig_terms, &expr_plans, &expr_inventory, slot_len);
+    let terms: &[CompiledTerm] = promoted.terms.as_deref().unwrap_or(orig_terms);
+
     // Allocate `NodeId`-indexed scratch tables populated in Phases 2–9 and consumed in Phase 10.
     // Per-slot framing properties (alignment, skips, lengthKind, encoding, delims).
     let mut framings: Vec<Option<FramingPlan>> = vec![None; slot_len];
@@ -259,16 +268,35 @@ pub fn try_lower_with_context(
 
     // Bind lowered `ExprId` handles for `dfdl:discriminator` and `dfdl:assert` onto each `StatementPlan`
     // so runtime statement evaluation reads pre-compiled expression entries directly.
+    // Also attach `static_outcome` when a statement expression constant-folded to a boolean EBV (Lot S1).
+    let const_ebv = |entry: &dfdl_sir::semantic::CompiledExprEntry| -> Option<bool> {
+        match entry.bound_op {
+            Some(dfdl_sir::semantic::BoundExprOp::Literal(ref v)) => match v {
+                dfdl_infoset::DfdlValue::Boolean(b) => Some(*b),
+                dfdl_infoset::DfdlValue::String(s) => Some(!s.is_empty()),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
     for entry in &expr_inventory {
         if let Some(Some(sp)) = statements.get_mut(entry.owner.0 as usize) {
             match entry.origin {
                 // Each term has at most one `dfdl:discriminator` expression.
                 dfdl_sir::semantic::expr_plan::ExprOrigin::Discriminator => {
                     sp.discriminator_expr = Some(entry.id);
+                    if let Some(ref mut disc) = sp.discriminator {
+                        disc.static_outcome = const_ebv(entry);
+                    }
                 }
                 // Preserve declaration order of `dfdl:assert` test expressions.
-                dfdl_sir::semantic::expr_plan::ExprOrigin::Assert(_) => {
+                dfdl_sir::semantic::expr_plan::ExprOrigin::Assert(idx) => {
                     sp.assert_exprs.push(entry.id);
+                    if let Some(ref mut asserts) = sp.asserts {
+                        if let Some(a) = asserts.get_mut(idx) {
+                            a.static_outcome = const_ebv(entry);
+                        }
+                    }
                 }
                 // Non-statement expressions (length, occursCount, IVC/OVC, etc.) live on `TermExprPlan`.
                 _ => {}
@@ -633,9 +661,11 @@ pub fn try_lower_with_context(
             )?),
             None => None,
         };
-        // Intern cold `dfdl:property()` introspection table separately from hot `SemanticTerm`.
+        // Intern cold `dfdl:property()` introspection table from original `orig_terms` so
+        // `dfdl:property()` preserves schema-authored expressions even when constant-folded (Lot S1).
+        let orig_term = orig_terms.iter().find(|t| t.id == term.id).unwrap_or(term);
         if let Some(pi_slot) = term_introspection_ids.get_mut(slot) {
-            *pi_slot = match format::property_introspection_plan_from_term(term) {
+            *pi_slot = match format::property_introspection_plan_from_term(orig_term) {
                 Some(plan) => Some(intern_u16_pool(
                     &mut property_introspection,
                     plan,
@@ -693,6 +723,25 @@ pub fn try_lower_with_context(
                 "Internal SIR lowering error: missing TermExprPlan slot",
             ));
         };
+        // Populate O(1) 16-bit mask of live (non-promoted) `DynamicPropertyKey` expressions on `framing`.
+        let pmask = promoted
+            .promoted_keys
+            .get(slot)
+            .copied()
+            .unwrap_or(dfdl_sir::semantic::DynamicPropMask::EMPTY);
+        for &eid in &expr_plan.expr_ids {
+            if let Some(entry) = expr_inventory.get(eid.0 as usize) {
+                if let dfdl_sir::semantic::expr_plan::ExprOrigin::DynamicProperty(key) =
+                    entry.origin
+                {
+                    if !pmask.contains(key)
+                        && (entry.ast.is_some() || entry.deferred_error.is_some())
+                    {
+                        framing.dynamic_props.insert(key);
+                    }
+                }
+            }
+        }
         let Some(suspension) = suspensions.get(slot).cloned() else {
             return Err(DFDLError::internal_invariant_static(
                 "Internal SIR lowering error: missing SuspensionPlan slot",
@@ -723,6 +772,8 @@ pub fn try_lower_with_context(
                         SemanticTermKind::SimpleElement {
                             simple_type: st,
                             is_nillable: elem.is_nillable,
+                            effective_trim_kind: framing.text_trim_kind,
+                            effective_justification: dfdl_sir::types::TextJustification::Left,
                             default_value: elem.default_value.clone().map(alloc::boxed::Box::new),
                             codec,
                             occurrence,
@@ -929,13 +980,208 @@ pub fn try_lower_with_context(
         }
     }
 
+    // Lot S3: Pre-encode static unparse delimiter bytes for static byte-aligned encodings.
+    let mut encoded_unparse_delim_keys: Vec<dfdl_sir::semantic::EncodedUnparseDelimKey> =
+        Vec::new();
+    for term_opt in &semantic_terms {
+        let Some(st) = term_opt.as_ref() else {
+            continue;
+        };
+        if st
+            .framing
+            .dynamic_props
+            .contains(dfdl_sir::semantic::DynamicPropertyKey::Encoding)
+        {
+            continue;
+        }
+        let enc_id = st.framing.encoding_id;
+        let Some(enc) = encodings.get(enc_id.0 as usize) else {
+            continue;
+        };
+        if dfdl_core::encoding::encoding_char_bits(*enc).is_some() {
+            continue;
+        }
+        let ext = st
+            .framing
+            .extended_framing_id
+            .and_then(|id| extended_framing.get(id.as_usize()));
+        let nl_kind_opt: Option<u8> = if st
+            .framing
+            .dynamic_props
+            .contains(dfdl_sir::semantic::DynamicPropertyKey::OutputNewLine)
+        {
+            None
+        } else {
+            match ext.and_then(|e| e.output_new_line.as_deref()) {
+                None | Some("%LF;" | "\n") => Some(0),
+                Some("%CR;%LF;" | "\r\n") => Some(1),
+                Some("%CR;" | "\r") => Some(2),
+                Some("%NEL;" | "\u{0085}") => Some(3),
+                Some("%LS;" | "\u{2028}") => Some(4),
+                Some(_) => None,
+            }
+        };
+        let strict_policy = st.framing.encoding_error_policy_error;
+        let mut push_delim = |kind: DelimiterKind| {
+            let Some(d_id) = kind.static_id() else {
+                return;
+            };
+            let Some(sd) = static_delims.get(d_id.as_usize()) else {
+                return;
+            };
+            let needs_nl = sd.unparse_decoded_text.is_none()
+                && dfdl_sir::common::contains_unescaped_nl_entity(&sd.unparse_first_alt);
+            let nl_kind = if needs_nl {
+                let Some(nk) = nl_kind_opt else {
+                    return;
+                };
+                nk
+            } else {
+                0
+            };
+            encoded_unparse_delim_keys.push(dfdl_sir::semantic::EncodedUnparseDelimKey {
+                delim_id: d_id,
+                encoding_id: enc_id,
+                nl_kind,
+                strict_policy,
+            });
+        };
+        push_delim(st.framing.initiator);
+        push_delim(st.framing.terminator);
+        if let SemanticTermKind::Sequence(ref seq) = st.kind {
+            push_delim(seq.separator);
+        }
+    }
+    encoded_unparse_delim_keys.sort_unstable();
+    encoded_unparse_delim_keys.dedup();
+    let mut encoded_unparse_delims: Vec<(
+        dfdl_sir::semantic::EncodedUnparseDelimKey,
+        dfdl_sir::semantic::EncodedUnparseDelimResult,
+    )> = Vec::with_capacity(encoded_unparse_delim_keys.len());
+    for key in encoded_unparse_delim_keys {
+        let Some(sd) = static_delims.get(key.delim_id.as_usize()) else {
+            continue;
+        };
+        let Some(enc) = encodings.get(key.encoding_id.0 as usize) else {
+            continue;
+        };
+        let nl = match key.nl_kind {
+            1 => "\r\n",
+            2 => "\r",
+            3 => "\u{0085}",
+            4 => "\u{2028}",
+            _ => "\n",
+        };
+        let mut out = Vec::new();
+        let mut ok = true;
+        for piece in dfdl_sir::common::decode_unparse_delimiter_pieces(&sd.unparse_first_alt, nl) {
+            match piece {
+                dfdl_sir::common::UnparseDelimPiece::RawByte(b) => out.push(b),
+                dfdl_sir::common::UnparseDelimPiece::Text(t) if !t.is_empty() => {
+                    if key.strict_policy
+                        && dfdl_core::encoding::find_unmappable_char(&t, enc).is_some()
+                    {
+                        // Leave unparse-time encoding errors to the runtime unparser.
+                        ok = false;
+                        break;
+                    }
+                    match dfdl_core::encoding::try_encode_text_string(&t, enc) {
+                        Ok(bytes) => out.extend_from_slice(&bytes),
+                        Err(_) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                dfdl_sir::common::UnparseDelimPiece::Text(_) => {}
+            }
+        }
+        if ok {
+            encoded_unparse_delims.push((key, out.into_boxed_slice()));
+        }
+    }
+
+    // Lot S5: Lift `is_empty_statement_sequence` through `GroupRef::ultimate_target` onto
+    // `TermAnalysis`, and precompute effective trim/justification on simple elements.
+    let empty_stmt_seq_flags: Vec<bool> = (0..semantic_terms.len())
+        .map(|idx| {
+            let Some(st) = semantic_terms.get(idx).and_then(Option::as_ref) else {
+                return false;
+            };
+            let target_idx = match st.kind {
+                SemanticTermKind::GroupRef(ref gr) => gr.ultimate_target.0 as usize,
+                _ => idx,
+            };
+            semantic_terms
+                .get(target_idx)
+                .and_then(Option::as_ref)
+                .is_some_and(|t| match t.kind {
+                    SemanticTermKind::Sequence(ref seq) => seq.is_empty_statement_sequence,
+                    _ => false,
+                })
+        })
+        .collect();
+    for (idx, term_opt) in semantic_terms.iter_mut().enumerate() {
+        let Some(st) = term_opt.as_mut() else {
+            continue;
+        };
+        if let Some(&is_empty_seq) = empty_stmt_seq_flags.get(idx) {
+            st.analysis.is_empty_statement_sequence = is_empty_seq;
+        }
+        if let SemanticTermKind::SimpleElement {
+            simple_type,
+            ref mut effective_trim_kind,
+            ref mut effective_justification,
+            ..
+        } = st.kind
+        {
+            let tf = st
+                .framing
+                .text_format_id
+                .and_then(|id| text_formats.get(id.as_usize()));
+            let cal = st
+                .framing
+                .calendar_plan_id
+                .and_then(|id| calendars.get(id.0 as usize));
+            *effective_trim_kind = dfdl_sir::semantic::TextFormatPlan::effective_trim_kind(
+                st.framing.text_trim_kind,
+                tf,
+                cal,
+                simple_type,
+            );
+            *effective_justification = if simple_type.is_numeric() {
+                tf.map_or(dfdl_sir::types::TextJustification::Right, |t| {
+                    t.text_number_justification
+                })
+            } else if simple_type == dfdl_infoset::DfdlSimpleType::Boolean {
+                tf.map_or(dfdl_sir::types::TextJustification::Left, |t| {
+                    t.text_boolean_justification
+                })
+            } else if matches!(
+                simple_type,
+                dfdl_infoset::DfdlSimpleType::Date
+                    | dfdl_infoset::DfdlSimpleType::Time
+                    | dfdl_infoset::DfdlSimpleType::DateTime
+            ) {
+                cal.map_or(dfdl_sir::types::TextJustification::Left, |c| {
+                    c.text_calendar_justification
+                })
+            } else {
+                tf.map_or(dfdl_sir::types::TextJustification::Left, |t| {
+                    t.text_string_justification
+                })
+            };
+        }
+    }
+
     // P2: Precompute reachable non-hidden element QNames for container groups so unparsing
     // avoids recursive schema graph walks on sibling QName collision checks.
     let term_reachable_qnames = compute_term_reachable_qnames(&semantic_terms);
 
-    // P5: Collect purely static deferred SDEs (zoned, binary length, binary calendar framing).
+    // P5: Collect purely static deferred SDEs from original unpromoted `orig_terms` so authored
+    // dynamic `{ expr }` properties keep runtime Processing Error classification (Lot S1 / TDML).
     let term_deferred_sdes = deferred_sdes::collect_deferred_sdes(&deferred_sdes::DeferredSdeCtx {
-        hir_terms: terms,
+        hir_terms: orig_terms,
         semantic_terms: &semantic_terms,
         encodings: &encodings,
         text_formats: &text_formats,
@@ -976,6 +1222,7 @@ pub fn try_lower_with_context(
         binary_formats,
         static_delims,
         encoded_delims,
+        encoded_unparse_delims,
         extended_framing,
         property_introspection,
         term_introspection_ids,

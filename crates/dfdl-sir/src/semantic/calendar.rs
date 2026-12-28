@@ -268,6 +268,8 @@ pub struct CompiledBinaryEpoch {
     pub tz_suffix: alloc::boxed::Box<str>,
 }
 
+pub use crate::common::calendar_props::CompiledTimeZone;
+
 /// Lowered SIR calendar formatting plan pooled on `SemanticSchema`.
 ///
 /// Captures all DFDL §13.11–§13.13 calendar representation, validation, timezone, locale,
@@ -294,10 +296,14 @@ pub struct CalendarPlan {
     pub days_in_first_week: u8,
     /// Non-empty static `dfdl:calendarTimeZone`, if constant (`""` is normalized to `None`).
     pub time_zone: Option<String>,
+    /// Pre-parsed static `dfdl:calendarTimeZone` eliminating runtime offset parsing (`Lot S4`).
+    pub compiled_time_zone: CompiledTimeZone,
     /// Raw `dfdl:calendarTimeZone` string when explicitly defined (including `""` or `{ expr }`).
     pub time_zone_raw: Option<String>,
     /// Static or raw `{ expr }` `dfdl:calendarLanguage`, if defined.
     pub language: Option<String>,
+    /// Canonicalized BCP-47 language tag (hyphen-separated, `"root"` -> `"en"`) when static (`Lot S4`).
+    pub canonical_language: Option<alloc::boxed::Box<str>>,
     /// Raw `dfdl:calendarPattern` string when defined.
     pub pattern_raw: Option<String>,
     /// Pre-compiled `dfdl:calendarPattern` IR when present and statically compilable.
@@ -317,6 +323,8 @@ pub struct CalendarPlan {
     pub text_calendar_justification: TextJustification,
     /// DFDL `dfdl:textCalendarPadCharacter`, if defined.
     pub text_calendar_pad_character: Option<String>,
+    /// Pre-encoded `dfdl:textCalendarPadCharacter` for static encoding (`Lot S3`).
+    pub compiled_calendar_pad: Option<alloc::boxed::Box<super::format::CompiledPadEncoding>>,
     /// Reference epoch for binary seconds/milliseconds (`dfdl:binaryCalendarEpoch`).
     pub binary_epoch: Option<String>,
     /// Pre-parsed `binary_epoch` (or default Unix epoch for `binarySeconds`/`binaryMilliseconds`) (`P4`).

@@ -182,7 +182,18 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
     ) -> DFDLResult<BinaryFloatRep> {
-        let origin = ExprOrigin::DynamicProperty("binaryFloatRep");
+        use dfdl_sir::semantic::DynamicPropertyKey;
+        if !term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::BinaryFloatRep)
+        {
+            return Ok(term
+                .binary_format(self.core.schema)
+                .map(|b| b.binary_float_rep)
+                .unwrap_or_default());
+        }
+        let origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::BinaryFloatRep);
         // Evaluate compiled XPath/DFDL expression if `binaryFloatRep` is dynamic.
         if let Some(ast) = self.core.schema.term_expr_ast(term.id, origin) {
             let schema = self.core.schema;

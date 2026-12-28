@@ -39,6 +39,20 @@ pub fn verify_invariants(schema: &SemanticSchema, terms: &[CompiledTerm]) -> DFD
         Ok(())
     };
 
+    // Reconstruct exact promoted terms (Lot S1) so cross-IR verification stays strict.
+    let slot_len = terms
+        .iter()
+        .map(|t| t.id.0 as usize)
+        .max()
+        .map_or(0, |m| m.saturating_add(1));
+    let orig_terms = terms;
+    let promoted = promote::promote_folded_terms(
+        orig_terms,
+        schema.expr_plans(),
+        schema.expr_inventory(),
+        slot_len,
+    );
+    let terms: &[CompiledTerm] = promoted.terms.as_deref().unwrap_or(orig_terms);
     // Validate every HIR term slot against its lowered `SemanticTerm`.
     for term in terms {
         // Confirm dense `NodeId`-indexed lowering populated every HIR term slot.
@@ -121,9 +135,11 @@ pub fn verify_invariants(schema: &SemanticSchema, terms: &[CompiledTerm]) -> DFD
                 "Internal SIR invariant error: FramingPlan extended framing pool mismatch",
             );
         }
-        // Check 8: interned `PropertyIntrospectionId` matches fresh `PropertyIntrospectionPlan::from_term`.
+        // Check 8: interned `PropertyIntrospectionId` matches fresh `PropertyIntrospectionPlan::from_term`
+        // against the original unpromoted HIR term (`dfdl:property()` preserves authored expressions).
+        let orig_term = orig_terms.iter().find(|t| t.id == term.id).unwrap_or(term);
         if schema.term_property_introspection(term.id)
-            != format::property_introspection_plan_from_term(term).as_ref()
+            != format::property_introspection_plan_from_term(orig_term).as_ref()
         {
             return missing(
                 "Internal SIR invariant error: SemanticSchema property introspection pool mismatch",
@@ -174,10 +190,32 @@ pub fn verify_invariants(schema: &SemanticSchema, terms: &[CompiledTerm]) -> DFD
                 "Internal SIR invariant error: SemanticTerm stmt_flags mismatch with StatementPlan",
             );
         }
-        // Assert and discriminator lists must match HIR statement extraction verbatim.
-        if sem_stmts.asserts != expected_stmts.asserts
-            || sem_stmts.discriminator != expected_stmts.discriminator
-        {
+        // Assert and discriminator lists must match HIR statement extraction (ignoring computed `static_outcome`).
+        let asserts_match = match (&sem_stmts.asserts, &expected_stmts.asserts) {
+            (Some(a), Some(b)) => {
+                a.len() == b.len()
+                    && a.iter().zip(b.iter()).all(|(x, y)| {
+                        x.test_kind == y.test_kind
+                            && x.test_expr == y.test_expr
+                            && x.compiled_regex == y.compiled_regex
+                            && x.failure_type == y.failure_type
+                            && x.message == y.message
+                    })
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        let disc_match = match (&sem_stmts.discriminator, &expected_stmts.discriminator) {
+            (Some(x), Some(y)) => {
+                x.test_kind == y.test_kind
+                    && x.raw == y.raw
+                    && x.regex == y.regex
+                    && x.message == y.message
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !asserts_match || !disc_match {
             return missing(
                 "Internal SIR invariant error: StatementPlan asserts/discriminator mismatch",
             );

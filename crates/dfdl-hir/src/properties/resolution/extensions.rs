@@ -215,6 +215,7 @@ fn facets_from_store(store: &PropertyStore) -> DFDLResult<SimpleTypeFacets> {
             num_vals
         },
         union_members,
+        compiled_cache: None,
     })
 }
 

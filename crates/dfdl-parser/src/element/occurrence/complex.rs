@@ -434,7 +434,7 @@ impl<'a> ParserEngine<'a> {
                 let eval_term = if expected_bits.is_none() && !term.framing.terminator.is_none() {
                     if let Some(evaluated) = self.evaluate_delim_sir_at(
                         term,
-                        "terminator",
+                        dfdl_sir::semantic::DynamicPropertyKey::Terminator,
                         static_term_raw,
                         builder,
                         None,

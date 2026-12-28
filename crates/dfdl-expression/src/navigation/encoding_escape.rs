@@ -102,7 +102,9 @@ pub(crate) fn resolve_semantic_term_encoding(
         if let Some(v) = eval_sir_dynamic_prop(
             sch,
             term.id,
-            dfdl_sir::semantic::ExprOrigin::DynamicProperty("encoding"),
+            dfdl_sir::semantic::ExprOrigin::DynamicProperty(
+                dfdl_sir::semantic::DynamicPropertyKey::Encoding,
+            ),
             ctx,
             current_path,
         )? {
@@ -231,7 +233,12 @@ pub fn eval_escape_char_property<'a>(
     }
     // Look up precompiled AST first on the scheme, then on the referencing term's `ExprPlan`
     // (propagating any deferred lowering-time SDE without calling `parse_expr()`, `SIR-01`).
-    let esc_origin = dfdl_sir::semantic::ExprOrigin::EscapeScheme(key);
+    let esc_key = dfdl_sir::semantic::DynamicPropertyKey::from_dfdl_name(key).ok_or_else(|| {
+        DFDLError::internal_invariant_static(
+            "Internal SIR invariant error: unknown escape-scheme property key",
+        )
+    })?;
+    let esc_origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(esc_key);
     let term_entry = match sch.zip(term_id) {
         Some((s, t)) => s.resolve_term_expr(t, esc_origin)?,
         None => None,
@@ -406,15 +413,15 @@ pub fn apply_escape_scheme_for_elem(
             }
             dfdl_sir::semantic::DelimiterKind::Dynamic => {
                 // Map boolean flag to the SIR `ExprOrigin::DynamicProperty` key.
-                let prop_name = if is_terminator {
-                    "terminator"
+                let prop_key = if is_terminator {
+                    dfdl_sir::semantic::DynamicPropertyKey::Terminator
                 } else {
-                    "separator"
+                    dfdl_sir::semantic::DynamicPropertyKey::Separator
                 };
                 let Some(v) = eval_sir_dynamic_prop(
                     sch,
                     t.id,
-                    dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name),
+                    dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key),
                     ctx,
                     target_path,
                 )?

@@ -5,7 +5,9 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use dfdl_infoset::DfdlSimpleType;
 use dfdl_sir::common::CompiledCalendarPattern;
-use dfdl_sir::semantic::{BcdNumericLayout, CalendarPlan, CompiledBinaryEpoch, DeferredExprError};
+use dfdl_sir::semantic::{
+    BcdNumericLayout, CalendarPlan, CompiledBinaryEpoch, CompiledTimeZone, DeferredExprError,
+};
 use dfdl_sir::types::{BinaryCalendarRep, LengthKind, LengthUnits, Representation};
 
 /// Lowers a `CalendarPlan` for a calendar-typed element term from HIR properties.
@@ -254,6 +256,18 @@ pub fn calendar_plan_from_props_any(
     let tz_is_expr = props
         .calendar_time_zone_prop()
         .is_some_and(|p| p.is_expression());
+    // Parse and validate static `calendarTimeZone` once via `dfdl_sir::common::calendar_props`.
+    let tz_parsed = if tz_is_expr {
+        None
+    } else {
+        time_zone
+            .as_deref()
+            .map(dfdl_sir::common::calendar_props::parse_calendar_time_zone)
+    };
+    let compiled_time_zone = match &tz_parsed {
+        Some(Ok(ctz)) => *ctz,
+        _ => CompiledTimeZone::None,
+    };
     let (static_locale_tz_error, static_locale_tz_validated) = if !lang_is_expr && !tz_is_expr {
         let mut err = None;
         if let Some(lang) = language.as_deref().filter(|l| *l != "en") {
@@ -267,19 +281,36 @@ pub fn calendar_plan_from_props_any(
             }
         }
         if err.is_none() {
-            if let Some(tz) = time_zone.as_deref() {
-                if let Err(e) = dfdl_sir::common::calendar_props::validate_calendar_time_zone(tz) {
-                    err = Some(Box::new(DeferredExprError::from_dfdl_error(
-                        &e,
-                        dfdl_types::SdeKind::InvalidCalendarConfig,
-                    )));
-                }
+            if let Some(Err(e)) = tz_parsed {
+                err = Some(Box::new(DeferredExprError::from_dfdl_error(
+                    &e,
+                    dfdl_types::SdeKind::InvalidCalendarConfig,
+                )));
             }
         }
         let ok = err.is_none();
         (err, ok)
     } else {
         (None, false)
+    };
+
+    // Lot S4: Canonicalize static BCP-47 `calendarLanguage`.
+    let canonical_language = if lang_is_expr {
+        None
+    } else {
+        language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw| {
+                if raw.eq_ignore_ascii_case("root") {
+                    Box::from("en")
+                } else if raw.contains('_') {
+                    Box::from(raw.replace('_', "-").as_str())
+                } else {
+                    Box::from(raw)
+                }
+            })
     };
 
     // Assemble the deduplicated `CalendarPlan` record for interning on `SemanticSchema`.
@@ -291,8 +322,10 @@ pub fn calendar_plan_from_props_any(
         first_day_of_week: props.calendar_first_day_of_week(),
         days_in_first_week: props.calendar_days_in_first_week(),
         time_zone,
+        compiled_time_zone,
         time_zone_raw,
         language,
+        canonical_language,
         pattern_raw,
         compiled_pattern,
         implicit_binary_pattern,
@@ -301,6 +334,10 @@ pub fn calendar_plan_from_props_any(
         observe_dst: props.calendar_observe_dst(),
         text_calendar_justification: props.text_calendar_justification(),
         text_calendar_pad_character: props.text_calendar_pad_character().map(String::from),
+        compiled_calendar_pad: props
+            .text_calendar_pad_character()
+            .and_then(|raw| super::format::preencode_pad_char(raw, props))
+            .map(Box::new),
         binary_epoch,
         compiled_binary_epoch,
         static_locale_tz_error,

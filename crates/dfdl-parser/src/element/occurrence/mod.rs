@@ -187,13 +187,16 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn evaluate_delim_sir_at(
         &mut self,
         term: &SemanticTerm,
-        prop_name: &'static str,
+        prop_key: dfdl_sir::semantic::DynamicPropertyKey,
         static_raw: Option<&str>,
         builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<Option<String>> {
-        // Dynamic delimiter expressions are keyed by `ExprOrigin::DynamicProperty(prop_name)` in SIR.
-        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
+        if !term.framing.dynamic_props.contains(prop_key) {
+            return Ok(static_raw.filter(|s| !s.is_empty()).map(String::from));
+        }
+        // Dynamic delimiter expressions are keyed by `ExprOrigin::DynamicProperty(prop_key)` in SIR.
+        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key);
         if let Some(ast) = self
             .core
             .schema
@@ -205,7 +208,8 @@ impl<'a> ParserEngine<'a> {
             let evaluated = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
             // Validate DFDL entity escapes (e.g., `%NL;`, `%WSP*;`, `%%`) on runtime-evaluated values.
             dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
-                prop_name, &evaluated,
+                prop_key.as_dfdl_name(),
+                &evaluated,
             )?;
             // Treat an empty runtime evaluation result identically to an absent delimiter.
             return Ok((!evaluated.is_empty()).then_some(evaluated));
@@ -498,7 +502,7 @@ impl<'a> ParserEngine<'a> {
             let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
             if let Some(evaluated) = self.evaluate_delim_sir_at(
                 term,
-                "terminator",
+                dfdl_sir::semantic::DynamicPropertyKey::Terminator,
                 static_term,
                 builder,
                 Some(&term.name.local_name),
@@ -525,7 +529,7 @@ impl<'a> ParserEngine<'a> {
                     let s = self
                         .evaluate_delim_sir_at(
                             term,
-                            "initiator",
+                            dfdl_sir::semantic::DynamicPropertyKey::Initiator,
                             None,
                             builder,
                             Some(&term.name.local_name),
@@ -743,7 +747,7 @@ impl<'a> ParserEngine<'a> {
                 if !skip_term {
                     if let Some(term_str) = self.evaluate_delim_sir_at(
                         term,
-                        "terminator",
+                        dfdl_sir::semantic::DynamicPropertyKey::Terminator,
                         static_term,
                         builder,
                         Some(&term.name.local_name),

@@ -910,6 +910,7 @@ pub(super) fn lower_term_recursive(
         subtree_effects: subtree_eff,
         can_be_empty_on_unparse: can_be_empty_flag,
         constant_content_and_value_bits: final_const,
+        is_empty_statement_sequence: false,
     });
 
     // Clear active DFS visit flag and memoize the finalized `TermAnalysis`.

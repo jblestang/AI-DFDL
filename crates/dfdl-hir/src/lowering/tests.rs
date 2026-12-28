@@ -4267,8 +4267,8 @@ fn test_gate_b_direct_expr_id_handles_and_context_overflow_warning() {
         // Property expressions on element framing & array occurrences.
         ExprOrigin::Length,
         ExprOrigin::OccursCount,
-        ExprOrigin::DynamicProperty("initiator"),
-        ExprOrigin::DynamicProperty("terminator"),
+        ExprOrigin::DynamicProperty(dfdl_sir::semantic::DynamicPropertyKey::Initiator),
+        ExprOrigin::DynamicProperty(dfdl_sir::semantic::DynamicPropertyKey::Terminator),
         // Attached DFDL statements (discriminator, assert + message, variable actions).
         ExprOrigin::Discriminator,
         ExprOrigin::Assert(0),
@@ -5278,10 +5278,13 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
     // Arrange: define `$hdrLen = 12` and register `xs:` / `dfdlx:` namespace bindings.
     // Pre-defining `$hdrLen` in `SchemaBuilder` assigns a deterministic `VarSlot` used by `VarSlotLoad`.
     let mut b = SchemaBuilder::new();
-    b.define_variable(
+    // Mark `$hdrLen` as `external = true` so Lot S1 preserves runtime `VarSlotLoad` instead of folding.
+    b.define_variable_full(
         QName::local("hdrLen"),
         DfdlSimpleType::Int,
         Some(DfdlValue::Int(12)),
+        dfdl_core::expr::variables::VariableDirection::Both,
+        true,
     );
 
     // Bind `xs:` (XSD cast functions like `xs:string`) and `dfdlx:` (Daffodil extension `dfdlx:lookAhead`).
@@ -8806,7 +8809,7 @@ fn test_pr4_runtime_value_and_statement_flags() {
     assert_eq!(rv_const.expr_id(), None);
 
     // Dynamic variant always carries a concrete `ExprId` (illegal unbound `None` state removed in AUD-21).
-    let dyn_ast = dfdl_core::expr::parse_expr("'littleEndian'").unwrap();
+    let dyn_ast = dfdl_core::expr::parse_expr("./bo").unwrap();
     let rv_dyn: RuntimeValue<ByteOrder> = RuntimeValue::Dynamic(ExprId(7));
     assert!(!rv_dyn.is_static());
     assert!(rv_dyn.is_dynamic());
@@ -8821,7 +8824,7 @@ fn test_pr4_runtime_value_and_statement_flags() {
         length_kind: LengthKind::Explicit,
         length_prop: Some(DfdlProp::Constant(2)),
         byte_order_prop: DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
-            raw: alloc::string::String::from("{ 'littleEndian' }"),
+            raw: alloc::string::String::from("{ ./bo }"),
             ast: dyn_ast,
         })),
         ..Default::default()
@@ -8840,7 +8843,9 @@ fn test_pr4_runtime_value_and_statement_flags() {
     // Lowering must allocate a non-None `ExprId` for `byte_order_expr` and register its origin.
     assert!(ep.byte_order_expr.is_some());
     assert_eq!(
-        ep.direct_expr_id(ExprOrigin::DynamicProperty("byteOrder")),
+        ep.direct_expr_id(ExprOrigin::DynamicProperty(
+            dfdl_sir::semantic::DynamicPropertyKey::ByteOrder,
+        )),
         Some(ep.byte_order_expr)
     );
     // Inspect lowered codec plan to verify bound `ExprId` matches `TermExprPlan.byte_order_expr`.
@@ -9160,11 +9165,11 @@ fn test_pr3_schema_capabilities_and_fill_byte_validation() {
 
     // 4. Dynamic `encoding` expression sets `HAS_DYNAMIC_BO_ENC_OR_UNSIGNALED_UTF` to retain encoding stack state.
     // Enables dynamic character-encoding transitions while parsing/unparsing child subtrees.
-    let dyn_enc_ast = dfdl_core::expr::parse_expr("'UTF-8'").unwrap();
+    let dyn_enc_ast = dfdl_core::expr::parse_expr("./enc").unwrap();
     let dyn_props = ResolvedProperties {
         encoding_prop: DfdlProp::Expression(alloc::boxed::Box::new(
             dfdl_sir::types::DfdlPropExpr {
-                raw: alloc::string::String::from("{ 'UTF-8' }"),
+                raw: alloc::string::String::from("{ ./enc }"),
                 ast: dyn_enc_ast,
             },
         )),
@@ -9590,13 +9595,13 @@ fn test_qual_17_02_schema_capabilities_edge_cases_and_mutations() {
         DFDLErrorKind::InternalInvariant
     );
 
-    // 3. Dynamic `byteOrder` (`{ 'bigEndian' }`) sets `HAS_DYNAMIC_BO_ENC_OR_UNSIGNALED_UTF`;
+    // 3. Dynamic `byteOrder` (`{ ./bo }`) sets `HAS_DYNAMIC_BO_ENC_OR_UNSIGNALED_UTF`;
     //    falsely clearing capability flags must fail self-invariant checks.
-    let bo_ast = dfdl_core::expr::parse_expr("'bigEndian'").unwrap();
+    let bo_ast = dfdl_core::expr::parse_expr("./bo").unwrap();
     let dyn_bo_props = ResolvedProperties {
         byte_order_prop: DfdlProp::Expression(alloc::boxed::Box::new(
             dfdl_sir::types::DfdlPropExpr {
-                raw: alloc::string::String::from("{ 'bigEndian' }"),
+                raw: alloc::string::String::from("{ ./bo }"),
                 ast: bo_ast,
             },
         )),
@@ -9697,16 +9702,16 @@ fn test_qual_17_02_property_based_lowering_invariants() {
 
         // Synthesize leaf `e1` properties from the sampled feature bits.
         let mut leaf_props = ResolvedProperties {
-            // Dynamic `{ 'bigEndian' }` vs. static `ByteOrder::BigEndian`.
+            // Dynamic `{ ../e0 }` vs. static `ByteOrder::BigEndian` (non-foldable under Lot S1).
             byte_order_prop: if use_dyn_bo {
-                expr_prop("'bigEndian'", "{ 'bigEndian' }")
+                expr_prop("../e0", "{ ../e0 }")
             } else {
                 DfdlProp::Constant(ByteOrder::BigEndian)
             },
             encoding: EncodingKind::Ascii,
-            // Dynamic `{ 'ASCII' }` overrides static `EncodingKind` in `encoding_prop`.
+            // Dynamic `{ ../e0 }` overrides static `EncodingKind` in `encoding_prop`.
             encoding_prop: if use_dyn_enc {
-                expr_prop("'ASCII'", "{ 'ASCII' }")
+                expr_prop("../e0", "{ ../e0 }")
             } else {
                 DfdlProp::Constant(EncodingKind::Ascii)
             },

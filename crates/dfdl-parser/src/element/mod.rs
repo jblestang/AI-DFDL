@@ -862,6 +862,15 @@ impl<'a> ParserEngine<'a> {
                         )),
                     }
                 };
+                if !self.core.fused_telemetry.force_general_exec {
+                    if let Some(v) = self
+                        .require_occurrence_plan(term.id)
+                        .ok()
+                        .and_then(|occ| occ.occurs_count_constant)
+                    {
+                        return Ok(v);
+                    }
+                }
                 if let Some(ast) = self
                     .core
                     .schema

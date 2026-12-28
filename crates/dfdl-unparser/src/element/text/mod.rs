@@ -129,7 +129,7 @@ use crate::element::validation::validate_text_number_rounding_sir;
 use crate::UnparserEngine;
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_sir::semantic::{CalendarPlan, ExprOrigin, SemanticTerm};
+use dfdl_sir::semantic::{CalendarPlan, SemanticTerm};
 use dfdl_sir::types::{LengthKind, LengthUnits, TextNumberCheckPolicy, TextNumberRep};
 
 use encoding_helpers::*;
@@ -296,13 +296,69 @@ impl<'a> UnparserEngine<'a> {
                 let static_true = tf_opt.and_then(|t| t.text_boolean_true_rep.as_deref());
                 let static_false = tf_opt.and_then(|t| t.text_boolean_false_rep.as_deref());
                 let true_raw = self
-                    .eval_sir_string_prop_opt(term, "textBooleanTrueRep", static_true)?
+                    .eval_sir_string_prop_opt(
+                        term,
+                        dfdl_sir::semantic::DynamicPropertyKey::TextBooleanTrueRep,
+                        static_true,
+                    )?
                     .map(alloc::borrow::Cow::into_owned);
                 let false_raw = self
-                    .eval_sir_string_prop_opt(term, "textBooleanFalseRep", static_false)?
+                    .eval_sir_string_prop_opt(
+                        term,
+                        dfdl_sir::semantic::DynamicPropertyKey::TextBooleanFalseRep,
+                        static_false,
+                    )?
                     .map(alloc::borrow::Cow::into_owned);
                 let enc = self.eff_encoding(term);
-                let (true_tokens, false_tokens) =
+                let static_extras = tf_opt.and_then(|t| t.static_extras.as_deref());
+                let (true_tokens, false_tokens) = if !self.core.fused_telemetry.force_general_exec
+                    && !term
+                        .framing
+                        .dynamic_props
+                        .contains(dfdl_sir::semantic::DynamicPropertyKey::TextBooleanTrueRep)
+                    && !term
+                        .framing
+                        .dynamic_props
+                        .contains(dfdl_sir::semantic::DynamicPropertyKey::TextBooleanFalseRep)
+                    && !term
+                        .framing
+                        .dynamic_props
+                        .contains(dfdl_sir::semantic::DynamicPropertyKey::Encoding)
+                    && static_extras.is_some_and(|e| e.static_bool_rep_error.is_some())
+                {
+                    if let Some(err) = static_extras.and_then(|e| e.static_bool_rep_error.as_ref()) {
+                        return Err(err.to_dfdl_error());
+                    }
+                    (alloc::vec::Vec::new(), alloc::vec::Vec::new())
+                } else if !self.core.fused_telemetry.force_general_exec
+                    && !term
+                        .framing
+                        .dynamic_props
+                        .contains(dfdl_sir::semantic::DynamicPropertyKey::TextBooleanTrueRep)
+                    && !term
+                        .framing
+                        .dynamic_props
+                        .contains(dfdl_sir::semantic::DynamicPropertyKey::TextBooleanFalseRep)
+                    && !term
+                        .framing
+                        .dynamic_props
+                        .contains(dfdl_sir::semantic::DynamicPropertyKey::Encoding)
+                    && static_extras.is_some_and(|e| {
+                        e.static_bool_rep_validated
+                            && e.compiled_bool_true_tokens.is_some()
+                            && e.compiled_bool_false_tokens.is_some()
+                    })
+                {
+                    let tt = static_extras
+                        .and_then(|e| e.compiled_bool_true_tokens.as_deref())
+                        .map(|s| s.iter().map(|b| String::from(b.as_ref())).collect())
+                        .unwrap_or_default();
+                    let ft = static_extras
+                        .and_then(|e| e.compiled_bool_false_tokens.as_deref())
+                        .map(|s| s.iter().map(|b| String::from(b.as_ref())).collect())
+                        .unwrap_or_default();
+                    (tt, ft)
+                } else {
                     dfdl_core::properties::entities::validate_and_decode_text_boolean_reps(
                         true_raw.as_deref(),
                         false_raw.as_deref(),
@@ -312,7 +368,8 @@ impl<'a> UnparserEngine<'a> {
                         ),
                         term.framing.length_units == LengthUnits::Characters,
                         &enc,
-                    )?;
+                    )?
+                };
                 let chosen = if *b {
                     true_tokens.into_iter().next().unwrap_or_default()
                 } else {
@@ -486,33 +543,26 @@ impl<'a> UnparserEngine<'a> {
             return Ok(special_str);
         }
 
-        let dec_is_dyn = self
-            .core
-            .schema
-            .term_expr_ast(
-                term.id,
-                ExprOrigin::DynamicProperty("textStandardDecimalSeparator"),
-            )
-            .is_some();
-        let grp_is_dyn = self
-            .core
-            .schema
-            .term_expr_ast(
-                term.id,
-                ExprOrigin::DynamicProperty("textStandardGroupingSeparator"),
-            )
-            .is_some();
-        let exp_is_dyn = self
-            .core
-            .schema
-            .term_expr_ast(
-                term.id,
-                ExprOrigin::DynamicProperty("textStandardExponentRep"),
-            )
-            .is_some();
+        use dfdl_sir::semantic::DynamicPropertyKey;
+        let dec_is_dyn = term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::TextStandardDecimalSeparator);
+        let grp_is_dyn = term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::TextStandardGroupingSeparator);
+        let exp_is_dyn = term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::TextStandardExponentRep);
         let dec = if dec_is_dyn {
             let raw = self
-                .eval_sir_string_prop_opt(term, "textStandardDecimalSeparator", None)?
+                .eval_sir_string_prop_opt(
+                    term,
+                    DynamicPropertyKey::TextStandardDecimalSeparator,
+                    None,
+                )?
                 .map(alloc::borrow::Cow::into_owned)
                 .unwrap_or_default();
             dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
@@ -525,7 +575,11 @@ impl<'a> UnparserEngine<'a> {
         };
         let grp = if grp_is_dyn {
             let raw = self
-                .eval_sir_string_prop_opt(term, "textStandardGroupingSeparator", None)?
+                .eval_sir_string_prop_opt(
+                    term,
+                    DynamicPropertyKey::TextStandardGroupingSeparator,
+                    None,
+                )?
                 .map(alloc::borrow::Cow::into_owned)
                 .unwrap_or_default();
             dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
@@ -538,7 +592,7 @@ impl<'a> UnparserEngine<'a> {
         };
         let exp = if exp_is_dyn {
             let raw = self
-                .eval_sir_string_prop_opt(term, "textStandardExponentRep", None)?
+                .eval_sir_string_prop_opt(term, DynamicPropertyKey::TextStandardExponentRep, None)?
                 .map(alloc::borrow::Cow::into_owned)
                 .unwrap_or_default();
             Some(
@@ -553,19 +607,40 @@ impl<'a> UnparserEngine<'a> {
                 .and_then(|t| t.text_standard_exponent_rep.as_deref())
                 .map(String::from)
         };
-        dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term(
-            self.core.schema,
-            term,
-            (!dec.is_empty()).then_some((
-                dec.as_str(),
-                tf_opt.is_some_and(|t| t.text_standard_decimal_separator_explicit),
-            )),
-            (!grp.is_empty()).then_some((
-                grp.as_str(),
-                tf_opt.is_some_and(|t| t.text_standard_grouping_separator_explicit),
-            )),
-            exp.as_deref(),
-        )?;
+        let static_extras = tf_opt.and_then(|t| t.static_extras.as_deref());
+        let no_dyn_num_sep = !self.core.fused_telemetry.force_general_exec
+            && !term
+                .framing
+                .dynamic_props
+                .contains(DynamicPropertyKey::TextStandardDecimalSeparator)
+            && !term
+                .framing
+                .dynamic_props
+                .contains(DynamicPropertyKey::TextStandardGroupingSeparator)
+            && !term
+                .framing
+                .dynamic_props
+                .contains(DynamicPropertyKey::TextStandardExponentRep);
+        if no_dyn_num_sep {
+            if let Some(err) = static_extras.and_then(|e| e.static_number_sep_error.as_ref()) {
+                return Err(err.to_dfdl_error());
+            }
+        }
+        if !(no_dyn_num_sep && static_extras.is_some_and(|e| e.static_number_sep_validated)) {
+            dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term(
+                self.core.schema,
+                term,
+                (!dec.is_empty()).then_some((
+                    dec.as_str(),
+                    tf_opt.is_some_and(|t| t.text_standard_decimal_separator_explicit),
+                )),
+                (!grp.is_empty()).then_some((
+                    grp.as_str(),
+                    tf_opt.is_some_and(|t| t.text_standard_grouping_separator_explicit),
+                )),
+                exp.as_deref(),
+            )?;
+        }
         let dec_first = dfdl_kernel::shared::numbers::first_decimal_sep(&dec);
         Ok(
             dfdl_kernel::shared::numbers::format_text_number_with_compiled(
@@ -609,7 +684,7 @@ impl<'a> UnparserEngine<'a> {
             let lang = match self
                 .eval_sir_string_prop_opt(
                     term,
-                    "calendarLanguage",
+                    dfdl_sir::semantic::DynamicPropertyKey::CalendarLanguage,
                     cal_opt.and_then(|c| c.language.as_deref()),
                 )?
                 .map(alloc::borrow::Cow::into_owned)
@@ -628,7 +703,7 @@ impl<'a> UnparserEngine<'a> {
             let tz_owned = self
                 .eval_sir_string_prop_opt(
                     term,
-                    "calendarTimeZone",
+                    dfdl_sir::semantic::DynamicPropertyKey::CalendarTimeZone,
                     cal_opt.and_then(|c| c.time_zone_raw.as_deref()),
                 )?
                 .map(alloc::borrow::Cow::into_owned);
@@ -908,22 +983,46 @@ fn implicit_calendar_string_impl(
     };
     // Only apply DST when a date component is available to determine the calendar instant.
     let eff_observe_dst = cal_opt.is_none_or(|c| c.observe_dst) && has_date;
-    // Resolve the schema timezone's offset (in minutes from UTC) at the value's civil date/time.
-    if let Some(schema_tz_off) = tz_str.filter(|tz| !tz.is_empty()).and_then(|tz| {
-        dfdl_kernel::shared::calendar::effective_tz_offset_minutes_at_hms(
-            tz,
-            dfdl_kernel::shared::calendar::CivilDateTime {
-                year: y_dst,
-                month: m_dst,
-                day: d_dst,
-                hour: h_dst,
-                minute: min_dst,
-                second: sec_dst,
-            },
-            eff_observe_dst,
-            false,
-        )
-    }) {
+    // Resolve the schema timezone's offset (in minutes from UTC) via pre-parsed `CompiledTimeZone` (`Lot S4`).
+    let schema_tz_off_opt = if let Some(cal) = cal_opt {
+        if !matches!(
+            cal.compiled_time_zone,
+            dfdl_sir::semantic::CompiledTimeZone::None
+        ) {
+            dfdl_kernel::shared::calendar::effective_tz_offset_minutes_compiled(
+                cal.compiled_time_zone,
+                dfdl_kernel::shared::calendar::CivilDateTime {
+                    year: y_dst,
+                    month: m_dst,
+                    day: d_dst,
+                    hour: h_dst,
+                    minute: min_dst,
+                    second: sec_dst,
+                },
+                eff_observe_dst,
+                false,
+            )
+        } else {
+            tz_str.filter(|tz| !tz.is_empty()).and_then(|tz| {
+                dfdl_kernel::shared::calendar::effective_tz_offset_minutes_at_hms(
+                    tz,
+                    dfdl_kernel::shared::calendar::CivilDateTime {
+                        year: y_dst,
+                        month: m_dst,
+                        day: d_dst,
+                        hour: h_dst,
+                        minute: min_dst,
+                        second: sec_dst,
+                    },
+                    eff_observe_dst,
+                    false,
+                )
+            })
+        }
+    } else {
+        None
+    };
+    if let Some(schema_tz_off) = schema_tz_off_opt {
         // Detect trailing `Z` or fixed 6-byte `±HH:MM` timezone suffix on `s_val`.
         let split_opt = if let Some(prefix) = s_val.strip_suffix('Z') {
             // UTC `'Z'` suffix maps to offset `0` in `parse_tz_offset_minutes`.

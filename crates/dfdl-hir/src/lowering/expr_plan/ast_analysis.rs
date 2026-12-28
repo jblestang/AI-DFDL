@@ -883,10 +883,11 @@ pub(super) fn collect_term_dynamic_and_statement_exprs(
         }
     };
 
+    use dfdl_sir::semantic::DynamicPropertyKey;
     // Core representation, length, occurrence, and delimiter properties.
     if let Some(a) = props.encoding_prop.expr_ast() {
         out.push(LoweredExprSpec {
-            origin: ExprOrigin::DynamicProperty("encoding"),
+            origin: ExprOrigin::DynamicProperty(DynamicPropertyKey::Encoding),
             ast: Some(a.clone()),
             parsed: true,
             deferred_error: None,
@@ -894,7 +895,7 @@ pub(super) fn collect_term_dynamic_and_statement_exprs(
     }
     if let Some(a) = props.byte_order_prop.expr_ast() {
         out.push(LoweredExprSpec {
-            origin: ExprOrigin::DynamicProperty("byteOrder"),
+            origin: ExprOrigin::DynamicProperty(DynamicPropertyKey::ByteOrder),
             ast: Some(a.clone()),
             parsed: true,
             deferred_error: None,
@@ -922,45 +923,57 @@ pub(super) fn collect_term_dynamic_and_statement_exprs(
     }
     push_prop(
         &mut out,
-        ExprOrigin::DynamicProperty("initiator"),
+        ExprOrigin::DynamicProperty(DynamicPropertyKey::Initiator),
         props.initiator_prop.as_ref(),
     );
     push_prop(
         &mut out,
-        ExprOrigin::DynamicProperty("terminator"),
+        ExprOrigin::DynamicProperty(DynamicPropertyKey::Terminator),
         props.terminator_prop.as_ref(),
     );
     push_prop(
         &mut out,
-        ExprOrigin::DynamicProperty("separator"),
+        ExprOrigin::DynamicProperty(DynamicPropertyKey::Separator),
         props.separator_prop.as_ref(),
     );
     // Extended dynamic text-number, boolean, newline, and calendar language properties.
     // Per GFD.240 §13.11 & §13.15, `calendarPattern`, `calendarTimeZone`, and `nilValue`
     // are literal-only and never lowered as dynamic expression ASTs.
-    for (prop_name, prop_opt) in [
-        ("outputNewLine", props.output_new_line_prop()),
+    for (prop_key, prop_opt) in [
         (
-            "textStandardDecimalSeparator",
+            DynamicPropertyKey::OutputNewLine,
+            props.output_new_line_prop(),
+        ),
+        (
+            DynamicPropertyKey::TextStandardDecimalSeparator,
             props.text_standard_decimal_separator_prop(),
         ),
         (
-            "textStandardGroupingSeparator",
+            DynamicPropertyKey::TextStandardGroupingSeparator,
             props.text_standard_grouping_separator_prop(),
         ),
         (
-            "textStandardExponentRep",
+            DynamicPropertyKey::TextStandardExponentRep,
             props.text_standard_exponent_rep_prop(),
         ),
-        ("textBooleanTrueRep", props.text_boolean_true_rep_prop()),
-        ("textBooleanFalseRep", props.text_boolean_false_rep_prop()),
-        ("calendarLanguage", props.calendar_language_prop()),
+        (
+            DynamicPropertyKey::TextBooleanTrueRep,
+            props.text_boolean_true_rep_prop(),
+        ),
+        (
+            DynamicPropertyKey::TextBooleanFalseRep,
+            props.text_boolean_false_rep_prop(),
+        ),
+        (
+            DynamicPropertyKey::CalendarLanguage,
+            props.calendar_language_prop(),
+        ),
     ] {
-        push_prop(&mut out, ExprOrigin::DynamicProperty(prop_name), prop_opt);
+        push_prop(&mut out, ExprOrigin::DynamicProperty(prop_key), prop_opt);
     }
     if let Some(a) = props.binary_float_rep_prop().and_then(DfdlProp::expr_ast) {
         out.push(LoweredExprSpec {
-            origin: ExprOrigin::DynamicProperty("binaryFloatRep"),
+            origin: ExprOrigin::DynamicProperty(DynamicPropertyKey::BinaryFloatRep),
             ast: Some(a.clone()),
             parsed: true,
             deferred_error: None,
@@ -979,21 +992,21 @@ pub(super) fn collect_term_dynamic_and_statement_exprs(
     }
     // Dynamic escape-scheme character expressions (`escapeCharacter` / `escapeEscapeCharacter`).
     if let Some(ref es) = props.escape_scheme {
-        for (esc_name, ast_opt, raw_opt) in [
+        for (esc_key, ast_opt, raw_opt) in [
             (
-                "escapeCharacter",
+                DynamicPropertyKey::EscapeCharacter,
                 es.escape_character_ast.as_deref(),
                 es.escape_character.as_deref(),
             ),
             (
-                "escapeEscapeCharacter",
+                DynamicPropertyKey::EscapeEscapeCharacter,
                 es.escape_escape_character_ast.as_deref(),
                 es.escape_escape_character.as_deref(),
             ),
         ] {
             if let Some(ast) = ast_opt {
                 out.push(LoweredExprSpec {
-                    origin: ExprOrigin::EscapeScheme(esc_name),
+                    origin: ExprOrigin::DynamicProperty(esc_key),
                     ast: Some(ast.clone()),
                     parsed: true,
                     deferred_error: None,
@@ -1003,7 +1016,7 @@ pub(super) fn collect_term_dynamic_and_statement_exprs(
                     compile_braced_expr_spec(raw, Some("Invalid expression in property"))
                 {
                     out.push(LoweredExprSpec {
-                        origin: ExprOrigin::EscapeScheme(esc_name),
+                        origin: ExprOrigin::DynamicProperty(esc_key),
                         ast,
                         parsed,
                         deferred_error,

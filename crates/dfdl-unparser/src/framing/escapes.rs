@@ -21,9 +21,11 @@ impl<'a> UnparserEngine<'a> {
         let needs_full_path = precompiled_ast
             .or_else(|| {
                 self.core.current_term_id.and_then(|tid| {
-                    self.core
-                        .schema
-                        .term_expr_ast(tid, dfdl_sir::semantic::ExprOrigin::EscapeScheme(key))
+                    let prop_key = dfdl_sir::semantic::DynamicPropertyKey::from_dfdl_name(key)?;
+                    self.core.schema.term_expr_ast(
+                        tid,
+                        dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key),
+                    )
                 })
             })
             .is_none_or(|ast| ast.needs_full_current_path());

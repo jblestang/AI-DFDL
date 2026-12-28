@@ -568,7 +568,13 @@ impl<'a> ParserEngine<'a> {
             return Ok((!allow_empty || !lit.is_empty()).then(|| String::from(lit)));
         }
         // Resolve term-scoped namespaces and precompiled expression entry (or deferred SDE, `SIR-01`).
-        let origin = dfdl_sir::semantic::ExprOrigin::EscapeScheme(key);
+        let prop_key =
+            dfdl_sir::semantic::DynamicPropertyKey::from_dfdl_name(key).ok_or_else(|| {
+                DFDLError::internal_invariant_static(
+                    "Internal SIR invariant error: unknown escape-scheme property key",
+                )
+            })?;
+        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key);
         let ns = self.core.schema.term_origin_namespaces(term.id, origin);
         let entry_opt = self.core.schema.resolve_term_expr(term.id, origin)?;
         let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()).or(match key {

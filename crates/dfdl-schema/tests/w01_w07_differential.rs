@@ -359,7 +359,7 @@ fn w06_bound_expr_dispatch_discriminator_and_length_parity() -> Result<(), Strin
                lengthKind="implicit"/>
   <xs:annotation>
     <xs:appinfo source="http://www.ogf.org/dfdl/">
-      <dfdl:defineVariable name="strLen" type="xs:int" defaultValue="4"/>
+      <dfdl:defineVariable name="strLen" type="xs:int" defaultValue="4" external="true"/>
     </xs:appinfo>
   </xs:annotation>
   <xs:element name="root">

@@ -103,11 +103,14 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn evaluate_delim_sir_cow<'p>(
         &mut self,
         term: &dfdl_sir::semantic::SemanticTerm,
-        prop_name: &'static str,
+        prop_key: dfdl_sir::semantic::DynamicPropertyKey,
         static_raw: Option<&'p str>,
         builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<alloc::borrow::Cow<'p, str>> {
-        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
+        if !term.framing.dynamic_props.contains(prop_key) {
+            return Ok(alloc::borrow::Cow::Borrowed(static_raw.unwrap_or("")));
+        }
+        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key);
         // Resolve precompiled runtime expression AST or surface deferred lowering-time SDE (`SIR-01`).
         if let Some(ast) = self
             .core
@@ -120,7 +123,8 @@ impl<'a> ParserEngine<'a> {
             // Validate DFDL character entities and property-specific constraints at runtime
             // because dynamic expressions bypass static schema-compile literal validation.
             dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
-                prop_name, &val,
+                prop_key.as_dfdl_name(),
+                &val,
             )?;
             return Ok(alloc::borrow::Cow::Owned(val));
         }

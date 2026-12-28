@@ -651,6 +651,13 @@ impl SemanticSchema {
         &self.expr_inventory
     }
 
+    /// Returns the dense slice of per-term [`TermExprPlan`] entries indexed by `NodeId.0`.
+    #[inline]
+    #[must_use]
+    pub fn expr_plans(&self) -> &[TermExprPlan] {
+        &self.expr_plans
+    }
+
     /// Looks up a [`CompiledExprEntry`] by [`ExprId`].
     ///
     /// # Arguments

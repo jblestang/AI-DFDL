@@ -203,8 +203,14 @@ impl<'a> UnparserEngine<'a> {
                     } else {
                         // Pad with `pad_code` according to `justification` and `textTrimKind`.
                         let pad_str = pad_char_for_value(self.core.schema, term, val);
-                        let pad_code =
-                            sub_byte_pad_code(pad_str, &eff_encoding, cb, enc_err_policy)?;
+                        let pad_code = resolve_sub_byte_pad_code_for_term(
+                            self,
+                            term,
+                            val,
+                            pad_str,
+                            &eff_encoding,
+                            cb,
+                        )?;
                         match justification {
                             // Right justification prepends all pad codes before the content.
                             TextJustification::Right => {
@@ -272,7 +278,14 @@ impl<'a> UnparserEngine<'a> {
                     // Pad short variable-length sub-byte output up to `target` `cb`-bit slots.
                     let pad_count = target.saturating_sub(codes.len());
                     let pad_str = pad_char_for_value(self.core.schema, term, val);
-                    let pad_code = sub_byte_pad_code(pad_str, &eff_encoding, cb, enc_err_policy)?;
+                    let pad_code = resolve_sub_byte_pad_code_for_term(
+                        self,
+                        term,
+                        val,
+                        pad_str,
+                        &eff_encoding,
+                        cb,
+                    )?;
                     let justification =
                         TextFormatPlan::text_justification_for_value(tf_opt, cal_opt, val);
                     match justification {

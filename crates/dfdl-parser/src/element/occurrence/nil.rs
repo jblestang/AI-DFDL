@@ -330,7 +330,7 @@ impl<'a> ParserEngine<'a> {
             let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
             if let Some(t) = self.evaluate_delim_sir_at(
                 term,
-                "terminator",
+                dfdl_sir::semantic::DynamicPropertyKey::Terminator,
                 static_term,
                 builder,
                 Some(&term.name.local_name),
@@ -614,7 +614,7 @@ impl<'a> ParserEngine<'a> {
         // Evaluate static or XPath-dynamic terminator expression; `None` means no terminator.
         let Some(t) = self.evaluate_delim_sir_at(
             term,
-            "terminator",
+            dfdl_sir::semantic::DynamicPropertyKey::Terminator,
             static_term,
             builder,
             Some(&term.name.local_name),
@@ -1116,6 +1116,8 @@ impl<'a> ParserEngine<'a> {
         // Complex elements have no simple-type trim policy; simple elements compute the
         // effective trim kind across text, numeric, calendar, and boolean format plans.
         let trim_kind = match term.simple_type() {
+            Some(_) if !self.core.fused_telemetry.force_general_exec => term.effective_trim_kind(),
+            Some(_) if !self.core.fused_telemetry.force_general_exec => term.effective_trim_kind(),
             Some(st) => {
                 TextFormatPlan::effective_trim_kind(term.framing.text_trim_kind, tf, cal, st)
             }
@@ -1651,7 +1653,7 @@ impl<'a> ParserEngine<'a> {
             let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
             if let Some(t) = self.evaluate_delim_sir_at(
                 term,
-                "terminator",
+                dfdl_sir::semantic::DynamicPropertyKey::Terminator,
                 static_term,
                 builder,
                 Some(&term.name.local_name),
@@ -1938,7 +1940,7 @@ impl<'a> ParserEngine<'a> {
                 let static_init = self.core.schema.static_delim_raw(term.framing.initiator);
                 if let Some(init) = self.evaluate_delim_sir_at(
                     term,
-                    "initiator",
+                    dfdl_sir::semantic::DynamicPropertyKey::Initiator,
                     static_init,
                     builder,
                     Some(&term.name.local_name),
@@ -2072,7 +2074,7 @@ impl<'a> ParserEngine<'a> {
                 let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
                 if let Some(term_str) = self.evaluate_delim_sir_at(
                     term,
-                    "terminator",
+                    dfdl_sir::semantic::DynamicPropertyKey::Terminator,
                     static_term,
                     builder,
                     Some(&term.name.local_name),

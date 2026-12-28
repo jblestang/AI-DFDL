@@ -360,7 +360,7 @@ impl<'a> ParserEngine<'a> {
                             self.core.schema.static_delim_raw(term.framing.terminator);
                         if let Ok(Some(term_str)) = self.eval_sir_string_prop_opt(
                             term,
-                            "terminator",
+                            dfdl_sir::semantic::DynamicPropertyKey::Terminator,
                             static_term,
                             builder,
                             Some(&term.name.local_name),

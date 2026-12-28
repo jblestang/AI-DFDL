@@ -426,11 +426,26 @@ pub fn execute_set_variables_core<'a, F: 'a, H: VarStmtHost<'a, F>>(
         if skipped {
             continue;
         }
-        let ast_opt = stmt
-            .expr_id()
-            .and_then(|eid| schema.expr_entry(eid))
-            .and_then(|e| e.ast.as_ref());
-        let evaluated = if let Some(ast) = ast_opt {
+        let entry_opt = stmt.expr_id().and_then(|eid| schema.expr_entry(eid));
+        let force_general = host.core().fused_telemetry.force_general_exec;
+        let evaluated = if !force_general {
+            if let Some(dfdl_sir::semantic::BoundExprOp::Literal(ref lit)) =
+                entry_opt.and_then(|e| e.bound_op.as_ref())
+            {
+                lit.clone()
+            } else if let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()) {
+                host.eval_var_stmt_ast(term.id, ast).map_err(|e| {
+                    // Keep unparse suspension markers untouched while adding location context to parse errors.
+                    if !direction.is_parsing() {
+                        e
+                    } else {
+                        format_variable_stmt_error(schema, e, stmt.source_line, "dfdl:setVariable")
+                    }
+                })?
+            } else {
+                DfdlValue::String(stmt.literal_value().map(String::from).unwrap_or_default())
+            }
+        } else if let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()) {
             host.eval_var_stmt_ast(term.id, ast).map_err(|e| {
                 // Keep unparse suspension markers untouched while adding location context to parse errors.
                 if !direction.is_parsing() {
@@ -559,11 +574,32 @@ pub fn execute_new_variable_instances_core<'a, F: 'a, H: VarStmtHost<'a, F>>(
         if skipped {
             continue;
         }
-        let ast_opt = stmt
-            .expr_id()
-            .and_then(|eid| schema.expr_entry(eid))
-            .and_then(|e| e.ast.as_ref());
-        let eval_res = if let Some(ast) = ast_opt {
+        let entry_opt = stmt.expr_id().and_then(|eid| schema.expr_entry(eid));
+        let force_general = host.core().fused_telemetry.force_general_exec;
+        let eval_res = if !force_general {
+            if let Some(dfdl_sir::semantic::BoundExprOp::Literal(ref lit)) =
+                entry_opt.and_then(|e| e.bound_op.as_ref())
+            {
+                Ok(Some(lit.clone()))
+            } else if let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()) {
+                host.eval_var_stmt_ast(term.id, ast).map(Some).map_err(|e| {
+                    if !direction.is_parsing() {
+                        e
+                    } else {
+                        format_variable_stmt_error(
+                            schema,
+                            e,
+                            stmt.source_line,
+                            "dfdl:newVariableInstance",
+                        )
+                    }
+                })
+            } else {
+                Ok(stmt
+                    .literal_value()
+                    .map(|raw_str| DfdlValue::String(String::from(raw_str))))
+            }
+        } else if let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()) {
             host.eval_var_stmt_ast(term.id, ast).map(Some).map_err(|e| {
                 if !direction.is_parsing() {
                     e
@@ -639,16 +675,30 @@ pub fn evaluate_dynamic_bo_enc_core(
         return Ok(result);
     }
 
-    let enc_origin = ExprOrigin::DynamicProperty("encoding");
-    let dyn_encoding_opt = if let Some(ast) = schema.term_expr_ast(term.id, enc_origin) {
-        let ns = schema.term_origin_namespaces(term.id, enc_origin);
-        Some(eval_origin(enc_origin, ast, ns)?)
+    use dfdl_sir::semantic::DynamicPropertyKey;
+    let enc_origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::Encoding);
+    let dyn_encoding_opt = if term
+        .framing
+        .dynamic_props
+        .contains(DynamicPropertyKey::Encoding)
+    {
+        if let Some(ast) = schema.term_expr_ast(term.id, enc_origin) {
+            let ns = schema.term_origin_namespaces(term.id, enc_origin);
+            Some(eval_origin(enc_origin, ast, ns)?)
+        } else {
+            None
+        }
     } else {
         None
     };
 
-    let bo_origin = ExprOrigin::DynamicProperty("byteOrder");
-    let bo_ast = schema.term_expr_ast(term.id, bo_origin);
+    let bo_origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::ByteOrder);
+    let bo_ast = term
+        .framing
+        .dynamic_props
+        .contains(DynamicPropertyKey::ByteOrder)
+        .then(|| schema.term_expr_ast(term.id, bo_origin))
+        .flatten();
     let needs_bo =
         bo_ast.is_some() && (reads_byte_order || term.prefixed_inherits_byte_order(schema));
     if needs_bo {

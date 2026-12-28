@@ -414,7 +414,12 @@ impl<'a> ParserEngine<'a> {
             }
             None if !term.framing.initiator.is_none() => {
                 // Dynamic DFDL expression initiator: evaluate and check every whitespace-separated alternative.
-                let evaluated = self.evaluate_delim_sir_cow(term, "initiator", None, builder)?;
+                let evaluated = self.evaluate_delim_sir_cow(
+                    term,
+                    dfdl_sir::semantic::DynamicPropertyKey::Initiator,
+                    None,
+                    builder,
+                )?;
                 // Under `initiatedContent='yes'`, even one `%ES;` alternative in a delimiter list is invalid.
                 let is_empty_init = evaluated.is_empty()
                     || evaluated
@@ -527,7 +532,12 @@ impl<'a> ParserEngine<'a> {
             None if matches!(term.framing.separator, DelimiterKind::None) => None,
             None => {
                 // Dynamic separator expression: validate non-empty after trimming list-separating whitespace.
-                let evaluated = self.evaluate_delim_sir_cow(term, "separator", None, builder)?;
+                let evaluated = self.evaluate_delim_sir_cow(
+                    term,
+                    dfdl_sir::semantic::DynamicPropertyKey::Separator,
+                    None,
+                    builder,
+                )?;
                 if evaluated.trim().is_empty() {
                     return Err(DFDLError::sde(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
                         "Schema Definition Error: Property separator cannot be empty string (Non-empty string required)",
@@ -544,7 +554,12 @@ impl<'a> ParserEngine<'a> {
             None if term.framing.terminator.is_none() => None,
             None => {
                 // Dynamic terminator expression: empty string evaluates to `None` (no active terminator).
-                let evaluated = self.evaluate_delim_sir_cow(term, "terminator", None, builder)?;
+                let evaluated = self.evaluate_delim_sir_cow(
+                    term,
+                    dfdl_sir::semantic::DynamicPropertyKey::Terminator,
+                    None,
+                    builder,
+                )?;
                 if evaluated.is_empty() {
                     None
                 } else {

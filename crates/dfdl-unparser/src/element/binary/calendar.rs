@@ -38,10 +38,10 @@ impl<'a> UnparserEngine<'a> {
     fn eval_calendar_prop_opt(
         &mut self,
         term: &SemanticTerm,
-        prop_name: &'static str,
+        prop_key: dfdl_sir::semantic::DynamicPropertyKey,
         static_val: Option<&str>,
     ) -> DFDLResult<Option<alloc::string::String>> {
-        self.eval_sir_string_prop_opt(term, prop_name, static_val)
+        self.eval_sir_string_prop_opt(term, prop_key, static_val)
             .map(|o| o.map(alloc::borrow::Cow::into_owned))
     }
 
@@ -329,7 +329,7 @@ impl<'a> UnparserEngine<'a> {
         // Resolve and validate `dfdl:calendarLanguage` (skipping validation for default "en").
         let lang_ref = self.eval_calendar_prop_opt(
             term,
-            "calendarLanguage",
+            dfdl_sir::semantic::DynamicPropertyKey::CalendarLanguage,
             cal_opt.and_then(|c| c.language.as_deref()),
         )?;
         if let Some(ref lang) = lang_ref {
@@ -344,7 +344,7 @@ impl<'a> UnparserEngine<'a> {
         // Resolve optional `dfdl:calendarTimeZone` (static or dynamic DFDL expression).
         let tz_ref = self.eval_calendar_prop_opt(
             term,
-            "calendarTimeZone",
+            dfdl_sir::semantic::DynamicPropertyKey::CalendarTimeZone,
             cal_opt.and_then(|c| c.time_zone_raw.as_deref()),
         )?;
         // Fast-path: When effective pattern is standard "HHmmss" or "hhmmss" with no non-UTC timezone override,
@@ -705,7 +705,7 @@ impl<'a> UnparserEngine<'a> {
                 let (val_off, val_has_explicit_tz) = if val_tz.is_empty() {
                     let cal_tz = self.eval_calendar_prop_opt(
                         term,
-                        "calendarTimeZone",
+                        dfdl_sir::semantic::DynamicPropertyKey::CalendarTimeZone,
                         cal_opt.and_then(|c| c.time_zone_raw.as_deref()),
                     )?;
                     match cal_tz.as_deref().map(str::trim).filter(|t| !t.is_empty()) {

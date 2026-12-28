@@ -302,12 +302,14 @@ impl CompiledSchema {
                                 .map_err(&with_elem_ctx)?;
                         }
                     }
-                    // Dynamic `byteOrder` uses `"byteOrder"` as its `DynamicProperty` key in `ExprPlan`.
+                    // Dynamic `byteOrder` uses `DynamicPropertyKey::ByteOrder`.
                     if let Some(expr_str) = term.properties.byte_order_expr_str() {
                         // Lookup origin scope for dynamic `byteOrder="{...}"` (often on default format).
                         let origin_ns = semantic.term_origin_namespaces(
                             term.id,
-                            ExprOrigin::DynamicProperty("byteOrder"),
+                            ExprOrigin::DynamicProperty(
+                                dfdl_sir::semantic::DynamicPropertyKey::ByteOrder,
+                            ),
                         );
                         dfdl_core::expr::validate_expression_namespaces(expr_str, origin_ns)
                             .map_err(&with_elem_ctx)?;
@@ -322,19 +324,22 @@ impl CompiledSchema {
                     }
                     // Check all 12 dynamic formatting/delimiter properties that may contain `{expr}`
                     // bodies, resolving each property's origin namespace environment individually.
-                    for (prop_name, prop_expr) in [
+                    for (prop_key, prop_expr) in [
                         // Character encoding used for text representations and delimiters.
-                        ("encoding", term.properties.encoding_prop.raw_expr()),
+                        (
+                            dfdl_sir::semantic::DynamicPropertyKey::Encoding,
+                            term.properties.encoding_prop.raw_expr(),
+                        ),
                         // Line ending sequence emitted during unparsing of `%NL;` entities.
                         (
-                            "outputNewLine",
+                            dfdl_sir::semantic::DynamicPropertyKey::OutputNewLine,
                             term.properties
                                 .output_new_line_prop()
                                 .and_then(DfdlProp::raw_expr),
                         ),
                         // Leading delimiter expression before the term's content.
                         (
-                            "initiator",
+                            dfdl_sir::semantic::DynamicPropertyKey::Initiator,
                             term.properties
                                 .initiator_prop
                                 .as_ref()
@@ -342,7 +347,7 @@ impl CompiledSchema {
                         ),
                         // Trailing delimiter expression after the term's content.
                         (
-                            "terminator",
+                            dfdl_sir::semantic::DynamicPropertyKey::Terminator,
                             term.properties
                                 .terminator_prop
                                 .as_ref()
@@ -350,7 +355,7 @@ impl CompiledSchema {
                         ),
                         // Infix/prefix/postfix delimiter expression between sequence children.
                         (
-                            "separator",
+                            dfdl_sir::semantic::DynamicPropertyKey::Separator,
                             term.properties
                                 .separator_prop
                                 .as_ref()
@@ -358,49 +363,49 @@ impl CompiledSchema {
                         ),
                         // Decimal point character expression for standard text numbers.
                         (
-                            "textStandardDecimalSeparator",
+                            dfdl_sir::semantic::DynamicPropertyKey::TextStandardDecimalSeparator,
                             term.properties
                                 .text_standard_decimal_separator_prop()
                                 .and_then(DfdlProp::raw_expr),
                         ),
                         // Thousands/grouping separator expression for standard text numbers.
                         (
-                            "textStandardGroupingSeparator",
+                            dfdl_sir::semantic::DynamicPropertyKey::TextStandardGroupingSeparator,
                             term.properties
                                 .text_standard_grouping_separator_prop()
                                 .and_then(DfdlProp::raw_expr),
                         ),
                         // Exponent indicator string expression (e.g., `"E"` / `"e"`) for floats/decimals.
                         (
-                            "textStandardExponentRep",
+                            dfdl_sir::semantic::DynamicPropertyKey::TextStandardExponentRep,
                             term.properties
                                 .text_standard_exponent_rep_prop()
                                 .and_then(DfdlProp::raw_expr),
                         ),
                         // Text representation string expression for boolean `true`.
                         (
-                            "textBooleanTrueRep",
+                            dfdl_sir::semantic::DynamicPropertyKey::TextBooleanTrueRep,
                             term.properties
                                 .text_boolean_true_rep_prop()
                                 .and_then(DfdlProp::raw_expr),
                         ),
                         // Text representation string expression for boolean `false`.
                         (
-                            "textBooleanFalseRep",
+                            dfdl_sir::semantic::DynamicPropertyKey::TextBooleanFalseRep,
                             term.properties
                                 .text_boolean_false_rep_prop()
                                 .and_then(DfdlProp::raw_expr),
                         ),
                         // Locale/language tag expression for text calendar formatting/parsing.
                         (
-                            "calendarLanguage",
+                            dfdl_sir::semantic::DynamicPropertyKey::CalendarLanguage,
                             term.properties
                                 .calendar_language_prop()
                                 .and_then(DfdlProp::raw_expr),
                         ),
                         // Binary floating-point encoding (`ieee` vs `ibm390Hex`) expression.
                         (
-                            "binaryFloatRep",
+                            dfdl_sir::semantic::DynamicPropertyKey::BinaryFloatRep,
                             term.properties
                                 .binary_float_rep_prop()
                                 .and_then(DfdlProp::raw_expr),
@@ -414,7 +419,7 @@ impl CompiledSchema {
                             // property (e.g., an inherited `dfdl:defineFormat` namespace scope).
                             let origin_ns = semantic.term_origin_namespaces(
                                 term.id,
-                                ExprOrigin::DynamicProperty(prop_name),
+                                ExprOrigin::DynamicProperty(prop_key),
                             );
                             dfdl_core::expr::validate_expression_namespaces(expr_str, origin_ns)
                                 .map_err(&with_elem_ctx)?;
@@ -751,8 +756,10 @@ impl CompiledSchema {
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
             // Resolve namespaces from the `terminator` property origin.
-            let term_ns =
-                semantic.term_origin_namespaces(term.id, ExprOrigin::DynamicProperty("terminator"));
+            let term_ns = semantic.term_origin_namespaces(
+                term.id,
+                ExprOrigin::DynamicProperty(dfdl_sir::semantic::DynamicPropertyKey::Terminator),
+            );
             // Validate terminator expression AST under `ctx_stack`.
             wrap_past_root(
                 raw,
@@ -769,8 +776,10 @@ impl CompiledSchema {
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
             // Resolve namespaces from the `initiator` property origin.
-            let init_ns =
-                semantic.term_origin_namespaces(term.id, ExprOrigin::DynamicProperty("initiator"));
+            let init_ns = semantic.term_origin_namespaces(
+                term.id,
+                ExprOrigin::DynamicProperty(dfdl_sir::semantic::DynamicPropertyKey::Initiator),
+            );
             // Validate initiator expression AST under `ctx_stack`.
             wrap_past_root(
                 raw,
@@ -787,8 +796,10 @@ impl CompiledSchema {
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
             // Resolve namespaces from the `separator` property origin.
-            let sep_ns =
-                semantic.term_origin_namespaces(term.id, ExprOrigin::DynamicProperty("separator"));
+            let sep_ns = semantic.term_origin_namespaces(
+                term.id,
+                ExprOrigin::DynamicProperty(dfdl_sir::semantic::DynamicPropertyKey::Separator),
+            );
             // Validate separator expression AST under `ctx_stack`.
             wrap_past_root(
                 raw,

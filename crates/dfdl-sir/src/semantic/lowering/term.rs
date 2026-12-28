@@ -94,6 +94,34 @@ impl SemanticTerm {
         }
     }
 
+    /// Returns the precomputed effective `TextTrimKind` for simple elements, or
+    /// `self.framing.text_trim_kind` for non-simple terms (`Lot S5`).
+    #[inline]
+    #[must_use]
+    pub const fn effective_trim_kind(&self) -> crate::types::TextTrimKind {
+        match self.kind {
+            SemanticTermKind::SimpleElement {
+                effective_trim_kind,
+                ..
+            } => effective_trim_kind,
+            _ => self.framing.text_trim_kind,
+        }
+    }
+
+    /// Returns the precomputed effective `TextJustification` for simple elements, or
+    /// `TextJustification::Left` for non-simple terms (`Lot S5`).
+    #[inline]
+    #[must_use]
+    pub const fn effective_justification(&self) -> crate::types::TextJustification {
+        match self.kind {
+            SemanticTermKind::SimpleElement {
+                effective_justification,
+                ..
+            } => effective_justification,
+            _ => crate::types::TextJustification::Left,
+        }
+    }
+
     /// Returns the child model-group [`NodeId`] when this term is a complex element.
     ///
     /// # Returns

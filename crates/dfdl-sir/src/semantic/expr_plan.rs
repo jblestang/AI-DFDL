@@ -515,6 +515,167 @@ impl<T: Copy> RuntimeValue<T> {
     }
 }
 
+/// Closed set of DFDL properties that may carry runtime `{ expr }` expressions in SIR.
+///
+/// Replaces stringly-typed `ExprOrigin::DynamicProperty(&'static str)` and
+/// `ExprOrigin::EscapeScheme(&'static str)` keys with a single `Copy` enum fitting inside a
+/// 16-bit [`DynamicPropMask`] bitfield on `FramingPlan`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DynamicPropertyKey {
+    /// `dfdl:encoding`
+    Encoding,
+    /// `dfdl:byteOrder`
+    ByteOrder,
+    /// `dfdl:binaryFloatRep`
+    BinaryFloatRep,
+    /// `dfdl:initiator`
+    Initiator,
+    /// `dfdl:terminator`
+    Terminator,
+    /// `dfdl:separator`
+    Separator,
+    /// `dfdl:outputNewLine`
+    OutputNewLine,
+    /// `dfdl:textBooleanTrueRep`
+    TextBooleanTrueRep,
+    /// `dfdl:textBooleanFalseRep`
+    TextBooleanFalseRep,
+    /// `dfdl:textStandardDecimalSeparator`
+    TextStandardDecimalSeparator,
+    /// `dfdl:textStandardGroupingSeparator`
+    TextStandardGroupingSeparator,
+    /// `dfdl:textStandardExponentRep`
+    TextStandardExponentRep,
+    /// `dfdl:calendarLanguage`
+    CalendarLanguage,
+    /// `dfdl:calendarTimeZone`
+    CalendarTimeZone,
+    /// `dfdl:escapeCharacter`
+    EscapeCharacter,
+    /// `dfdl:escapeEscapeCharacter`
+    EscapeEscapeCharacter,
+}
+
+impl DynamicPropertyKey {
+    /// Returns the canonical DFDL property name string.
+    #[inline]
+    #[must_use]
+    pub const fn as_dfdl_name(self) -> &'static str {
+        match self {
+            Self::Encoding => "encoding",
+            Self::ByteOrder => "byteOrder",
+            Self::BinaryFloatRep => "binaryFloatRep",
+            Self::Initiator => "initiator",
+            Self::Terminator => "terminator",
+            Self::Separator => "separator",
+            Self::OutputNewLine => "outputNewLine",
+            Self::TextBooleanTrueRep => "textBooleanTrueRep",
+            Self::TextBooleanFalseRep => "textBooleanFalseRep",
+            Self::TextStandardDecimalSeparator => "textStandardDecimalSeparator",
+            Self::TextStandardGroupingSeparator => "textStandardGroupingSeparator",
+            Self::TextStandardExponentRep => "textStandardExponentRep",
+            Self::CalendarLanguage => "calendarLanguage",
+            Self::CalendarTimeZone => "calendarTimeZone",
+            Self::EscapeCharacter => "escapeCharacter",
+            Self::EscapeEscapeCharacter => "escapeEscapeCharacter",
+        }
+    }
+
+    /// Parses a canonical DFDL property name into its [`DynamicPropertyKey`].
+    #[inline]
+    #[must_use]
+    pub fn from_dfdl_name(name: &str) -> Option<Self> {
+        match name {
+            "encoding" => Some(Self::Encoding),
+            "byteOrder" => Some(Self::ByteOrder),
+            "binaryFloatRep" => Some(Self::BinaryFloatRep),
+            "initiator" => Some(Self::Initiator),
+            "terminator" => Some(Self::Terminator),
+            "separator" => Some(Self::Separator),
+            "outputNewLine" => Some(Self::OutputNewLine),
+            "textBooleanTrueRep" => Some(Self::TextBooleanTrueRep),
+            "textBooleanFalseRep" => Some(Self::TextBooleanFalseRep),
+            "textStandardDecimalSeparator" => Some(Self::TextStandardDecimalSeparator),
+            "textStandardGroupingSeparator" => Some(Self::TextStandardGroupingSeparator),
+            "textStandardExponentRep" => Some(Self::TextStandardExponentRep),
+            "calendarLanguage" => Some(Self::CalendarLanguage),
+            "calendarTimeZone" => Some(Self::CalendarTimeZone),
+            "escapeCharacter" => Some(Self::EscapeCharacter),
+            "escapeEscapeCharacter" => Some(Self::EscapeEscapeCharacter),
+            _ => None,
+        }
+    }
+
+    /// Returns the single-bit mask corresponding to this property in [`DynamicPropMask`].
+    #[inline]
+    #[must_use]
+    pub const fn bit(self) -> u16 {
+        match self {
+            Self::Encoding => 1 << 0,
+            Self::ByteOrder => 1 << 1,
+            Self::BinaryFloatRep => 1 << 2,
+            Self::Initiator => 1 << 3,
+            Self::Terminator => 1 << 4,
+            Self::Separator => 1 << 5,
+            Self::OutputNewLine => 1 << 6,
+            Self::TextBooleanTrueRep => 1 << 7,
+            Self::TextBooleanFalseRep => 1 << 8,
+            Self::TextStandardDecimalSeparator => 1 << 9,
+            Self::TextStandardGroupingSeparator => 1 << 10,
+            Self::TextStandardExponentRep => 1 << 11,
+            Self::CalendarLanguage => 1 << 12,
+            Self::CalendarTimeZone => 1 << 13,
+            Self::EscapeCharacter => 1 << 14,
+            Self::EscapeEscapeCharacter => 1 << 15,
+        }
+    }
+}
+
+/// Compact 16-bit presence mask for remaining non-folded [`DynamicPropertyKey`] expressions on a term.
+///
+/// Enables O(1) short-circuit checks (`!term.framing.dynamic_props.contains(key)`) before
+/// inspecting `TermExprPlan` or `expr_inventory`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct DynamicPropMask(u16);
+
+impl DynamicPropMask {
+    /// Empty mask indicating no dynamic properties remain on the term.
+    pub const EMPTY: Self = Self(0);
+
+    /// Returns `true` when no dynamic property expression bit is set.
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns `true` when `key` has a live dynamic expression on this term.
+    #[inline]
+    #[must_use]
+    pub const fn contains(self, key: DynamicPropertyKey) -> bool {
+        (self.0 & key.bit()) != 0
+    }
+
+    /// Sets the bit for `key`.
+    #[inline]
+    pub const fn insert(&mut self, key: DynamicPropertyKey) {
+        self.0 |= key.bit();
+    }
+
+    /// Clears the bit for `key`.
+    #[inline]
+    pub const fn remove(&mut self, key: DynamicPropertyKey) {
+        self.0 &= !key.bit();
+    }
+
+    /// Returns `true` when any bit is set in both masks.
+    #[inline]
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+}
+
 /// Schema property or statement slot from which a compiled expression originates.
 ///
 /// Uniquely identifies the semantic hook on an owning `NodeId` inside `CompiledExprEntry` and
@@ -572,16 +733,8 @@ pub enum ExprOrigin {
     ///
     /// Parse-only O(1) branch selection key (`affects_unparse_suspension() == false`).
     ChoiceDispatchKey,
-    /// Dynamic formatting/delimiting property identified by DFDL property name
-    /// (e.g., `"encoding"`, `"byteOrder"`, `"initiator"`, `"terminator"`, `"separator"`).
-    ///
-    /// Also covers `nilValue`, `outputNewLine`, `binaryFloatRep`, `textStandard*`, `textBoolean*`,
-    /// and `calendar*` properties.
-    DynamicProperty(&'static str),
-    /// Dynamic escape-scheme property (`"escapeCharacter"` or `"escapeEscapeCharacter"`).
-    ///
-    /// Applies during text scanning and unparse escaping per DFDL §7.4 and §13.2.1.
-    EscapeScheme(&'static str),
+    /// Dynamic formatting, delimiting, or escape-scheme property identified by [`DynamicPropertyKey`].
+    DynamicProperty(DynamicPropertyKey),
 }
 
 impl ExprOrigin {
@@ -614,9 +767,7 @@ impl ExprOrigin {
             Self::ChoiceDispatchKey => Some(PropertyKeyName::Known(PropertyKey::ChoiceDispatchKey)),
             Self::Discriminator => Some(PropertyKeyName::parse("discriminator")),
             Self::DiscriminatorMessage => Some(PropertyKeyName::parse("discriminatorMessage")),
-            Self::DynamicProperty(name) | Self::EscapeScheme(name) => {
-                Some(PropertyKeyName::parse(name))
-            }
+            Self::DynamicProperty(key) => Some(PropertyKeyName::parse(key.as_dfdl_name())),
             // Annotation statements store line/namespace metadata outside PropertyStore bindings.
             Self::SetVariable(_)
             | Self::NewVariableInstance(_)
@@ -1120,12 +1271,24 @@ impl TermExprPlan {
             ExprOrigin::Discriminator => self.discriminator_expr = Some(id),
             ExprOrigin::DiscriminatorMessage => self.discriminator_msg_expr = Some(id),
             // Hot delimiter and representation framing properties.
-            ExprOrigin::DynamicProperty("initiator") => self.initiator_expr = Some(id),
-            ExprOrigin::DynamicProperty("terminator") => self.terminator_expr = Some(id),
-            ExprOrigin::DynamicProperty("separator") => self.separator_expr = Some(id),
-            ExprOrigin::DynamicProperty("encoding") => self.encoding_expr = Some(id),
-            ExprOrigin::DynamicProperty("byteOrder") => self.byte_order_expr = Some(id),
-            ExprOrigin::DynamicProperty("binaryFloatRep") => self.binary_float_rep_expr = Some(id),
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::Initiator) => {
+                self.initiator_expr = Some(id)
+            }
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::Terminator) => {
+                self.terminator_expr = Some(id)
+            }
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::Separator) => {
+                self.separator_expr = Some(id)
+            }
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::Encoding) => {
+                self.encoding_expr = Some(id)
+            }
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::ByteOrder) => {
+                self.byte_order_expr = Some(id)
+            }
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::BinaryFloatRep) => {
+                self.binary_float_rep_expr = Some(id)
+            }
             ExprOrigin::Assert(idx) => {
                 // Grow `(test_expr, message_expr)` pairs up to `idx + 1` before writing.
                 if idx >= self.assert_exprs.len() {
@@ -1169,7 +1332,7 @@ impl TermExprPlan {
                 }
             }
             // Remaining dynamic properties and escape schemes are queried through `expr_ids`.
-            ExprOrigin::DynamicProperty(_) | ExprOrigin::EscapeScheme(_) => {}
+            ExprOrigin::DynamicProperty(_) => {}
         }
     }
 
@@ -1201,12 +1364,18 @@ impl TermExprPlan {
             ExprOrigin::Discriminator => Some(self.discriminator_expr),
             ExprOrigin::DiscriminatorMessage => Some(self.discriminator_msg_expr),
             // Hot delimiter and representation framing properties.
-            ExprOrigin::DynamicProperty("initiator") => Some(self.initiator_expr),
-            ExprOrigin::DynamicProperty("terminator") => Some(self.terminator_expr),
-            ExprOrigin::DynamicProperty("separator") => Some(self.separator_expr),
-            ExprOrigin::DynamicProperty("encoding") => Some(self.encoding_expr),
-            ExprOrigin::DynamicProperty("byteOrder") => Some(self.byte_order_expr),
-            ExprOrigin::DynamicProperty("binaryFloatRep") => Some(self.binary_float_rep_expr),
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::Initiator) => Some(self.initiator_expr),
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::Terminator) => {
+                Some(self.terminator_expr)
+            }
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::Separator) => Some(self.separator_expr),
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::Encoding) => Some(self.encoding_expr),
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::ByteOrder) => {
+                Some(self.byte_order_expr)
+            }
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::BinaryFloatRep) => {
+                Some(self.binary_float_rep_expr)
+            }
             // Indexed statement arrays: out-of-bounds index yields `Some(None)` cleanly.
             ExprOrigin::Assert(idx) => Some(self.assert_exprs.get(idx).and_then(|p| p.0)),
             ExprOrigin::AssertMessage(idx) => Some(self.assert_exprs.get(idx).and_then(|p| p.1)),
@@ -1215,7 +1384,7 @@ impl TermExprPlan {
                 Some(self.nvi_exprs.get(idx).copied().flatten())
             }
             // Signal caller to fall back to scanning `self.expr_ids` for rare/escape properties.
-            ExprOrigin::DynamicProperty(_) | ExprOrigin::EscapeScheme(_) => None,
+            ExprOrigin::DynamicProperty(_) => None,
         }
     }
 }

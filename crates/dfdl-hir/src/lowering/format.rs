@@ -43,6 +43,7 @@ pub fn text_format_plan_from_props(props: &ResolvedProperties) -> Option<TextFor
     let text_boolean_true_rep = props.text_boolean_true_rep_str().map(Box::from);
     let text_boolean_false_rep = props.text_boolean_false_rep_str().map(Box::from);
     let static_extras = build_static_text_format_extras(
+        props,
         &props.text_pad_char,
         extras.and_then(|e| e.text_number_pad_character.as_deref()),
         boolean.and_then(|b| b.text_boolean_pad_character.as_deref()),
@@ -311,8 +312,81 @@ pub fn extended_framing_plan_from_props_typed(
     }
 }
 
-/// Precomputes static decoded pad chars, zero-rep token lists, and boolean-rep token lists (`P4`).
+/// Pre-encodes a single static pad character (or `%#rXX;` raw byte entity) for `props.encoding` (`Lot S3`).
+pub(crate) fn preencode_pad_char(
+    raw_pad: &str,
+    props: &ResolvedProperties,
+) -> Option<dfdl_sir::semantic::CompiledPadEncoding> {
+    use dfdl_core::encoding::{
+        encoding_char_bits, encoding_unit_bits, find_unmappable_char, strict_sub_byte_code,
+        sub_byte_replacement_code, try_encode_text_string,
+    };
+    use dfdl_sir::semantic::{CompiledPadEncoding, DeferredExprError};
+
+    if props.encoding_prop.is_expression() {
+        return None;
+    }
+    let t = raw_pad.trim_start();
+    if t.starts_with('{') && !t.starts_with("{{") {
+        return None;
+    }
+    let enc = props.encoding;
+    let strict_err = props.encoding_error_policy_error;
+    // Sub-byte encoding path (matches `sub_byte_pad_code`).
+    if let Some(cb) = encoding_char_bits(enc) {
+        if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(raw_pad) {
+            return Some(CompiledPadEncoding::SubByte(
+                u64::from(rb) & (1u64 << cb).saturating_sub(1),
+            ));
+        }
+        let decoded = dfdl_core::properties::decode_dfdl_character_entities(raw_pad);
+        let pad_ch = decoded.chars().next().unwrap_or(' ');
+        return match strict_sub_byte_code(pad_ch, enc) {
+            Some(c) => Some(CompiledPadEncoding::SubByte(c)),
+            // Leave unparse-time `UnmappableCharacterException` un-pre-encoded so runtime raises
+            // `DFDLErrorKind::Unparse` rather than `DeferredExprError`'s `SchemaDefinition`.
+            None if strict_err => None,
+            None => Some(CompiledPadEncoding::SubByte(sub_byte_replacement_code(enc))),
+        };
+    }
+    // Byte-aligned encoding path (matches `encode_pad_bytes_for_unparse`).
+    if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(raw_pad) {
+        if encoding_unit_bits(enc) > 8 {
+            let err = dfdl_types::error::DFDLError::sde(
+                dfdl_types::SdeKind::IncompatiblePropertyForType,
+                &alloc::format!(
+                    "Schema Definition Error: Raw byte pad character (%#r{:02X};) is not allowed for multi-byte encoding '{}'",
+                    rb, enc
+                ),
+            );
+            return Some(CompiledPadEncoding::DeferredError(Box::new(
+                DeferredExprError::from_dfdl_error(
+                    &err,
+                    dfdl_types::SdeKind::IncompatiblePropertyForType,
+                ),
+            )));
+        }
+        return Some(CompiledPadEncoding::Bytes(
+            alloc::vec![rb].into_boxed_slice(),
+        ));
+    }
+    let decoded = dfdl_core::properties::decode_dfdl_character_entities(raw_pad);
+    let pad_ch = decoded.chars().next().unwrap_or(' ');
+    let mut buf = [0u8; 4];
+    let ch_str = pad_ch.encode_utf8(&mut buf);
+    if strict_err && find_unmappable_char(ch_str, enc).is_some() {
+        // Leave unparse-time `UnmappableCharacterException` to the runtime unparser.
+        return None;
+    }
+    try_encode_text_string(ch_str, enc)
+        .ok()
+        .map(|bytes| CompiledPadEncoding::Bytes(bytes.into_boxed_slice()))
+}
+
+/// Precomputes static decoded pad chars, zero-rep token lists, boolean-rep token lists (`P4`),
+/// and pre-encoded pad bytes for static encodings (`Lot S3`).
 fn build_static_text_format_extras(
+    props: &ResolvedProperties,
     string_pad_raw: &str,
     number_pad_raw: Option<&str>,
     boolean_pad_raw: Option<&str>,
@@ -363,6 +437,118 @@ fn build_static_text_format_extras(
     let compiled_bool_true_tokens = decode_bool_tokens(bool_true_raw);
     let compiled_bool_false_tokens = decode_bool_tokens(bool_false_raw);
 
+    // Preserve default-plan elision (`text_format_id == None`): ASCII space on UTF-8/ASCII-superset
+    // encodings is handled directly by a zero-allocation `b" "` fast path at runtime.
+    let encoded_string_pad = if string_pad_raw == " "
+        && dfdl_core::encoding::encoding_char_bits(props.encoding).is_none()
+        && (props.encoding.is_utf8() || props.encoding.is_ascii_superset())
+    {
+        None
+    } else {
+        preencode_pad_char(string_pad_raw, props)
+    };
+    let encoded_number_pad = number_pad_raw.and_then(|r| preencode_pad_char(r, props));
+    let encoded_boolean_pad = boolean_pad_raw.and_then(|r| preencode_pad_char(r, props));
+
+    // Lot S5: Pre-validate static text number separator distinctness (only when explicitly
+    // configured and non-dynamic so default-plan elision stays intact and lazy SDE is preserved).
+    let tne_opt = props.text_number_extras.as_deref();
+    let sep_explicit_any = tne_opt.is_some_and(|e| {
+        e.text_standard_decimal_separator_explicit
+            || e.text_standard_grouping_separator_explicit
+            || e.text_standard_exponent_rep_prop.is_some()
+    });
+    let sep_any_expr = tne_opt.is_some_and(|e| {
+        e.text_standard_decimal_separator_prop.is_expression()
+            || e.text_standard_grouping_separator_prop.is_expression()
+            || e.text_standard_exponent_rep_prop
+                .as_ref()
+                .is_some_and(|p| p.is_expression())
+    });
+    let (static_number_sep_validated, static_number_sep_error) = if sep_explicit_any
+        && !sep_any_expr
+        && props.text_number_rep == dfdl_sir::types::TextNumberRep::Standard
+    {
+        let dec = props.text_standard_decimal_separator_str();
+        let grp = props.text_standard_grouping_separator_str();
+        let exp = props.text_standard_exponent_rep_str();
+        let zero_reps: alloc::vec::Vec<String> = zero_rep_raw
+            .map(|r| {
+                r.split_whitespace()
+                    .map(dfdl_core::properties::decode_dfdl_character_entities)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let res = dfdl_core::properties::validate_text_standard_distinctness(
+            &dfdl_core::properties::TextStandardDistinctness {
+                dec_sep: (!dec.is_empty()).then_some((
+                    dec,
+                    tne_opt.is_some_and(|e| e.text_standard_decimal_separator_explicit),
+                )),
+                grp_sep: (!grp.is_empty()).then_some((
+                    grp,
+                    tne_opt.is_some_and(|e| e.text_standard_grouping_separator_explicit),
+                )),
+                exp_rep: Some((exp.unwrap_or("E"), exp.is_some())),
+                nan_rep: tne_opt.and_then(|e| e.text_standard_nan_rep.as_deref()),
+                inf_rep: tne_opt.and_then(|e| e.text_standard_infinity_rep.as_deref()),
+                zero_reps: &zero_reps,
+                ignore_case: props.ignore_case,
+            },
+        );
+        match res {
+            Ok(()) => (true, None),
+            Err(e) => (
+                false,
+                Some(Box::new(
+                    dfdl_sir::semantic::DeferredExprError::from_dfdl_error(
+                        &e,
+                        dfdl_types::SdeKind::InvalidPropertyValue,
+                    ),
+                )),
+            ),
+        }
+    } else {
+        (false, None)
+    };
+
+    // Lot S5: Pre-validate static text boolean reps when both are present, static, and encoding is static.
+    let (static_bool_rep_validated, static_bool_rep_error) =
+        if let (Some(tr), Some(fr)) = (bool_true_raw, bool_false_raw) {
+            if !is_expr(tr) && !is_expr(fr) && !props.encoding_prop.is_expression() {
+                let eq_len = matches!(
+                    props.length_kind,
+                    LengthKind::Explicit | LengthKind::Implicit
+                ) && (props.text_pad_kind == dfdl_sir::types::TextPadKind::None
+                    || props.text_trim_kind == dfdl_sir::types::TextTrimKind::None);
+                let res = dfdl_core::properties::entities::validate_and_decode_text_boolean_reps(
+                    Some(tr),
+                    Some(fr),
+                    props.ignore_case,
+                    eq_len,
+                    props.length_units == dfdl_sir::types::LengthUnits::Characters,
+                    &props.encoding,
+                );
+                match res {
+                    Ok(_) => (true, None),
+                    Err(e) => (
+                        false,
+                        Some(Box::new(
+                            dfdl_sir::semantic::DeferredExprError::from_dfdl_error(
+                                &e,
+                                dfdl_types::SdeKind::InvalidPropertyValue,
+                            ),
+                        )),
+                    ),
+                }
+            } else {
+                (false, None)
+            }
+        } else {
+            (false, None)
+        };
+
     let extras = StaticTextFormatExtras {
         decoded_string_pad_char,
         decoded_number_pad_char,
@@ -370,6 +556,13 @@ fn build_static_text_format_extras(
         compiled_zero_reps,
         compiled_bool_true_tokens,
         compiled_bool_false_tokens,
+        encoded_string_pad,
+        encoded_number_pad,
+        encoded_boolean_pad,
+        static_number_sep_validated,
+        static_number_sep_error,
+        static_bool_rep_validated,
+        static_bool_rep_error,
     };
     if extras == StaticTextFormatExtras::default() {
         None
@@ -430,6 +623,85 @@ pub fn property_introspection_plan_from_term(
             _ => None,
         }
     };
+
+    // Collect authored raw `{ expr }` text for dynamic properties whose runtime pools may be
+    // constant-folded/promoted by Lot S1 so `dfdl:property()` preserves exact schema text.
+    let mut dyn_raw_vec = alloc::vec::Vec::new();
+    let mut push_dyn_raw = |key: dfdl_sir::semantic::DynamicPropertyKey, raw: Option<&str>| {
+        if let Some(r) = raw {
+            if r.trim_start().starts_with('{') {
+                dyn_raw_vec.push((key, Box::from(r)));
+            }
+        }
+    };
+    push_dyn_raw(
+        dfdl_sir::semantic::DynamicPropertyKey::BinaryFloatRep,
+        props.binary_float_rep_prop().and_then(|p| p.raw_expr()),
+    );
+    push_dyn_raw(
+        dfdl_sir::semantic::DynamicPropertyKey::OutputNewLine,
+        ext.and_then(|e| e.output_new_line_prop.as_ref())
+            .and_then(|p| p.raw_expr()),
+    );
+    if let Some(bp) = props.boolean.as_deref() {
+        push_dyn_raw(
+            dfdl_sir::semantic::DynamicPropertyKey::TextBooleanTrueRep,
+            bp.text_boolean_true_rep_prop
+                .as_ref()
+                .and_then(|p| p.raw_expr()),
+        );
+        push_dyn_raw(
+            dfdl_sir::semantic::DynamicPropertyKey::TextBooleanFalseRep,
+            bp.text_boolean_false_rep_prop
+                .as_ref()
+                .and_then(|p| p.raw_expr()),
+        );
+    }
+    if let Some(tne) = props.text_number_extras.as_deref() {
+        push_dyn_raw(
+            dfdl_sir::semantic::DynamicPropertyKey::TextStandardDecimalSeparator,
+            tne.text_standard_decimal_separator_prop.raw_expr(),
+        );
+        push_dyn_raw(
+            dfdl_sir::semantic::DynamicPropertyKey::TextStandardGroupingSeparator,
+            tne.text_standard_grouping_separator_prop.raw_expr(),
+        );
+        push_dyn_raw(
+            dfdl_sir::semantic::DynamicPropertyKey::TextStandardExponentRep,
+            tne.text_standard_exponent_rep_prop
+                .as_ref()
+                .and_then(|p| p.raw_expr()),
+        );
+    }
+    if let Some(cal) = props.calendar.as_deref() {
+        push_dyn_raw(
+            dfdl_sir::semantic::DynamicPropertyKey::CalendarLanguage,
+            cal.calendar_language_prop
+                .as_ref()
+                .and_then(|p| p.raw_expr()),
+        );
+        push_dyn_raw(
+            dfdl_sir::semantic::DynamicPropertyKey::CalendarTimeZone,
+            cal.calendar_time_zone_prop
+                .as_ref()
+                .and_then(|p| p.raw_expr()),
+        );
+    }
+    if let Some(es) = props.escape_scheme.as_deref() {
+        if es.escape_character_ast.is_some() {
+            push_dyn_raw(
+                dfdl_sir::semantic::DynamicPropertyKey::EscapeCharacter,
+                es.escape_character.as_deref(),
+            );
+        }
+        if es.escape_escape_character_ast.is_some() {
+            push_dyn_raw(
+                dfdl_sir::semantic::DynamicPropertyKey::EscapeEscapeCharacter,
+                es.escape_escape_character.as_deref(),
+            );
+        }
+    }
+    let dyn_prop_raw = (!dyn_raw_vec.is_empty()).then(|| dyn_raw_vec.into_boxed_slice());
 
     // Populate cold reflection fields, resetting fields owned by `NilPlan`, `SequencePlan`,
     // `ChoicePlan`, or `OccurrencePlan` back to defaults on their respective owner term kinds.
@@ -504,6 +776,7 @@ pub fn property_introspection_plan_from_term(
             props.occurs_count_kind
         },
         occurs_count_constant,
+        dyn_prop_raw,
     };
     // Elide all-default introspection plans so standard terms occupy no cold pool slot.
     if plan == PropertyIntrospectionPlan::default() {

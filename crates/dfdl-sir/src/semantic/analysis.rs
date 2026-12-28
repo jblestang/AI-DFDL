@@ -321,6 +321,8 @@ pub struct TermAnalysis {
     /// non-absent occurrence without executing OVC/variables/padding/delimiters.
     #[doc(hidden)]
     pub constant_content_and_value_bits: Option<usize>,
+    /// `true` when this term is an empty statement-only sequence or a `GroupRef` resolving to one (`Lot S5`).
+    pub is_empty_statement_sequence: bool,
 }
 
 /// Named-field constructor bundle for [`TermAnalysis::from_parts`].
@@ -346,6 +348,8 @@ pub struct TermAnalysisParts {
     pub can_be_empty_on_unparse: bool,
     /// Constant bit width when both `contentLength` and `valueLength` equal it.
     pub constant_content_and_value_bits: Option<usize>,
+    /// `true` when this term is an empty statement-only sequence or a `GroupRef` resolving to one (`Lot S5`).
+    pub is_empty_statement_sequence: bool,
 }
 
 impl TermAnalysis {
@@ -380,6 +384,7 @@ impl TermAnalysis {
             subtree_effects: parts.subtree_effects,
             can_be_empty_on_unparse: parts.can_be_empty_on_unparse,
             constant_content_and_value_bits: parts.constant_content_and_value_bits,
+            is_empty_statement_sequence: parts.is_empty_statement_sequence,
         }
     }
 
@@ -397,6 +402,7 @@ impl TermAnalysis {
             subtree_effects: EffectFlags::NONE,
             can_be_empty_on_unparse: false,
             constant_content_and_value_bits: None,
+            is_empty_statement_sequence: false,
         }
     }
 

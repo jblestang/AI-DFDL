@@ -508,7 +508,12 @@ impl<'a> ParserEngine<'a> {
         if let Some(l) = dynamic_len {
             let runtime_or_prefixed_len = term.framing.length_kind == LengthKind::Prefixed
                 || term.framing.length_kind == LengthKind::EndOfParent
-                || term.framing.has_dynamic_length;
+                || term.framing.has_dynamic_length
+                || self
+                    .core
+                    .schema
+                    .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::Length)
+                    .is_some();
             let nibble_err_kind = if runtime_or_prefixed_len {
                 DFDLErrorKind::Parse
             } else {
@@ -892,7 +897,12 @@ impl<'a> ParserEngine<'a> {
         // Classify whether an out-of-range length stems from runtime input or static schema.
         let runtime_or_prefixed_len = term.framing.length_kind == LengthKind::Prefixed
             || term.framing.length_kind == LengthKind::EndOfParent
-            || term.framing.has_dynamic_length;
+            || term.framing.has_dynamic_length
+            || self
+                .core
+                .schema
+                .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::Length)
+                .is_some();
         let rt_len_err_kind = if runtime_or_prefixed_len {
             DFDLErrorKind::Parse
         } else {
@@ -1049,8 +1059,13 @@ impl<'a> ParserEngine<'a> {
         let bin_fmt = term.binary_format(self.core.schema);
         let bin_num_rep = bin_fmt.map_or_else(Default::default, |b| b.binary_number_rep);
         let decimal_signed = bin_fmt.is_none_or(|b| b.decimal_signed);
-        let is_runtime_len =
-            term.framing.length_kind == LengthKind::Prefixed || term.framing.has_dynamic_length;
+        let is_runtime_len = term.framing.length_kind == LengthKind::Prefixed
+            || term.framing.has_dynamic_length
+            || self
+                .core
+                .schema
+                .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::Length)
+                .is_some();
         let is_bin_num = dfdl_core::util::is_binary_number_type(simple_type);
         let is_float_or_bool = matches!(
             simple_type,

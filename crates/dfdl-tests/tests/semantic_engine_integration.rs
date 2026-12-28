@@ -1408,7 +1408,7 @@ fn test_pr2_hir_and_sir_independent_lifecycle() {
 ///   poisoned string; successful parse + unparse roundtrip of `b"hi^,there"` proves pure
 ///   AST execution.
 /// - Also verifies `leaf_b` with `escape_character_ast = None` resolves its `ExprId` and
-///   AST via `ExprOrigin::EscapeScheme("escapeCharacter")` and `lookup_dfdl_property_ast`.
+///   AST via `ExprOrigin::DynamicProperty(dfdl_sir::semantic::DynamicPropertyKey::EscapeCharacter)` and `lookup_dfdl_property_ast`.
 ///
 /// # Normative References
 ///
@@ -1607,7 +1607,10 @@ fn test_aud_17_02_zero_runtime_reparsing_on_compiled_schemas() {
     // Verify `EscapeScheme` AST lookup works even when `CompiledEscapeScheme.escape_character_ast` was `None`.
     // Confirms SIR lowered raw `{ '^' }` eagerly during lowering rather than deferring to runtime.
     assert!(sem
-        .term_expr_ast(leaf_b, ExprOrigin::EscapeScheme("escapeCharacter"))
+        .term_expr_ast(
+            leaf_b,
+            ExprOrigin::DynamicProperty(dfdl_sir::semantic::DynamicPropertyKey::EscapeCharacter)
+        )
         .is_some());
     assert!(sem
         .lookup_dfdl_property_ast(leaf_b, "escapeCharacter")

@@ -167,6 +167,17 @@ impl PropertyIntrospectionId {
     }
 }
 
+/// Pre-encoded pad character payload for static character encodings (`Lot S3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompiledPadEncoding {
+    /// Byte-aligned encoded pad character (or single raw byte from `%#rXX;`).
+    Bytes(Box<[u8]>),
+    /// Sub-byte encoded pad code word (already masked to `char_bits`).
+    SubByte(u64),
+    /// Deferred SDE or unparse error (e.g. raw-byte pad in UTF-16 or unmappable char under strict policy).
+    DeferredError(Box<super::DeferredExprError>),
+}
+
 /// Precomputed static text-format extras stored behind `Option<Box<...>>` on [`TextFormatPlan`] (`P4`).
 ///
 /// Boxing keeps [`TextFormatPlan`] well under its `<= 320` byte footprint budget while eliminating
@@ -185,6 +196,20 @@ pub struct StaticTextFormatExtras {
     pub compiled_bool_true_tokens: Option<Box<[Box<str>]>>,
     /// Pre-split, entity-decoded static `dfdl:textBooleanFalseRep` tokens (when valid and non-dynamic).
     pub compiled_bool_false_tokens: Option<Box<[Box<str>]>>,
+    /// Pre-encoded `dfdl:textStringPadCharacter` for static encoding (`Lot S3`).
+    pub encoded_string_pad: Option<CompiledPadEncoding>,
+    /// Pre-encoded `dfdl:textNumberPadCharacter` for static encoding (`Lot S3`).
+    pub encoded_number_pad: Option<CompiledPadEncoding>,
+    /// Pre-encoded `dfdl:textBooleanPadCharacter` for static encoding (`Lot S3`).
+    pub encoded_boolean_pad: Option<CompiledPadEncoding>,
+    /// `true` when static text number separator distinctness was validated at lowering (`Lot S5`).
+    pub static_number_sep_validated: bool,
+    /// Deferred SDE from static text number separator distinctness validation (`Lot S5`).
+    pub static_number_sep_error: Option<Box<super::DeferredExprError>>,
+    /// `true` when static text boolean reps were validated at lowering (`Lot S5`).
+    pub static_bool_rep_validated: bool,
+    /// Deferred SDE from static text boolean rep validation (`Lot S5`).
+    pub static_bool_rep_error: Option<Box<super::DeferredExprError>>,
 }
 
 /// Precomputed extras for `dfdl:lengthKind="prefixed"` stored behind `Option<Box<...>>` on
@@ -569,6 +594,9 @@ pub struct ExtendedFramingPlan {
     pub prefix_extras: Option<Box<PrefixLengthExtras>>,
 }
 
+/// Boxed list of schema-authored raw `{ expr }` strings keyed by [`DynamicPropertyKey`](super::DynamicPropertyKey).
+pub type DynPropRawList = Box<[(super::DynamicPropertyKey, Box<str>)]>;
+
 /// Cold, deduplicated declarative and inherited property metadata used by `dfdl:property()`
 /// introspection (§18.5.3) and dynamic-encoding `fillByte` re-encoding.
 ///
@@ -653,6 +681,22 @@ pub struct PropertyIntrospectionPlan {
     pub occurs_count_kind: OccursCountKind,
     /// Constant `dfdl:occursCount` when specified on non-element terms (elements store it on `OccurrencePlan`).
     pub occurs_count_constant: Option<usize>,
+    /// Authored raw `{ expr }` strings for dynamic properties whose runtime pools may be promoted
+    /// to static constants by Lot S1 (`dfdl:property()` §18.5.3 must return the authored form).
+    pub dyn_prop_raw: Option<DynPropRawList>,
+}
+
+impl PropertyIntrospectionPlan {
+    /// Returns the schema-authored raw `{ expr }` text for a dynamic property key, if recorded.
+    #[inline]
+    #[must_use]
+    pub fn dyn_prop_raw(&self, key: super::DynamicPropertyKey) -> Option<&str> {
+        self.dyn_prop_raw
+            .as_deref()?
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, s)| s.as_ref())
+    }
 }
 
 impl Default for PropertyIntrospectionPlan {
@@ -696,6 +740,7 @@ impl Default for PropertyIntrospectionPlan {
             occurs_stop_value_raw: None,
             occurs_count_kind: OccursCountKind::default(),
             occurs_count_constant: None,
+            dyn_prop_raw: None,
         }
     }
 }

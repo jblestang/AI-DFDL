@@ -267,6 +267,8 @@ pub fn nil_plan_from_term(term: &CompiledTerm) -> Option<NilPlan> {
         NilValueDelimiterPolicy::Both | NilValueDelimiterPolicy::Terminator
     );
     let spec = compile_nil_spec(term, is_nillable, simple_type);
+    let encoded_extras =
+        build_encoded_nil_extras(props, simple_type, &spec, implicit_binary_nil_bytes);
     Some(NilPlan {
         nil_kind: props.nil_kind,
         nil_value_delimiter_policy: nvdp,
@@ -275,7 +277,127 @@ pub fn nil_plan_from_term(term: &CompiledTerm) -> Option<NilPlan> {
         spec,
         first_nil_alt_matches_empty,
         implicit_binary_nil_bytes,
+        encoded_extras,
     })
+}
+
+/// Pre-encodes static nil literal bytes and static `literalCharacter` repeat counts when the
+/// term's encoding is static and byte-aligned (`Lot S3`).
+fn build_encoded_nil_extras(
+    props: &ResolvedProperties,
+    simple_type: Option<dfdl_infoset::DfdlSimpleType>,
+    spec: &CompiledNilSpec,
+    implicit_binary_nil_bytes: Option<usize>,
+) -> Option<alloc::boxed::Box<dfdl_sir::semantic::EncodedNilExtras>> {
+    use dfdl_core::encoding::{encoding_char_bits, find_unmappable_char, try_encode_text_string};
+    use dfdl_sir::common::{
+        contains_unescaped_nl_entity, decode_unparse_delimiter_pieces, UnparseDelimPiece,
+    };
+    use dfdl_sir::semantic::EncodedNilExtras;
+
+    if props.encoding_prop.is_expression() || encoding_char_bits(props.encoding).is_some() {
+        return None;
+    }
+    let nl_opt = match props.output_new_line_str() {
+        None | Some("%LF;" | "\n") => Some("\n"),
+        Some("%CR;%LF;" | "\r\n") => Some("\r\n"),
+        Some("%CR;" | "\r") => Some("\r"),
+        Some("%NEL;" | "\u{0085}") => Some("\u{0085}"),
+        Some("%LS;" | "\u{2028}") => Some("\u{2028}"),
+        Some(_) => None,
+    };
+    let strict_err = props.encoding_error_policy_error;
+    let encode_alt = |tok: &str| -> Option<alloc::boxed::Box<[u8]>> {
+        let nl = if contains_unescaped_nl_entity(tok) {
+            nl_opt?
+        } else {
+            "\n"
+        };
+        let mut out = alloc::vec::Vec::new();
+        for piece in decode_unparse_delimiter_pieces(tok, nl) {
+            match piece {
+                UnparseDelimPiece::RawByte(b) => out.push(b),
+                UnparseDelimPiece::Text(t) if !t.is_empty() => {
+                    if strict_err && find_unmappable_char(&t, props.encoding).is_some() {
+                        // Leave unparse-time encoding errors to the runtime unparser.
+                        return None;
+                    }
+                    let bytes = try_encode_text_string(&t, props.encoding).ok()?;
+                    out.extend_from_slice(&bytes);
+                }
+                UnparseDelimPiece::Text(_) => {}
+            }
+        }
+        Some(out.into_boxed_slice())
+    };
+
+    let mut extras = EncodedNilExtras::default();
+    match spec {
+        CompiledNilSpec::LiteralValue(alts) => {
+            if let Some(first) = alts.first() {
+                if !first.token.is_empty() {
+                    extras.unparse_literal_bytes = encode_alt(first.token.as_ref());
+                }
+            }
+        }
+        CompiledNilSpec::LiteralCharacter(char_spec) => {
+            let tok = char_spec.token.as_ref();
+            if !tok.is_empty() {
+                extras.literal_char_bytes = encode_alt(tok);
+            }
+            let explicit_const = (props.length_kind == LengthKind::Explicit
+                && !props
+                    .length_prop
+                    .as_ref()
+                    .is_some_and(|p| p.is_expression()))
+            .then_some(props.length)
+            .flatten();
+            let eff_rep = dfdl_sir::common::coercion::effective_nil_representation_term(
+                simple_type,
+                props.representation,
+            );
+            let effective_len = explicit_const.or_else(|| {
+                (eff_rep == Representation::Text && props.length_kind == LengthKind::Implicit)
+                    .then(|| props.facets.max_length.or(props.facets.length))
+                    .flatten()
+            });
+            if let Some(ref unit_bytes) = extras.literal_char_bytes {
+                let char_byte_width = unit_bytes.len();
+                if char_byte_width > 0 {
+                    extras.literal_char_static_repeat = match effective_len {
+                        Some(l) => match props.length_units {
+                            dfdl_sir::types::LengthUnits::Characters => Some(l),
+                            dfdl_sir::types::LengthUnits::Bytes => {
+                                Some(l.checked_div(char_byte_width).unwrap_or(0))
+                            }
+                            dfdl_sir::types::LengthUnits::Bits => {
+                                if l == 0 {
+                                    Some(0)
+                                } else {
+                                    Some(
+                                        l.checked_div(8)
+                                            .and_then(|b| b.checked_div(char_byte_width))
+                                            .unwrap_or(0),
+                                    )
+                                }
+                            }
+                        },
+                        None if eff_rep == Representation::Binary => {
+                            let bytes = implicit_binary_nil_bytes.unwrap_or(1);
+                            Some(bytes.checked_div(char_byte_width).unwrap_or(1).max(1))
+                        }
+                        None => Some(1),
+                    };
+                }
+            }
+        }
+        _ => return None,
+    }
+    if extras == EncodedNilExtras::default() {
+        None
+    } else {
+        Some(alloc::boxed::Box::new(extras))
+    }
 }
 
 /// Lowers a `CompiledTerm` into its `FramingPlan`.
@@ -452,6 +574,7 @@ pub fn framing_plan_from_properties(props: &ResolvedProperties, is_choice: bool)
         has_dynamic_length: props.length_expr_str().is_some(),
         has_dynamic_byte_order: !props.byte_order_prop.is_constant(),
         has_dynamic_encoding: !props.encoding_prop.is_constant(),
+        dynamic_props: dfdl_sir::semantic::DynamicPropMask::EMPTY,
     }
 }
 

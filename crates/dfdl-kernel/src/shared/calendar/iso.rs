@@ -18,7 +18,6 @@ use crate::shared::iso_calendar::parse_xsd_tz_offset_minutes;
 pub use crate::shared::iso_calendar::{
     is_valid_tz_hm_range, parse_xsd_date_str, parse_xsd_datetime_str, parse_xsd_time_str,
 };
-use dfdl_sir::common::calendar_props::parse_tz_hm_spec;
 pub use dfdl_sir::common::calendar_props::{
     is_valid_xs_date_time_epoch, validate_calendar_language_syntax, validate_calendar_time_zone,
 };
@@ -51,61 +50,9 @@ pub fn parse_tz_offset_minutes(s: &str) -> Option<i32> {
     if let Some(offset) = lookup_tz_standard_offset_minutes(trimmed) {
         return Some(offset);
     }
-    // POSIX Etc/GMT signs are inverted relative to ISO 8601 (`Etc/GMT+5` == `-05:00`).
-    if let Some(etc_off) = trimmed.strip_prefix("Etc/GMT") {
-        if let Some(h_str) = etc_off.strip_prefix('+') {
-            // `Etc/GMT+h[h]` (west of Greenwich): negate positive hour count to negative minutes.
-            if (1..=2).contains(&h_str.len()) && h_str.bytes().all(|b| b.is_ascii_digit()) {
-                if let Ok(h) = h_str.parse::<i32>() {
-                    if (0..=14).contains(&h) {
-                        return Some(h.saturating_mul(60).saturating_neg());
-                    }
-                }
-            }
-            return None;
-        } else if let Some(h_str) = etc_off.strip_prefix('-') {
-            // `Etc/GMT-h[h]` (east of Greenwich): convert to positive minutes.
-            if (1..=2).contains(&h_str.len()) && h_str.bytes().all(|b| b.is_ascii_digit()) {
-                if let Ok(h) = h_str.parse::<i32>() {
-                    if (0..=14).contains(&h) {
-                        return Some(h.saturating_mul(60));
-                    }
-                }
-            }
-            return None;
-        }
-    }
-
-    // Strip optional `UTC`/`utc`/`GMT`/`gmt` prefix while tracking whether one was present.
-    let mut clean = trimmed;
-    let mut had_prefix = false;
-    if let Some(stripped) = clean
-        .strip_prefix("UTC")
-        .or_else(|| clean.strip_prefix("utc"))
-    {
-        clean = stripped;
-        had_prefix = true;
-    } else if let Some(stripped) = clean
-        .strip_prefix("GMT")
-        .or_else(|| clean.strip_prefix("gmt"))
-    {
-        clean = stripped;
-        had_prefix = true;
-    }
-    // Bare `UTC`/`GMT` or bare `Z` (without a prefix, rejecting `UTCZ`/`GMTZ`) means UTC+0.
-    if (clean.is_empty() && had_prefix) || (clean == "Z" && !had_prefix) {
-        return Some(0);
-    }
-    // Require a leading `+` or `-` sign for the remaining numeric offset forms.
-    let (sign, rest): (i32, &str) = if let Some(stripped) = clean.strip_prefix('+') {
-        (1, stripped)
-    } else {
-        let stripped = clean.strip_prefix('-')?;
-        (-1, stripped)
-    };
-    // Parse and range-check `(hh, mm)` then convert to signed minutes east of UTC.
-    let (h, m) = parse_tz_hm_spec(rest)?;
-    Some(sign.saturating_mul(h.saturating_mul(60).saturating_add(m)))
+    dfdl_sir::common::calendar_props::parse_numeric_tz_offset(trimmed)
+        .ok()
+        .flatten()
 }
 
 /// Unit tests for runtime XSD `xs:dateTime` / timezone offset parsing.

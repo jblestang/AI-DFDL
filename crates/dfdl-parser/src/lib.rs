@@ -1022,13 +1022,13 @@ impl<'a> ParserEngine<'a> {
             })
     }
 
-    /// Evaluates a dynamic DFDL string property from SIR `ExprOrigin::DynamicProperty(prop_name)`
+    /// Evaluates a dynamic DFDL string property from SIR `ExprOrigin::DynamicProperty(prop_key)`
     /// if present, otherwise borrows `static_val` without allocation.
     ///
     /// # Arguments
     ///
     /// * `term` - Active `SemanticTerm` whose expression table is queried.
-    /// * `prop_name` - Unprefixed DFDL property name (e.g., `"textBooleanTrueRep"`, `"calendarLanguage"`).
+    /// * `prop_key` - Typed [`dfdl_sir::semantic::DynamicPropertyKey`].
     /// * `static_val` - Pre-lowered static property value used when no dynamic expression exists.
     /// * `builder` - Current `InfosetBuilder` supplying context for relative XPath paths.
     /// * `elem_name` - Optional name of the active element for relative path resolution.
@@ -1048,12 +1048,18 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn eval_sir_string_prop_opt<'p>(
         &mut self,
         term: &SemanticTerm,
-        prop_name: &'static str,
+        prop_key: dfdl_sir::semantic::DynamicPropertyKey,
         static_val: Option<&'p str>,
         builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<Option<alloc::borrow::Cow<'p, str>>> {
-        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
+        // O(1) bitmask fast exit for static properties (unless forced general eval is active).
+        if !self.core.fused_telemetry.force_general_exec
+            && !term.framing.dynamic_props.contains(prop_key)
+        {
+            return Ok(static_val.map(alloc::borrow::Cow::Borrowed));
+        }
+        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key);
         // Evaluate compiled expression AST if this property was authored as `{ ... }`.
         if let Some(ast) = self.core.schema.term_expr_ast(term.id, origin) {
             let ns = self.core.schema.term_origin_namespaces(term.id, origin);

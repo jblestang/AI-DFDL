@@ -237,19 +237,68 @@ impl<'a> UnparserEngine<'a> {
                             })
                             .flatten()
                     });
-                let target_len = dfdl_kernel::shared::coercion::literal_character_repeat_count_term(
-                    explicit_len,
-                    simple_type_opt,
-                    term,
-                    self.core.schema,
-                    &eff_enc,
-                    nil_val,
-                    eff_len_kind,
-                );
+                let target_len = if !self.core.fused_telemetry.force_general_exec
+                    && !term
+                        .framing
+                        .dynamic_props
+                        .contains(dfdl_sir::semantic::DynamicPropertyKey::Encoding)
+                    && !term.framing.has_dynamic_length
+                {
+                    if let Some(rep) = nil_plan
+                        .encoded_extras
+                        .as_deref()
+                        .and_then(|e| e.literal_char_static_repeat)
+                    {
+                        rep
+                    } else {
+                        dfdl_kernel::shared::coercion::literal_character_repeat_count_term(
+                            explicit_len,
+                            simple_type_opt,
+                            term,
+                            self.core.schema,
+                            &eff_enc,
+                            nil_val,
+                            eff_len_kind,
+                        )
+                    }
+                } else {
+                    dfdl_kernel::shared::coercion::literal_character_repeat_count_term(
+                        explicit_len,
+                        simple_type_opt,
+                        term,
+                        self.core.schema,
+                        &eff_enc,
+                        nil_val,
+                        eff_len_kind,
+                    )
+                };
                 let start_bit = self.writer.position().0;
-                // Emit the pre-validated single literal character/raw-byte without expression parsing (`SIR-03`).
-                for _ in 0..target_len {
-                    self.write_delimiter_first_alt_with_mta(nil_val, term, true)?;
+                // Lot S3 fast path: write pre-encoded literalCharacter bytes directly.
+                let pre_char_bytes = (!self.core.fused_telemetry.force_general_exec
+                    && !term
+                        .framing
+                        .dynamic_props
+                        .contains(dfdl_sir::semantic::DynamicPropertyKey::Encoding))
+                .then(|| {
+                    nil_plan
+                        .encoded_extras
+                        .as_deref()
+                        .and_then(|e| e.literal_char_bytes.as_ref())
+                })
+                .flatten();
+                if let Some(unit_bytes) = pre_char_bytes {
+                    if !unit_bytes.is_empty() {
+                        for _ in 0..target_len {
+                            self.align_for_delimiter(term)?;
+                            self.ensure_bit_order(term.framing.bit_order)?;
+                            self.writer.write_bytes(unit_bytes)?;
+                        }
+                    }
+                } else {
+                    // Emit the pre-validated single literal character/raw-byte without expression parsing (`SIR-03`).
+                    for _ in 0..target_len {
+                        self.write_delimiter_first_alt_with_mta(nil_val, term, true)?;
+                    }
                 }
                 if let Some(exp_bits) = expected_bits {
                     let written_bits = self.writer.position().0.saturating_sub(start_bit);
@@ -330,14 +379,36 @@ impl<'a> UnparserEngine<'a> {
                     simple_type_opt,
                     term.framing.representation,
                 );
+                let pre_lit_bytes = (!self.core.fused_telemetry.force_general_exec
+                    && !term
+                        .framing
+                        .dynamic_props
+                        .contains(dfdl_sir::semantic::DynamicPropertyKey::Encoding))
+                .then(|| {
+                    nil_plan
+                        .encoded_extras
+                        .as_deref()
+                        .and_then(|e| e.unparse_literal_bytes.as_ref())
+                })
+                .flatten();
                 if first_alt_opt.is_some_and(|a| a.has_raw_byte) {
-                    let raw_bytes = self.encode_unparse_delimiter_bytes(first_tok, term)?;
+                    let raw_bytes = match pre_lit_bytes {
+                        Some(b) => alloc::borrow::Cow::Borrowed(b.as_ref()),
+                        None => alloc::borrow::Cow::Owned(
+                            self.encode_unparse_delimiter_bytes(first_tok, term)?,
+                        ),
+                    };
                     return self
                         .unparse_bounded_nil_bytes(&raw_bytes, &dummy_val, eff_rep, term, None);
                 }
                 if eff_rep == Representation::Binary && self.eff_encoding_char_bits(term).is_none()
                 {
-                    let bytes = self.encode_unparse_delimiter_bytes(first_tok, term)?;
+                    let bytes = match pre_lit_bytes {
+                        Some(b) => alloc::borrow::Cow::Borrowed(b.as_ref()),
+                        None => alloc::borrow::Cow::Owned(
+                            self.encode_unparse_delimiter_bytes(first_tok, term)?,
+                        ),
+                    };
                     return self.unparse_bounded_nil_bytes(&bytes, &dummy_val, eff_rep, term, None);
                 }
                 // Reuse pre-decoded text directly; expand runtime `outputNewLine` only when `%NL;` is present (`SIR-03`).

@@ -881,6 +881,7 @@ fn check_term_direct_arena_inner(
             codec,
             occurrence,
             validation,
+            ..
         } => {
             // Simple elements must not be nillable, defaulted, IVC-backed, repType-mapped,
             // statement-annotated, or violate framing/occurrence invariants.

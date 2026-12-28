@@ -682,6 +682,8 @@ pub struct LoweredAssert {
     pub failure_type: FailureType,
     /// Optional raw failure diagnostic message (literal string or `{ ... }` expression).
     pub message: Option<String>,
+    /// Pre-resolved constant boolean EBV outcome when the expression folded statically (`S1`).
+    pub static_outcome: Option<bool>,
 }
 
 /// Lowered `dfdl:discriminator` descriptor stored on `StatementPlan`.
@@ -704,6 +706,8 @@ pub struct LoweredDiscriminator {
     pub regex: Option<DfdlRegex>,
     /// Optional raw failure diagnostic message (literal string or `{ ... }` expression).
     pub message: Option<String>,
+    /// Pre-resolved constant boolean EBV outcome when the expression folded statically (`S1`).
+    pub static_outcome: Option<bool>,
 }
 
 /// Shared `facet` and `stringAsXml` validation diagnostic formatter used by both SIR and HIR.
@@ -964,27 +968,39 @@ pub fn validate_runtime_text_standard_distinctness_for_term(
     grp_sep: Option<(&str, bool)>,
     exp_rep: Option<&str>,
 ) -> dfdl_types::error::DFDLResult<()> {
-    use super::ExprOrigin;
+    use super::{DynamicPropertyKey, ExprOrigin};
     use crate::types::TextNumberRep;
     let Some(tf) = term.text_format(schema) else {
         return Ok(());
     };
-    let has_dyn = schema
-        .term_expr_ast(
-            term.id,
-            ExprOrigin::DynamicProperty("textStandardDecimalSeparator"),
-        )
-        .is_some()
+    let has_dyn = term
+        .framing
+        .dynamic_props
+        .contains(DynamicPropertyKey::TextStandardDecimalSeparator)
+        || term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::TextStandardGroupingSeparator)
+        || term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::TextStandardExponentRep)
         || schema
             .term_expr_ast(
                 term.id,
-                ExprOrigin::DynamicProperty("textStandardGroupingSeparator"),
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::TextStandardDecimalSeparator),
             )
             .is_some()
         || schema
             .term_expr_ast(
                 term.id,
-                ExprOrigin::DynamicProperty("textStandardExponentRep"),
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::TextStandardGroupingSeparator),
+            )
+            .is_some()
+        || schema
+            .term_expr_ast(
+                term.id,
+                ExprOrigin::DynamicProperty(DynamicPropertyKey::TextStandardExponentRep),
             )
             .is_some();
     if !has_dyn || tf.text_number_rep != TextNumberRep::Standard {

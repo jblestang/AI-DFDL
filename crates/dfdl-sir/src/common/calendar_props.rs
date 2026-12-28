@@ -647,46 +647,99 @@ pub const IANA_TIMEZONE_NAMES: &[&str] = &[
     "Zulu",
 ];
 
-/// Sorted non-IANA CLDR/DFDL timezone aliases accepted alongside [`IANA_TIMEZONE_NAMES`].
+/// Resolution target for a non-IANA CLDR/DFDL timezone alias.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TzAliasTarget {
+    /// Canonical exact-case IANA identifier present in [`IANA_TIMEZONE_NAMES`].
+    Iana(&'static str),
+    /// Constant UTC offset in whole minutes (east positive, west negative).
+    FixedMinutes(i32),
+}
+
+/// Pre-parsed static `dfdl:calendarTimeZone` representation (`Lot S4`).
 ///
-/// Matches the exact alias arms in `dfdl_kernel::shared::calendar::tz::resolve_tz_name`.
-pub const CLDR_DFDL_TZ_ALIASES: &[&str] = &[
-    "AEDT",
-    "AEST",
-    "AKDT",
-    "AKST",
-    "BST",
-    "CDT",
-    "CEST",
-    "CST",
-    "CT",
-    "Central Daylight Time",
-    "Central Standard Time",
-    "Central Time",
-    "EDT",
-    "ET",
-    "Eastern Daylight Time",
-    "Eastern Standard Time",
-    "Eastern Time",
-    "IST",
-    "JST",
-    "KST",
-    "Los Angeles Time",
-    "MDT",
-    "MT",
-    "Mountain Daylight Time",
-    "Mountain Standard Time",
-    "Mountain Time",
-    "NZST",
-    "PDT",
-    "PST",
-    "PT",
-    "Pacific Daylight Time",
-    "Pacific Standard Time",
-    "Pacific Time",
-    "uslax",
-    "usnyc",
+/// Compact `Copy` enum (zero heap allocation) produced by [`parse_calendar_time_zone`]
+/// and stored in `CalendarPlan::compiled_time_zone`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CompiledTimeZone {
+    /// No `dfdl:calendarTimeZone` configured (or `""`).
+    #[default]
+    None,
+    /// UTC (`Z`, `UTC`, `GMT`, `±00:00`, `Etc/GMT±0`, etc.).
+    Utc,
+    /// Constant fixed offset in whole minutes (east positive, west negative),
+    /// covering `±(hh:mm|hhmm|h[h])`, `UTC/GMT±...`, `Etc/GMT±h[h]`, and fixed CLDR aliases.
+    FixedOffsetMinutes(i32),
+    /// Index into [`IANA_TIMEZONE_NAMES`] (canonical exact-case IANA identifier).
+    Iana(u16),
+}
+
+impl CompiledTimeZone {
+    /// Returns the canonical exact-case IANA zone name for [`Self::Iana`].
+    #[inline]
+    #[must_use]
+    pub fn iana_name(self) -> Option<&'static str> {
+        match self {
+            Self::Iana(idx) => IANA_TIMEZONE_NAMES.get(usize::from(idx)).copied(),
+            _ => None,
+        }
+    }
+}
+
+/// Sorted non-IANA CLDR/DFDL timezone aliases and their canonical targets.
+///
+/// Single source of truth shared by compile-time validation/compilation in `dfdl-sir`
+/// and runtime resolution in `dfdl_kernel::shared::calendar::tz::resolve_tz_name`.
+pub const CLDR_DFDL_TZ_ALIASES: &[(&str, TzAliasTarget)] = &[
+    ("AEDT", TzAliasTarget::FixedMinutes(660)),
+    ("AEST", TzAliasTarget::FixedMinutes(600)),
+    ("AKDT", TzAliasTarget::FixedMinutes(-480)),
+    ("AKST", TzAliasTarget::FixedMinutes(-540)),
+    ("BST", TzAliasTarget::FixedMinutes(60)),
+    ("CDT", TzAliasTarget::FixedMinutes(-300)),
+    ("CEST", TzAliasTarget::FixedMinutes(120)),
+    ("CST", TzAliasTarget::FixedMinutes(-360)),
+    ("CT", TzAliasTarget::Iana("America/Chicago")),
+    ("Central Daylight Time", TzAliasTarget::FixedMinutes(-300)),
+    ("Central Standard Time", TzAliasTarget::FixedMinutes(-360)),
+    ("Central Time", TzAliasTarget::Iana("America/Chicago")),
+    ("EDT", TzAliasTarget::FixedMinutes(-240)),
+    ("ET", TzAliasTarget::Iana("America/New_York")),
+    ("Eastern Daylight Time", TzAliasTarget::FixedMinutes(-240)),
+    ("Eastern Standard Time", TzAliasTarget::FixedMinutes(-300)),
+    ("Eastern Time", TzAliasTarget::Iana("America/New_York")),
+    ("IST", TzAliasTarget::FixedMinutes(330)),
+    ("JST", TzAliasTarget::FixedMinutes(540)),
+    ("KST", TzAliasTarget::FixedMinutes(540)),
+    (
+        "Los Angeles Time",
+        TzAliasTarget::Iana("America/Los_Angeles"),
+    ),
+    ("MDT", TzAliasTarget::FixedMinutes(-360)),
+    ("MT", TzAliasTarget::Iana("America/Denver")),
+    ("Mountain Daylight Time", TzAliasTarget::FixedMinutes(-360)),
+    ("Mountain Standard Time", TzAliasTarget::FixedMinutes(-420)),
+    ("Mountain Time", TzAliasTarget::Iana("America/Denver")),
+    ("NZST", TzAliasTarget::FixedMinutes(720)),
+    ("PDT", TzAliasTarget::FixedMinutes(-420)),
+    ("PST", TzAliasTarget::FixedMinutes(-480)),
+    ("PT", TzAliasTarget::Iana("America/Los_Angeles")),
+    ("Pacific Daylight Time", TzAliasTarget::FixedMinutes(-420)),
+    ("Pacific Standard Time", TzAliasTarget::FixedMinutes(-480)),
+    ("Pacific Time", TzAliasTarget::Iana("America/Los_Angeles")),
+    ("uslax", TzAliasTarget::Iana("America/Los_Angeles")),
+    ("usnyc", TzAliasTarget::Iana("America/New_York")),
 ];
+
+/// Looks up a non-IANA CLDR/DFDL timezone alias in [`CLDR_DFDL_TZ_ALIASES`].
+#[inline]
+#[must_use]
+pub fn lookup_cldr_tz_alias(name: &str) -> Option<TzAliasTarget> {
+    CLDR_DFDL_TZ_ALIASES
+        .binary_search_by_key(&name, |&(k, _)| k)
+        .ok()
+        .and_then(|idx| CLDR_DFDL_TZ_ALIASES.get(idx).map(|&(_, target)| target))
+}
 
 /// Returns `true` if `name` is `"Z"`, an exact-case IANA zone in [`IANA_TIMEZONE_NAMES`],
 /// or a non-IANA alias in [`CLDR_DFDL_TZ_ALIASES`].
@@ -703,7 +756,7 @@ pub const CLDR_DFDL_TZ_ALIASES: &[&str] = &[
 pub fn is_known_tz_name(name: &str) -> bool {
     name == "Z"
         || IANA_TIMEZONE_NAMES.binary_search(&name).is_ok()
-        || CLDR_DFDL_TZ_ALIASES.binary_search(&name).is_ok()
+        || lookup_cldr_tz_alias(name).is_some()
 }
 
 /// Validates BCP-47 calendar language syntax according to DFDL §13.11.
@@ -879,16 +932,160 @@ fn parse_pest_signed_hm<'a>(
     Some(sign.saturating_mul(hh.saturating_mul(60).saturating_add(mm)))
 }
 
+/// Returned by [`parse_numeric_tz_offset`] when a syntactic numeric offset is out of range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TzOffsetOutOfRange;
+
+/// Parses numeric/fixed timezone forms (`Z`, `Etc/GMT±h[h]`, `UTC/GMT±...`, `±...`)
+/// into signed UTC offset minutes without touching the IANA table.
+///
+/// Returns:
+/// - `Ok(Some(minutes))` for valid fixed offset forms (east positive, west negative).
+/// - `Ok(None)` when `trimmed` is not a recognized numeric offset form (caller should
+///   fall back to IANA/CLDR lookup, which accepts e.g. `GMT0` / `Etc/GMT` and rejects `UTCZ`).
+/// - `Err(TzOffsetOutOfRange)` when `trimmed` matches a numeric offset syntax whose range is
+///   invalid (e.g. `Etc/GMT+15`, `UTC+14:01`, `+05:60`).
+pub fn parse_numeric_tz_offset(trimmed: &str) -> Result<Option<i32>, TzOffsetOutOfRange> {
+    // 1. `Etc/GMT±h[h]` (POSIX sign is inverted: `Etc/GMT+5` == `-05:00`, range 0..=14).
+    if let Some(after) = trimmed.strip_prefix("Etc/GMT") {
+        if let Some((sign, h_str)) = after
+            .strip_prefix('+')
+            .map(|r| (-1i32, r))
+            .or_else(|| after.strip_prefix('-').map(|r| (1i32, r)))
+        {
+            if (1..=2).contains(&h_str.len()) && h_str.bytes().all(|b| b.is_ascii_digit()) {
+                return match h_str.parse::<i32>() {
+                    Ok(h) if (0..=14).contains(&h) => {
+                        Ok(Some(sign.saturating_mul(h.saturating_mul(60))))
+                    }
+                    _ => Err(TzOffsetOutOfRange),
+                };
+            }
+        }
+    }
+
+    // 2. `(UTC|utc|GMT|gmt)(±(hh:mm|hhmm|h[h]))?`
+    if let Some(after) = trimmed
+        .strip_prefix("UTC")
+        .or_else(|| trimmed.strip_prefix("utc"))
+        .or_else(|| trimmed.strip_prefix("GMT"))
+        .or_else(|| trimmed.strip_prefix("gmt"))
+    {
+        if after.is_empty() {
+            return Ok(Some(0));
+        }
+        if let Some((sign, rest)) = after
+            .strip_prefix('+')
+            .map(|r| (1i32, r))
+            .or_else(|| after.strip_prefix('-').map(|r| (-1i32, r)))
+        {
+            if let Some((h, m)) = parse_tz_hm_spec_parts(rest) {
+                return if is_valid_tz_hm_range(h, m) {
+                    Ok(Some(
+                        sign.saturating_mul(h.saturating_mul(60).saturating_add(m)),
+                    ))
+                } else {
+                    Err(TzOffsetOutOfRange)
+                };
+            }
+        }
+    }
+
+    // 3. Bare `±(hh:mm|hhmm|h[h])`
+    if let Some((sign, rest)) = trimmed
+        .strip_prefix('+')
+        .map(|r| (1i32, r))
+        .or_else(|| trimmed.strip_prefix('-').map(|r| (-1i32, r)))
+    {
+        if let Some((h, m)) = parse_tz_hm_spec_parts(rest) {
+            return if is_valid_tz_hm_range(h, m) {
+                Ok(Some(
+                    sign.saturating_mul(h.saturating_mul(60).saturating_add(m)),
+                ))
+            } else {
+                Err(TzOffsetOutOfRange)
+            };
+        }
+    }
+
+    // 4. Bare ISO/XSD `Z` designator.
+    if trimmed == "Z" {
+        return Ok(Some(0));
+    }
+
+    Ok(None)
+}
+
+/// Parses and validates `dfdl:calendarTimeZone` into a compact `Copy` [`CompiledTimeZone`]
+/// without heap allocation (§13.11).
+///
+/// Single source of truth for both compile-time validation and static SIR timezone lowering:
+/// 1. Empty string (or whitespace-only) -> [`CompiledTimeZone::None`].
+/// 2. `Z`, `UTC/GMT±...`, `Etc/GMT±h[h]`, bare `±(hh:mm|hhmm|h[h])` -> `Utc` or `FixedOffsetMinutes`.
+/// 3. Exact-case [`IANA_TIMEZONE_NAMES`] -> `Iana(idx)`.
+/// 4. [`CLDR_DFDL_TZ_ALIASES`] -> `Utc`, `FixedOffsetMinutes`, or canonical `Iana(idx)`.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::SchemaDefinition` when `tz` is non-empty and fails syntax,
+/// range, or IANA/CLDR lookup checks.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
+/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
+pub fn parse_calendar_time_zone(tz: &str) -> DFDLResult<CompiledTimeZone> {
+    let trimmed = tz.trim();
+    if trimmed.is_empty() {
+        return Ok(CompiledTimeZone::None);
+    }
+    let err = || {
+        DFDLError::sde(
+            dfdl_types::SdeKind::InvalidCalendarConfig,
+            &alloc::format!("Schema Definition Error: Invalid calendarTimeZone '{}'", tz),
+        )
+    };
+
+    match parse_numeric_tz_offset(trimmed) {
+        Ok(Some(0)) => return Ok(CompiledTimeZone::Utc),
+        Ok(Some(mins)) => return Ok(CompiledTimeZone::FixedOffsetMinutes(mins)),
+        Err(TzOffsetOutOfRange) => return Err(err()),
+        Ok(None) => {}
+    }
+
+    // Pre-filter to allowed zone characters before binary-searching static tables.
+    let is_iana_chars = trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+' | b' '));
+    if !is_iana_chars {
+        return Err(err());
+    }
+
+    if let Ok(idx) = IANA_TIMEZONE_NAMES.binary_search(&trimmed) {
+        let idx_u16 = u16::try_from(idx).map_err(|_| err())?;
+        return Ok(CompiledTimeZone::Iana(idx_u16));
+    }
+
+    if let Some(target) = lookup_cldr_tz_alias(trimmed) {
+        return match target {
+            TzAliasTarget::FixedMinutes(0) => Ok(CompiledTimeZone::Utc),
+            TzAliasTarget::FixedMinutes(mins) => Ok(CompiledTimeZone::FixedOffsetMinutes(mins)),
+            TzAliasTarget::Iana(canonical) => {
+                let idx = IANA_TIMEZONE_NAMES
+                    .binary_search(&canonical)
+                    .map_err(|_| err())?;
+                let idx_u16 = u16::try_from(idx).map_err(|_| err())?;
+                Ok(CompiledTimeZone::Iana(idx_u16))
+            }
+        };
+    }
+
+    Err(err())
+}
+
 /// Validates `dfdl:calendarTimeZone` syntax without heap allocations (§13.11).
 ///
-/// Accepts:
-/// 1. Empty string (or whitespace-only), meaning no explicit timezone is forced.
-/// 2. `Etc/GMT±h[h]` with hour in `0..=14`.
-/// 3. `UTC`, `utc`, `GMT`, or `gmt` optionally followed by `±(hh:mm | hhmm | h[h])`.
-/// 4. Bare numeric offsets `±(hh:mm | hhmm | h[h])` within `00:00..=13:59` or `14:00`.
-/// 5. Literal `"Z"` (UTC).
-/// 6. Any recognized IANA/Olson zone identifier or CLDR/DFDL timezone alias
-///    listed in [`IANA_TIMEZONE_NAMES`] or [`CLDR_DFDL_TZ_ALIASES`].
+/// Thin wrapper around [`parse_calendar_time_zone`].
 ///
 /// # Arguments
 ///
@@ -908,86 +1105,7 @@ fn parse_pest_signed_hm<'a>(
 /// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173)
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
 pub fn validate_calendar_time_zone(tz: &str) -> DFDLResult<()> {
-    let trimmed = tz.trim();
-    // An empty `calendarTimeZone` is valid in DFDL (indicates floating/unspecified zone).
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    // Lazily construct the schema definition error only on failure paths.
-    let err = || {
-        DFDLError::sde(
-            dfdl_types::SdeKind::InvalidCalendarConfig,
-            &alloc::format!("Schema Definition Error: Invalid calendarTimeZone '{}'", tz),
-        )
-    };
-
-    // Ordered alternatives matching DFDL timezone property grammar:
-    // 1. `Etc/GMT±h[h]` (only 0..=14 allowed; exact syntactic match must not fall back to IANA).
-    if let Some(after) = trimmed.strip_prefix("Etc/GMT") {
-        if let Some(h_str) = after.strip_prefix('+').or_else(|| after.strip_prefix('-')) {
-            // Require 1..=2 digits so inputs like `Etc/GMT+005` are rejected immediately.
-            if (1..=2).contains(&h_str.len()) && h_str.bytes().all(|b| b.is_ascii_digit()) {
-                return if h_str.parse::<i32>().is_ok_and(|h| (0..=14).contains(&h)) {
-                    Ok(())
-                } else {
-                    Err(err())
-                };
-            }
-        }
-    }
-
-    // 2. `(UTC|utc|GMT|gmt)(±(hh:mm|hhmm|h[h]))?`
-    if let Some(after) = trimmed
-        .strip_prefix("UTC")
-        .or_else(|| trimmed.strip_prefix("utc"))
-        .or_else(|| trimmed.strip_prefix("GMT"))
-        .or_else(|| trimmed.strip_prefix("gmt"))
-    {
-        // Bare `UTC`, `utc`, `GMT`, or `gmt` without an offset is valid.
-        if after.is_empty() {
-            return Ok(());
-        }
-        // Signed suffix after prefix; malformed suffixes like `UTCZ` fall through to error.
-        if let Some(rest) = after.strip_prefix('+').or_else(|| after.strip_prefix('-')) {
-            if let Some((h, m)) = parse_tz_hm_spec_parts(rest) {
-                return if is_valid_tz_hm_range(h, m) {
-                    Ok(())
-                } else {
-                    Err(err())
-                };
-            }
-        }
-    }
-
-    // 3. Bare `±(hh:mm|hhmm|h[h])`
-    if let Some(rest) = trimmed
-        .strip_prefix('+')
-        .or_else(|| trimmed.strip_prefix('-'))
-    {
-        if let Some((h, m)) = parse_tz_hm_spec_parts(rest) {
-            return if is_valid_tz_hm_range(h, m) {
-                Ok(())
-            } else {
-                Err(err())
-            };
-        }
-    }
-
-    // 4. `Z`
-    if trimmed == "Z" {
-        return Ok(());
-    }
-
-    // 5. Built-in IANA / Olson zone name
-    // Pre-filter to allowed zone characters before querying the bundled TZDB.
-    let is_iana_chars = trimmed
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+' | b' '));
-    if is_iana_chars && is_known_tz_name(trimmed) {
-        return Ok(());
-    }
-
-    Err(err())
+    parse_calendar_time_zone(tz).map(|_| ())
 }
 
 /// Validates ISO-8601 `xs:dateTime` syntax and calendar bounds for `dfdl:binaryCalendarEpoch` (§13.13).
@@ -1181,6 +1299,134 @@ mod tests {
         assert!(validate_calendar_time_zone("Invalid/Zone").is_err());
         assert!(validate_calendar_time_zone("UTC+5:3").is_err());
         assert!(validate_calendar_time_zone("+14:30").is_err());
+    }
+
+    /// Verifies `parse_calendar_time_zone` returns compact typed variants and that
+    /// `CLDR_DFDL_TZ_ALIASES` stays strictly sorted with valid IANA targets.
+    #[test]
+    fn parses_compiled_time_zones_and_validates_alias_table() {
+        assert_eq!(
+            parse_calendar_time_zone("").ok(),
+            Some(CompiledTimeZone::None)
+        );
+        assert_eq!(
+            parse_calendar_time_zone("   ").ok(),
+            Some(CompiledTimeZone::None)
+        );
+
+        for utc in [
+            "Z",
+            "UTC",
+            "utc",
+            "GMT",
+            "gmt",
+            "+00:00",
+            "-00:00",
+            "UTC+0",
+            "GMT-0000",
+            "Etc/GMT+0",
+            "Etc/GMT-0",
+        ] {
+            assert_eq!(
+                parse_calendar_time_zone(utc).ok(),
+                Some(CompiledTimeZone::Utc),
+                "expected Utc for '{utc}'"
+            );
+        }
+
+        assert_eq!(
+            parse_calendar_time_zone("+05:30").ok(),
+            Some(CompiledTimeZone::FixedOffsetMinutes(330))
+        );
+        assert_eq!(
+            parse_calendar_time_zone("-0500").ok(),
+            Some(CompiledTimeZone::FixedOffsetMinutes(-300))
+        );
+        assert_eq!(
+            parse_calendar_time_zone("UTC+5").ok(),
+            Some(CompiledTimeZone::FixedOffsetMinutes(300))
+        );
+        assert_eq!(
+            parse_calendar_time_zone("GMT-4").ok(),
+            Some(CompiledTimeZone::FixedOffsetMinutes(-240))
+        );
+        assert_eq!(
+            parse_calendar_time_zone("Etc/GMT+5").ok(),
+            Some(CompiledTimeZone::FixedOffsetMinutes(-300))
+        );
+        assert_eq!(
+            parse_calendar_time_zone("Etc/GMT-14").ok(),
+            Some(CompiledTimeZone::FixedOffsetMinutes(840))
+        );
+        assert_eq!(
+            parse_calendar_time_zone("EDT").ok(),
+            Some(CompiledTimeZone::FixedOffsetMinutes(-240))
+        );
+        assert_eq!(
+            parse_calendar_time_zone("IST").ok(),
+            Some(CompiledTimeZone::FixedOffsetMinutes(330))
+        );
+        assert_eq!(
+            parse_calendar_time_zone("JST").ok(),
+            Some(CompiledTimeZone::FixedOffsetMinutes(540))
+        );
+
+        assert_eq!(
+            parse_calendar_time_zone("America/New_York")
+                .ok()
+                .and_then(CompiledTimeZone::iana_name),
+            Some("America/New_York")
+        );
+        assert_eq!(
+            parse_calendar_time_zone("Eastern Time")
+                .ok()
+                .and_then(CompiledTimeZone::iana_name),
+            Some("America/New_York")
+        );
+        assert_eq!(
+            parse_calendar_time_zone("usnyc")
+                .ok()
+                .and_then(CompiledTimeZone::iana_name),
+            Some("America/New_York")
+        );
+        assert_eq!(
+            parse_calendar_time_zone("GMT0")
+                .ok()
+                .and_then(CompiledTimeZone::iana_name),
+            Some("GMT0")
+        );
+        assert_eq!(
+            parse_calendar_time_zone("Etc/GMT")
+                .ok()
+                .and_then(CompiledTimeZone::iana_name),
+            Some("Etc/GMT")
+        );
+
+        for invalid in [
+            "Etc/GMT+15",
+            "Etc/GMT+005",
+            "UTC+14:01",
+            "UTCZ",
+            "Invalid/Zone",
+        ] {
+            assert_eq!(
+                parse_calendar_time_zone(invalid).err().map(|e| e.kind),
+                Some(dfdl_types::DFDLErrorKind::SchemaDefinition),
+                "expected SDE for '{invalid}'"
+            );
+        }
+
+        assert!(CLDR_DFDL_TZ_ALIASES
+            .windows(2)
+            .all(|w| matches!((w.first(), w.get(1)), (Some((a, _)), Some((b, _))) if a < b)));
+        for &(alias, target) in CLDR_DFDL_TZ_ALIASES {
+            if let TzAliasTarget::Iana(canon) = target {
+                assert!(
+                    IANA_TIMEZONE_NAMES.binary_search(&canon).is_ok(),
+                    "CLDR alias '{alias}' targets unknown IANA zone '{canon}'"
+                );
+            }
+        }
     }
 
     /// Verifies compile-time `is_valid_xs_date_time_epoch` calendar and clock edge cases.

@@ -435,6 +435,7 @@ fn sir_gate_06_incomplete_sir_rejected_by_verify_self_invariants() {
             spec: CompiledNilSpec::Absent,
             first_nil_alt_matches_empty: true,
             implicit_binary_nil_bytes: None,
+            encoded_extras: None,
         });
     });
     assert_eq!(
@@ -453,8 +454,10 @@ fn sir_gate_06_incomplete_sir_rejected_by_verify_self_invariants() {
             first_day_of_week: CalendarFirstDayOfWeek::Sunday,
             days_in_first_week: 1,
             time_zone: None,
+            compiled_time_zone: dfdl_sir::semantic::CompiledTimeZone::None,
             time_zone_raw: None,
             language: None,
+            canonical_language: None,
             pattern_raw: Some(String::from("yyyyMMdd")),
             compiled_pattern: None,
             implicit_binary_pattern: None,
@@ -463,6 +466,7 @@ fn sir_gate_06_incomplete_sir_rejected_by_verify_self_invariants() {
             observe_dst: true,
             text_calendar_justification: TextJustification::Left,
             text_calendar_pad_character: None,
+            compiled_calendar_pad: None,
             binary_epoch: None,
             compiled_binary_epoch: None,
             static_locale_tz_error: None,
@@ -784,4 +788,693 @@ fn test_p1_p5_footprint_and_dependency_boundaries() {
             );
         }
     }
+}
+
+/// `SIR-GATE-09`: Verifies positive constant-expression & immutable-variable folding/promotion
+/// alongside negative non-folding invariants (external, mutated, shadowed, predefined `$dfdl:*`,
+/// cross-direction, and lazy error preservation per DFDL 1.0 §2.3/§7.6/§7.7/§18.5.3).
+#[test]
+fn sir_gate_09_const_expr_and_static_var_folding() {
+    use dfdl_core::expr::parse_expr;
+    use dfdl_core::expr::variables::VariableDirection;
+    use dfdl_core::infoset::DfdlValue;
+    use dfdl_sir::common::CompiledAssert;
+    use dfdl_sir::semantic::{BoundExprOp, ChoiceParseDispatch, DynamicPropertyKey};
+    use dfdl_sir::types::{DfdlPropExpr, FailureType, TestKind};
+
+    let ns_fn = vec![
+        (
+            String::from("fn"),
+            String::from("http://www.w3.org/2005/xpath-functions"),
+        ),
+        (
+            String::from("dfdl"),
+            String::from("http://www.ogf.org/dfdl/dfdl-1.0/"),
+        ),
+    ];
+
+    // --- Positive case: immutable variable + pure constant expressions ---
+    let mut sb = SchemaBuilder::new();
+    sb.define_variable_full(
+        QName::local("constLen"),
+        DfdlSimpleType::Int,
+        Some(DfdlValue::Int(2)),
+        VariableDirection::Both,
+        false,
+    );
+    sb.define_variable_full(
+        QName::local("extLen"),
+        DfdlSimpleType::Int,
+        Some(DfdlValue::Int(4)),
+        VariableDirection::Both,
+        true,
+    );
+    sb.define_variable_full(
+        QName::local("mutVar"),
+        DfdlSimpleType::Int,
+        Some(DfdlValue::Int(3)),
+        VariableDirection::Both,
+        false,
+    );
+    sb.define_variable_full(
+        QName::local("shadowVar"),
+        DfdlSimpleType::Int,
+        Some(DfdlValue::Int(5)),
+        VariableDirection::Both,
+        false,
+    );
+    sb.define_variable_full(
+        QName::local("parseOnlyVar"),
+        DfdlSimpleType::Int,
+        Some(DfdlValue::Int(7)),
+        VariableDirection::ParseOnly,
+        false,
+    );
+    sb.define_variable_full(
+        QName::local("unparseOnlyVar"),
+        DfdlSimpleType::Int,
+        Some(DfdlValue::Int(9)),
+        VariableDirection::UnparseOnly,
+        false,
+    );
+
+    let folded_props = ResolvedProperties {
+        in_scope_namespaces: ns_fn.clone(),
+        representation: Representation::Text,
+        length_kind: LengthKind::Explicit,
+        length_units: LengthUnits::Bytes,
+        length_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+            raw: String::from("{ $constLen + 2 }"),
+            ast: parse_expr("$constLen + 2").unwrap(),
+        }))),
+        encoding_prop: DfdlProp::Expression(Box::new(DfdlPropExpr {
+            raw: String::from("{ 'UTF-8' }"),
+            ast: parse_expr("'UTF-8'").unwrap(),
+        })),
+        byte_order_prop: DfdlProp::Expression(Box::new(DfdlPropExpr {
+            raw: String::from("{ 'bigEndian' }"),
+            ast: parse_expr("'bigEndian'").unwrap(),
+        })),
+        initiator_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+            raw: String::from("{ 'HDR:' }"),
+            ast: parse_expr("'HDR:'").unwrap(),
+        }))),
+        occurs_count_kind: OccursCountKind::Expression,
+        occurs_count_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+            raw: String::from("{ 1 + 1 }"),
+            ast: parse_expr("1 + 1").unwrap(),
+        }))),
+        asserts: vec![CompiledAssert {
+            test_kind: TestKind::Expression,
+            test_expr: String::from("{ 1 eq 1 }"),
+            test_ast: Some(parse_expr("1 eq 1").unwrap()),
+            compiled_regex: None,
+            message: None,
+            failure_type: FailureType::ProcessingError,
+        }],
+        discriminator_test_kind: TestKind::Expression,
+        discriminator: Some(String::from("{ fn:true() }")),
+        discriminator_ast: Some(Box::new(parse_expr("fn:true()").unwrap())),
+        ..Default::default()
+    };
+    let folded_id = sb
+        .add_term_with_props(
+            QName::local("folded"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("folded"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 0,
+                max_occurs: Some(4),
+                is_nillable: false,
+                default_value: None,
+            }),
+            folded_props,
+        )
+        .unwrap();
+
+    // Choice with constant dispatch key selecting branch `"A"` + invalid encoding on untaken `"B"`.
+    let br_a = sb
+        .add_term_with_props(
+            QName::local("brA"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("brA"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                choice_branch_key: Some(String::from("A")),
+                in_scope_namespaces: ns_fn.clone(),
+                input_value_calc_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ if (fn:false()) then fn:error() else 1 }"),
+                    ast: parse_expr("if (fn:false()) then fn:error() else 1").unwrap(),
+                }))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let br_b = sb
+        .add_term_with_props(
+            QName::local("brB"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("brB"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                choice_branch_key: Some(String::from("B")),
+                encoding_prop: DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ 'INVALID-ENC' }"),
+                    ast: parse_expr("'INVALID-ENC'").unwrap(),
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let ch_id = sb
+        .add_term_with_props(
+            QName::local("ch"),
+            TermKind::Choice(CompiledChoice {
+                branches: vec![br_a, br_b],
+            }),
+            ResolvedProperties {
+                choice_dispatch_key: Some(String::from("{ 'A' }")),
+                choice_dispatch_key_ast: Some(Box::new(parse_expr("'A'").unwrap())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Negative non-folding terms: external, mutated, shadowed, predefined `$dfdl:*`, cross-direction.
+    let ext_id = sb
+        .add_term_with_props(
+            QName::local("extElem"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("extElem"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                length_kind: LengthKind::Explicit,
+                length_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ $extLen }"),
+                    ast: parse_expr("$extLen").unwrap(),
+                }))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut_id = sb
+        .add_term_with_props(
+            QName::local("mutElem"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("mutElem"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                set_variables_compiled: vec![(
+                    QName::local("mutVar"),
+                    Some(parse_expr("10").unwrap()),
+                    String::from("{ 10 }"),
+                )],
+                new_variable_instances_compiled: vec![(
+                    QName::local("shadowVar"),
+                    Some(parse_expr("20").unwrap()),
+                    Some(String::from("{ 20 }")),
+                )],
+                length_kind: LengthKind::Explicit,
+                length_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ $mutVar }"),
+                    ast: parse_expr("$mutVar").unwrap(),
+                }))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let shadow_id = sb
+        .add_term_with_props(
+            QName::local("shadowElem"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("shadowElem"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                length_kind: LengthKind::Explicit,
+                length_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ $shadowVar }"),
+                    ast: parse_expr("$shadowVar").unwrap(),
+                }))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let predef_id = sb
+        .add_term_with_props(
+            QName::local("predefElem"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("predefElem"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                in_scope_namespaces: ns_fn.clone(),
+                encoding_prop: DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ $dfdl:encoding }"),
+                    ast: parse_expr("$dfdl:encoding").unwrap(),
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let cross_ovc_id = sb
+        .add_term_with_props(
+            QName::local("crossOvc"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("crossOvc"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                output_value_calc_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ $parseOnlyVar }"),
+                    ast: parse_expr("$parseOnlyVar").unwrap(),
+                }))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let cross_ivc_id = sb
+        .add_term_with_props(
+            QName::local("crossIvc"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("crossIvc"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                input_value_calc_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ $unparseOnlyVar }"),
+                    ast: parse_expr("$unparseOnlyVar").unwrap(),
+                }))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let seq_id = sb
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![
+                    folded_id,
+                    ch_id,
+                    ext_id,
+                    mut_id,
+                    shadow_id,
+                    predef_id,
+                    cross_ovc_id,
+                    cross_ivc_id,
+                ],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let root_id = sb
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    sb.set_root(root_id);
+
+    // Must compile cleanly despite invalid encoding on untaken branch and `fn:error()` in dead branch.
+    let schema = sb.build_semantic().expect("build_semantic must succeed");
+    schema
+        .verify_self_invariants()
+        .expect("self invariants must hold");
+
+    // Verify positive promotions.
+    let folded_term = schema.semantic_term(folded_id).unwrap();
+    assert_eq!(folded_term.framing.explicit_length, Some(4));
+    assert!(!folded_term.framing.has_dynamic_length);
+    assert_eq!(folded_term.framing.byte_order, ByteOrder::BigEndian);
+    assert!(!folded_term.framing.has_dynamic_byte_order);
+    assert!(!folded_term.framing.has_dynamic_encoding);
+    assert!(matches!(
+        folded_term.framing.initiator,
+        DelimiterKind::Static(_)
+    ));
+    assert!(!folded_term
+        .framing
+        .dynamic_props
+        .contains(DynamicPropertyKey::Encoding));
+    assert!(!folded_term
+        .framing
+        .dynamic_props
+        .contains(DynamicPropertyKey::ByteOrder));
+    assert!(!folded_term
+        .framing
+        .dynamic_props
+        .contains(DynamicPropertyKey::Initiator));
+    assert_eq!(
+        folded_term
+            .occurrence()
+            .and_then(|o| o.occurs_count_constant),
+        Some(2)
+    );
+    let len_entry = schema
+        .term_expr_entry(folded_id, ExprOrigin::Length)
+        .unwrap();
+    assert!(matches!(len_entry.bound_op, Some(BoundExprOp::Literal(_))));
+
+    // Static outcomes on assert/discriminator.
+    let stmt_plan = schema.statement_plan(folded_id).unwrap();
+    assert!(stmt_plan
+        .asserts
+        .as_deref()
+        .is_some_and(|list| list.iter().any(|a| a.static_outcome == Some(true))));
+    assert_eq!(
+        stmt_plan
+            .discriminator
+            .as_ref()
+            .and_then(|d| d.static_outcome),
+        Some(true)
+    );
+
+    // DFDL §18.5.3: `dfdl:property()` still returns authored `{ ... }` expression text.
+    assert_eq!(
+        schema
+            .lookup_dfdl_property(folded_id, "initiator")
+            .unwrap()
+            .as_ref(),
+        "{ 'HDR:' }"
+    );
+    assert_eq!(
+        schema
+            .lookup_dfdl_property(folded_id, "encoding")
+            .unwrap()
+            .as_ref(),
+        "{ 'UTF-8' }"
+    );
+    assert_eq!(
+        schema
+            .lookup_dfdl_property(folded_id, "byteOrder")
+            .unwrap()
+            .as_ref(),
+        "{ 'bigEndian' }"
+    );
+
+    // Choice dispatch key folded to branch `br_a`.
+    let ch_plan = schema.choice_plan(ch_id).unwrap();
+    assert!(matches!(
+        ch_plan.parse_dispatch,
+        ChoiceParseDispatch::Direct {
+            static_branch: Some(b),
+            ..
+        } if b == br_a
+    ));
+
+    // Lazy untaken `if (fn:false()) then fn:error() else 1` folded cleanly to `Literal(1)`.
+    let br_a_ivc = schema
+        .term_expr_entry(br_a, ExprOrigin::InputValueCalc)
+        .unwrap();
+    assert!(matches!(br_a_ivc.bound_op, Some(BoundExprOp::Literal(_))));
+
+    // Untaken invalid encoding stays dynamic rather than failing compilation eagerly.
+    let br_b_term = schema.semantic_term(br_b).unwrap();
+    assert!(br_b_term.framing.has_dynamic_encoding);
+
+    // Verify negative non-folding invariants.
+    for (id, origin, label) in [
+        (ext_id, ExprOrigin::Length, "external variable"),
+        (mut_id, ExprOrigin::Length, "setVariable-mutated variable"),
+        (
+            shadow_id,
+            ExprOrigin::Length,
+            "newVariableInstance-shadowed variable",
+        ),
+        (
+            predef_id,
+            ExprOrigin::DynamicProperty(DynamicPropertyKey::Encoding),
+            "predefined $dfdl:encoding",
+        ),
+        (
+            cross_ovc_id,
+            ExprOrigin::OutputValueCalc,
+            "ParseOnly variable in OVC",
+        ),
+        (
+            cross_ivc_id,
+            ExprOrigin::InputValueCalc,
+            "UnparseOnly variable in IVC",
+        ),
+    ] {
+        let entry = schema.term_expr_entry(id, origin).unwrap();
+        assert!(
+            !matches!(entry.bound_op, Some(BoundExprOp::Literal(_))),
+            "{label} must NOT constant-fold to BoundExprOp::Literal"
+        );
+    }
+}
+
+/// `SIR-GATE-10`: Ensures parser and unparser production code uses typed `DynamicPropertyKey`
+/// variants rather than raw string-keyed `ExprOrigin::DynamicProperty("...")` or
+/// `ExprOrigin::EscapeScheme("...")`.
+#[test]
+fn sir_gate_10_no_string_keyed_dynamic_property_in_engines() {
+    let root = workspace_root();
+    let mut files = Vec::new();
+    collect_prod_rs_files(&root.join("crates/dfdl-parser/src"), &mut files);
+    collect_prod_rs_files(&root.join("crates/dfdl-unparser/src"), &mut files);
+    assert!(!files.is_empty());
+
+    let mut violations = Vec::new();
+    for path in files {
+        let src = fs::read_to_string(&path).expect("read source");
+        for (line_no, code) in extract_prod_code_lines(&src) {
+            if code.contains("DynamicProperty(\"") || code.contains("EscapeScheme(\"") {
+                violations.push(format!("{}:{}: {}", path.display(), line_no, code.trim()));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "SIR-GATE-10: string-keyed DynamicProperty/EscapeScheme found in engines:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// `SIR-GATE-11`: Verifies differential parity between normal folded/pre-encoded execution
+/// (`force_general_exec = false`) and unfolded AST/general execution (`force_general_exec = true`)
+/// across parse, unparse, consumed bit counts, and error kinds.
+#[test]
+fn sir_gate_11_folded_vs_unfolded_differential_parity() {
+    use dfdl_core::expr::parse_expr;
+    use dfdl_core::io::{BitWriter, VecByteSink};
+    use dfdl_sir::common::CompiledAssert;
+    use dfdl_sir::types::{DfdlPropExpr, FailureType, TestKind};
+
+    let ns_fn = vec![(
+        String::from("fn"),
+        String::from("http://www.w3.org/2005/xpath-functions"),
+    )];
+
+    let mut sb = SchemaBuilder::new();
+    sb.define_variable(
+        QName::local("itemWidth"),
+        DfdlSimpleType::Int,
+        Some(dfdl_core::infoset::DfdlValue::Int(2)),
+    );
+    let item_id = sb
+        .add_term_with_props(
+            QName::local("item"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("item"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 0,
+                max_occurs: Some(4),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                in_scope_namespaces: ns_fn.clone(),
+                representation: Representation::Text,
+                length_kind: LengthKind::Explicit,
+                length_units: LengthUnits::Bytes,
+                length_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ $itemWidth }"),
+                    ast: parse_expr("$itemWidth").unwrap(),
+                }))),
+                encoding_prop: DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ 'UTF-8' }"),
+                    ast: parse_expr("'UTF-8'").unwrap(),
+                })),
+                occurs_count_kind: OccursCountKind::Expression,
+                occurs_count_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ 1 + 1 }"),
+                    ast: parse_expr("1 + 1").unwrap(),
+                }))),
+                asserts: vec![CompiledAssert {
+                    test_kind: TestKind::Expression,
+                    test_expr: String::from("{ 1 eq 1 }"),
+                    test_ast: Some(parse_expr("1 eq 1").unwrap()),
+                    compiled_regex: None,
+                    message: None,
+                    failure_type: FailureType::ProcessingError,
+                }],
+                discriminator_test_kind: TestKind::Expression,
+                discriminator: Some(String::from("{ fn:true() }")),
+                discriminator_ast: Some(Box::new(parse_expr("fn:true()").unwrap())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let seq_id = sb
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![item_id],
+            }),
+            ResolvedProperties {
+                initiator_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ '[' }"),
+                    ast: parse_expr("'['").unwrap(),
+                }))),
+                terminator_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ ']' }"),
+                    ast: parse_expr("']'").unwrap(),
+                }))),
+                separator_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ ',' }"),
+                    ast: parse_expr("','").unwrap(),
+                }))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let root_id = sb
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    sb.set_root(root_id);
+    let schema = sb.build_semantic().expect("build_semantic");
+
+    let input = b"[aa,bb]";
+    let mut r_fast = BitReader::new(
+        SliceByteSource::new(input),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut p_fast = ParserEngine::new(&schema, &mut r_fast);
+    let doc_fast = p_fast.parse_document().expect("fast parse");
+    let bits_fast = r_fast.position().0;
+
+    let mut r_gen = BitReader::new(
+        SliceByteSource::new(input),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut p_gen = ParserEngine::new(&schema, &mut r_gen).with_force_general_exec(true);
+    let doc_gen = p_gen.parse_document().expect("general parse");
+    let bits_gen = r_gen.position().0;
+
+    assert_eq!(
+        doc_fast, doc_gen,
+        "infoset mismatch between fast and general"
+    );
+    assert_eq!(
+        bits_fast, bits_gen,
+        "consumed bits mismatch between fast and general"
+    );
+
+    // Unparse parity.
+    let mut w_fast = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    dfdl_unparser::UnparserEngine::new(&schema, &mut w_fast)
+        .unparse_document(&doc_fast)
+        .expect("fast unparse");
+    w_fast.flush().expect("flush fast");
+    let bytes_fast = w_fast.into_sink().into_vec();
+
+    let mut w_gen = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    dfdl_unparser::UnparserEngine::new(&schema, &mut w_gen)
+        .with_force_general_exec(true)
+        .unparse_document(&doc_gen)
+        .expect("general unparse");
+    w_gen.flush().expect("flush gen");
+    let bytes_gen = w_gen.into_sink().into_vec();
+
+    assert_eq!(bytes_fast, bytes_gen, "unparse bytes mismatch");
+    assert_eq!(bytes_fast.as_slice(), input);
+
+    // Truncated input error-kind parity.
+    let bad_input = b"[aa,b";
+    let mut br_fast = BitReader::new(
+        SliceByteSource::new(bad_input),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err_fast = ParserEngine::new(&schema, &mut br_fast)
+        .parse_document()
+        .unwrap_err();
+    let mut br_gen = BitReader::new(
+        SliceByteSource::new(bad_input),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err_gen = ParserEngine::new(&schema, &mut br_gen)
+        .with_force_general_exec(true)
+        .parse_document()
+        .unwrap_err();
+    assert_eq!(err_fast.kind, err_gen.kind, "error kind mismatch");
 }

@@ -231,8 +231,12 @@ impl<'a> ParserEngine<'a> {
                 None if !term.framing.initiator.is_none() => {
                     // Dynamic initiator expression: evaluate at runtime and check every whitespace-
                     // separated alternative token for empty-string matchability.
-                    let evaluated =
-                        self.evaluate_delim_sir_cow(term, "initiator", None, builder)?;
+                    let evaluated = self.evaluate_delim_sir_cow(
+                        term,
+                        dfdl_sir::semantic::DynamicPropertyKey::Initiator,
+                        None,
+                        builder,
+                    )?;
                     let is_empty_init = evaluated.is_empty()
                         || evaluated
                             .split_whitespace()
@@ -295,7 +299,12 @@ impl<'a> ParserEngine<'a> {
             let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
             let eval_term = if !term.framing.terminator.is_none() {
                 let evaluated = self
-                    .evaluate_delim_sir_cow(term, "terminator", static_term, builder)?
+                    .evaluate_delim_sir_cow(
+                        term,
+                        dfdl_sir::semantic::DynamicPropertyKey::Terminator,
+                        static_term,
+                        builder,
+                    )?
                     .into_owned();
                 // Treat a terminator expression that evaluates to `""` as no terminator.
                 if evaluated.is_empty() {
@@ -427,7 +436,14 @@ impl<'a> ParserEngine<'a> {
             .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey);
         let mut direct_branch_id: Option<dfdl_sir::NodeId> = None;
         if !self.core.fused_telemetry.force_general_exec && !self.is_general_expr_eval_forced() {
+            // Lot S1: pre-resolved branch when `choiceDispatchKey` constant-folded to a matching key.
             if let dfdl_sir::semantic::ChoiceParseDispatch::Direct {
+                static_branch: Some(bid),
+                ..
+            } = &choice.parse_dispatch
+            {
+                direct_branch_id = Some(*bid);
+            } else if let dfdl_sir::semantic::ChoiceParseDispatch::Direct {
                 key_ranges,
                 lookahead: Some(la),
                 ..

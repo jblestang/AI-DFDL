@@ -375,13 +375,14 @@ pub fn calc_elem_value_length_bits(
                                 // Zero-rep string bypasses number pattern formatting completely.
                                 return encoded_text_bit_len(&z, &eff_enc);
                             }
+                            use dfdl_sir::semantic::DynamicPropertyKey;
                             // Evaluate potentially dynamic decimal, grouping, and exponent separators,
                             // propagating dynamic expression failures strictly.
                             let dec = eval_sir_dynamic_str(
                                 sch,
                                 term.id,
                                 dfdl_sir::semantic::ExprOrigin::DynamicProperty(
-                                    "textStandardDecimalSeparator",
+                                    DynamicPropertyKey::TextStandardDecimalSeparator,
                                 ),
                                 Some(
                                     tf.map_or(".", |t| t.text_standard_decimal_separator.as_str()),
@@ -395,7 +396,7 @@ pub fn calc_elem_value_length_bits(
                                 sch,
                                 term.id,
                                 dfdl_sir::semantic::ExprOrigin::DynamicProperty(
-                                    "textStandardGroupingSeparator",
+                                    DynamicPropertyKey::TextStandardGroupingSeparator,
                                 ),
                                 Some(
                                     tf.map_or(",", |t| t.text_standard_grouping_separator.as_str()),
@@ -409,7 +410,7 @@ pub fn calc_elem_value_length_bits(
                                 sch,
                                 term.id,
                                 dfdl_sir::semantic::ExprOrigin::DynamicProperty(
-                                    "textStandardExponentRep",
+                                    DynamicPropertyKey::TextStandardExponentRep,
                                 ),
                                 tf.and_then(|t| t.text_standard_exponent_rep.as_deref()),
                                 ctx,
@@ -436,7 +437,7 @@ pub fn calc_elem_value_length_bits(
                                 // True branch selects `textBooleanTrueRep`.
                                 (
                                     dfdl_sir::semantic::ExprOrigin::DynamicProperty(
-                                        "textBooleanTrueRep",
+                                        dfdl_sir::semantic::DynamicPropertyKey::TextBooleanTrueRep,
                                     ),
                                     tf.and_then(|t| t.text_boolean_true_rep.as_deref()),
                                 )
@@ -444,7 +445,7 @@ pub fn calc_elem_value_length_bits(
                                 // False branch selects `textBooleanFalseRep`.
                                 (
                                     dfdl_sir::semantic::ExprOrigin::DynamicProperty(
-                                        "textBooleanFalseRep",
+                                        dfdl_sir::semantic::DynamicPropertyKey::TextBooleanFalseRep,
                                     ),
                                     tf.and_then(|t| t.text_boolean_false_rep.as_deref()),
                                 )
@@ -481,7 +482,7 @@ pub fn calc_elem_value_length_bits(
                                         sch,
                                         term.id,
                                         dfdl_sir::semantic::ExprOrigin::DynamicProperty(
-                                            "calendarLanguage",
+                                            dfdl_sir::semantic::DynamicPropertyKey::CalendarLanguage,
                                         ),
                                         cal.language.as_deref(),
                                         ctx,
@@ -494,7 +495,7 @@ pub fn calc_elem_value_length_bits(
                                         sch,
                                         term.id,
                                         dfdl_sir::semantic::ExprOrigin::DynamicProperty(
-                                            "calendarTimeZone",
+                                            dfdl_sir::semantic::DynamicPropertyKey::CalendarTimeZone,
                                         ),
                                         cal.time_zone_raw.as_deref(),
                                         ctx,
@@ -669,9 +670,15 @@ pub fn calc_elem_value_length_bits(
                                     resolve_semantic_term_encoding(sch, term, ctx, &sub_path)?;
                                 // Measure child terminator and initiator using evaluated dynamic
                                 // expressions (not raw `{ ... }` source strings) and child encoding.
-                                for (delim_kind, prop_name) in [
-                                    (term.framing.terminator, "terminator"),
-                                    (term.framing.initiator, "initiator"),
+                                for (delim_kind, prop_key) in [
+                                    (
+                                        term.framing.terminator,
+                                        dfdl_sir::semantic::DynamicPropertyKey::Terminator,
+                                    ),
+                                    (
+                                        term.framing.initiator,
+                                        dfdl_sir::semantic::DynamicPropertyKey::Initiator,
+                                    ),
                                 ] {
                                     let delim_val = match delim_kind {
                                         dfdl_sir::semantic::DelimiterKind::None => None,
@@ -683,7 +690,7 @@ pub fn calc_elem_value_length_bits(
                                                 sch,
                                                 term.id,
                                                 dfdl_sir::semantic::ExprOrigin::DynamicProperty(
-                                                    prop_name,
+                                                    prop_key,
                                                 ),
                                                 None,
                                                 ctx,

@@ -147,7 +147,13 @@ impl<'a> UnparserEngine<'a> {
         let pad_char_str = pad_ch.encode_utf8(&mut pad_char_buf);
 
         let is_chars = term.framing.length_units == LengthUnits::Characters;
-        let justification = TextFormatPlan::text_justification_for_value(tf_opt, cal_opt, val);
+        let justification = if !self.core.fused_telemetry.force_general_exec
+            && term.simple_type() == Some(val.simple_type())
+        {
+            term.effective_justification()
+        } else {
+            TextFormatPlan::text_justification_for_value(tf_opt, cal_opt, val)
+        };
         let utf16_width = term.framing.utf16_width;
         // Under `textJustification="none"` (or left-ish defaults), `textTrimKind="head"` places
         // padding at the head (leading side) so a symmetrical head-trimming parser strips it.
@@ -240,7 +246,7 @@ impl<'a> UnparserEngine<'a> {
                     // Encode the pad character (or raw byte entity) and justify up to `target_bytes`,
                     // placing any sub-character remainder in `fillByte`.
                     let pad_bytes =
-                        encode_pad_bytes_for_unparse(pad_str, &eff_encoding, enc_err_policy)?;
+                        resolve_pad_bytes_for_term(self, term, val, pad_str, &eff_encoding)?;
                     let pad_len = target_bytes.saturating_sub(encoded.len());
                     let padded_bytes = self.build_justified_bytes(
                         &encoded,
@@ -555,10 +561,12 @@ impl<'a> UnparserEngine<'a> {
                         } else {
                             // Pad with encoded pad-character bytes; `build_justified_bytes` places
                             // whole `pad_bytes` units per justification and any remainder in `fillByte`.
-                            let pad_bytes = encode_pad_bytes_for_unparse(
+                            let pad_bytes = resolve_pad_bytes_for_term(
+                                self,
+                                term,
+                                val,
                                 pad_str,
                                 &eff_encoding,
-                                enc_err_policy,
                             )?;
                             let padded_bytes = self.build_justified_bytes(
                                 &encoded,
@@ -608,10 +616,12 @@ impl<'a> UnparserEngine<'a> {
                             let rem = target_bytes.saturating_sub(trunc_bytes.len());
                             if eff_pad_kind == TextPadKind::PadChar {
                                 // Pad the remaining byte deficit with `pad_bytes` (plus `fillByte` if `rem < pad_bytes.len()`).
-                                let pad_bytes = encode_pad_bytes_for_unparse(
+                                let pad_bytes = resolve_pad_bytes_for_term(
+                                    self,
+                                    term,
+                                    val,
                                     pad_str,
                                     &eff_encoding,
-                                    enc_err_policy,
                                 )?;
                                 let padded_bytes = self.build_justified_bytes(
                                     &trunc_bytes,

@@ -206,6 +206,9 @@ pub enum ChoiceParseDispatch {
         /// Precompiled `dfdlx:lookAhead(offset, bits)` dispatch plan when `choiceDispatchKey`
         /// lowers to `BoundExprOp::LookAheadU64`.
         lookahead: Option<alloc::boxed::Box<CompiledLookAheadDispatch>>,
+        /// Pre-resolved branch `NodeId` when `choiceDispatchKey` constant-folded to a key
+        /// matching a branch (`S1`). `None` if dynamic or unmatched (preserves runtime PE).
+        static_branch: Option<NodeId>,
     },
     /// Sequential point-of-uncertainty branch exploration in schema declaration order.
     Sequential {

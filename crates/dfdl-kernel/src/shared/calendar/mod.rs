@@ -48,7 +48,9 @@ pub use iso::{
     validate_calendar_time_zone,
 };
 // Re-export civil-timestamp timezone offset resolution for parsing and unparsing.
-pub use tz::{effective_tz_offset_minutes_at_hms, CivilDateTime};
+pub use tz::{
+    effective_tz_offset_minutes_at_hms, effective_tz_offset_minutes_compiled, CivilDateTime,
+};
 
 /// Fallback reference year used under `#![no_std]` (or if the system clock precedes the Unix
 /// epoch) for DFDL 1.0 §13.11 `dfdl:calendarCenturyStart` windowing (`AUD-M11`).

@@ -16,10 +16,37 @@ use dfdl_types::UnqualifiedPathStepPolicy;
 use crate::ir::{CompiledTerm, CompiledType, TermKind};
 
 mod ast_analysis;
+mod const_fold;
 mod dfs;
 
 use ast_analysis::*;
+use const_fold::{build_static_var_table, try_fold_const_expr};
 use dfs::*;
+
+/// Converts a folded constant [`dfdl_core::infoset::DfdlValue`] into its [`dfdl_sir::semantic::StaticExprType`].
+fn static_type_of_value(val: &dfdl_core::infoset::DfdlValue) -> dfdl_sir::semantic::StaticExprType {
+    use dfdl_core::infoset::DfdlValue;
+    use dfdl_sir::semantic::StaticExprType;
+    match val {
+        DfdlValue::Boolean(_) => StaticExprType::Boolean,
+        DfdlValue::Byte(_)
+        | DfdlValue::Short(_)
+        | DfdlValue::Int(_)
+        | DfdlValue::Long(_)
+        | DfdlValue::UnsignedByte(_)
+        | DfdlValue::UnsignedShort(_)
+        | DfdlValue::UnsignedInt(_)
+        | DfdlValue::UnsignedLong(_) => StaticExprType::Integer,
+        DfdlValue::Decimal(_) => StaticExprType::Decimal,
+        DfdlValue::Float(_) => StaticExprType::Float,
+        DfdlValue::Double(_) => StaticExprType::Double,
+        DfdlValue::String(_) => StaticExprType::String,
+        DfdlValue::HexBinary(_) => StaticExprType::HexBinary,
+        DfdlValue::Date(_) => StaticExprType::Date,
+        DfdlValue::Time(_) => StaticExprType::Time,
+        DfdlValue::DateTime(_) => StaticExprType::DateTime,
+    }
+}
 
 /// Pushes `item` into `vec` only if not already present (preserving deterministic insertion order).
 ///
@@ -268,6 +295,8 @@ pub fn lower_expr_and_suspension_plans(
 
     // Pre-pass A: build multi-context DFS intervals, ancestor stacks, and unordered/repeating flags.
     let dfs = build_static_dfs_info(root_element_id, terms, slot_len)?;
+    // Pre-pass A2: compute immutable, non-external compile-time constant variable table (Lot S1).
+    let static_vars = build_static_var_table(root_element_id, terms, variable_map);
 
     // Pre-pass B: compute per-term content bit-offset sensitivity for `contentLength`/`valueLength`.
     let mut bit_visiting = vec![false; slot_len];
@@ -431,6 +460,37 @@ pub fn lower_expr_and_suspension_plans(
                 sp.has_unknown_dep = true;
                 (ExprDependencies::default(), false)
             };
+            // Lot S1: fold pure constant OVC expressions (eliminates suspensions while retaining AST).
+            let folded_val = ast_opt.as_ref().and_then(|ast| {
+                try_fold_const_expr(
+                    ast,
+                    ovc_origin,
+                    root_element_id,
+                    terms,
+                    ovc_ns,
+                    variable_map,
+                    &static_vars,
+                )
+            });
+            let (deps, bound_op) = if let Some(val) = folded_val {
+                let const_deps = ExprDependencies {
+                    static_type: static_type_of_value(&val),
+                    ..ExprDependencies::default()
+                };
+                (
+                    const_deps,
+                    Some(dfdl_sir::semantic::BoundExprOp::Literal(val)),
+                )
+            } else {
+                let op = lower_bound_expr_op(
+                    ast_opt.as_ref(),
+                    root_element_id,
+                    terms,
+                    ovc_ns,
+                    variable_map,
+                );
+                (deps, op)
+            };
             // Propagate start-bit requirements, variable reads, length usage, and forward targets.
             record_start_bits(&deps, parsed, &mut start_bits_req);
             extend_unique(&mut sp.reads_vars, &deps.var_reads);
@@ -459,14 +519,6 @@ pub fn lower_expr_and_suspension_plans(
             let source_line = term
                 .properties
                 .binding_source_line(dfdl_core::expr::PropertyKey::OutputValueCalc);
-            // Pre-bind fast-path opcode when OVC is a literal, `$var`, `lookAhead`, or `. = lit`.
-            let bound_op = lower_bound_expr_op(
-                ast_opt.as_ref(),
-                root_element_id,
-                terms,
-                ovc_ns,
-                variable_map,
-            );
             // Record entry in unified inventory and wire O(1) handles onto `TermExprPlan`.
             expr_inventory.push(CompiledExprEntry {
                 id: eid,
@@ -548,6 +600,37 @@ pub fn lower_expr_and_suspension_plans(
                 // Static string/numeric literal requires no expression AST or dynamic dependencies.
                 (ExprDependencies::default(), true, None, None)
             };
+            // Lot S1: fold pure constant `setVariable` expression (preserves AST for parity testing).
+            let folded_sv = entry_ast.as_ref().and_then(|ast| {
+                try_fold_const_expr(
+                    ast,
+                    sv_origin,
+                    root_element_id,
+                    terms,
+                    &term.properties.in_scope_namespaces,
+                    variable_map,
+                    &static_vars,
+                )
+            });
+            let (deps, bound_op) = if let Some(val) = folded_sv {
+                let const_deps = ExprDependencies {
+                    static_type: static_type_of_value(&val),
+                    ..ExprDependencies::default()
+                };
+                (
+                    const_deps,
+                    Some(dfdl_sir::semantic::BoundExprOp::Literal(val)),
+                )
+            } else {
+                let op = lower_bound_expr_op(
+                    entry_ast.as_ref(),
+                    root_element_id,
+                    terms,
+                    &term.properties.in_scope_namespaces,
+                    variable_map,
+                );
+                (deps, op)
+            };
             // Merge `setVariable` expression dependencies into the term's `SuspensionPlan`.
             // Upgrade schema-wide start-bit requirement if `setVariable` uses length fns or fails parse.
             record_start_bits(&deps, parsed, &mut start_bits_req);
@@ -576,14 +659,6 @@ pub fn lower_expr_and_suspension_plans(
                 .as_deref()
                 .and_then(|e| e.set_variable_lines.get(sv_idx).copied().flatten())
                 .and_then(|l| u32::try_from(l).ok());
-            // Lower eligible fast-path opcode against the term's in-scope namespaces.
-            let bound_op = lower_bound_expr_op(
-                entry_ast.as_ref(),
-                root_element_id,
-                terms,
-                &term.properties.in_scope_namespaces,
-                variable_map,
-            );
             // Append `setVariable` entry and preserve 1:1 index alignment in `ep.set_var_deps`.
             expr_inventory.push(CompiledExprEntry {
                 id: eid,
@@ -638,6 +713,38 @@ pub fn lower_expr_and_suspension_plans(
             } else {
                 // Unparsed expression retains empty dependencies while `parsed == false` flags `Unknown`.
                 ExprDependencies::default()
+            };
+            // Lot S1: fold pure constant expressions (dynamic props, length, occursCount, assert,
+            // discriminator, choiceDispatchKey, NVI, IVC) while keeping `ast` for parity checks.
+            let folded_val = ast_opt.as_ref().and_then(|ast| {
+                try_fold_const_expr(
+                    ast,
+                    origin,
+                    root_element_id,
+                    terms,
+                    origin_ns,
+                    variable_map,
+                    &static_vars,
+                )
+            });
+            let (deps, bound_op) = if let Some(val) = folded_val {
+                let const_deps = ExprDependencies {
+                    static_type: static_type_of_value(&val),
+                    ..ExprDependencies::default()
+                };
+                (
+                    const_deps,
+                    Some(dfdl_sir::semantic::BoundExprOp::Literal(val)),
+                )
+            } else {
+                let op = lower_bound_expr_op(
+                    ast_opt.as_ref(),
+                    root_element_id,
+                    terms,
+                    origin_ns,
+                    variable_map,
+                );
+                (deps, op)
             };
             record_start_bits(&deps, parsed, &mut start_bits_req);
             // Unparse-affecting parse failures must degrade suspension analysis for `term`.
@@ -701,14 +808,6 @@ pub fn lower_expr_and_suspension_plans(
                         .and_then(|l| u32::try_from(l).ok()),
                     _ => None,
                 });
-            // Lower eligible hot-path opcode (`Literal`, `VarSlotLoad`, `LookAheadU64`, `SelfEqLiteral`).
-            let bound_op = lower_bound_expr_op(
-                ast_opt.as_ref(),
-                root_element_id,
-                terms,
-                origin_ns,
-                variable_map,
-            );
             // Register expression entry and bind both `expr_ids` and any O(1) handle on `TermExprPlan`.
             expr_inventory.push(CompiledExprEntry {
                 id: eid,

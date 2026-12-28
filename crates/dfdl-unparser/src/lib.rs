@@ -1157,17 +1157,32 @@ impl<'a> UnparserEngine<'a> {
     pub(crate) fn eval_sir_string_prop_opt<'p>(
         &mut self,
         term: &SemanticTerm,
-        prop_name: &'static str,
+        prop_key: dfdl_sir::semantic::DynamicPropertyKey,
         static_val: Option<&'p str>,
     ) -> DFDLResult<Option<alloc::borrow::Cow<'p, str>>> {
-        let origin = ExprOrigin::DynamicProperty(prop_name);
-        if let Some(ast) = self.core.schema.term_expr_ast(term.id, origin) {
-            let schema = self.core.schema;
-            // Construct expression context only requesting full `current_path` if the AST uses it.
-            let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
-            ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, origin);
-            let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
-            return Ok(Some(alloc::borrow::Cow::Owned(value_into_string(val))));
+        if !self.core.fused_telemetry.force_general_exec
+            && !term.framing.dynamic_props.contains(prop_key)
+        {
+            return Ok(static_val.map(alloc::borrow::Cow::Borrowed));
+        }
+        let origin = ExprOrigin::DynamicProperty(prop_key);
+        if let Some(entry) = self.core.schema.term_expr_entry(term.id, origin) {
+            if !self.core.fused_telemetry.force_general_exec {
+                if let Some(dfdl_sir::semantic::BoundExprOp::Literal(ref lit)) = entry.bound_op {
+                    return Ok(Some(alloc::borrow::Cow::Owned(value_into_string(
+                        lit.clone(),
+                    ))));
+                }
+            }
+            if let Some(ref ast) = entry.ast {
+                let schema = self.core.schema;
+                let force_general = self.core.fused_telemetry.force_general_exec;
+                // Construct expression context only requesting full `current_path` if the AST uses it.
+                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
+                ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, origin);
+                let val = dfdl_expression::eval_compiled_expr(entry, &mut ctx, force_general)?;
+                return Ok(Some(alloc::borrow::Cow::Owned(value_into_string(val))));
+            }
         }
         // Static literal property: zero-copy borrow.
         Ok(static_val.map(alloc::borrow::Cow::Borrowed))
@@ -3481,7 +3496,17 @@ impl<'a> UnparserEngine<'a> {
         let ch_str = self.eval_escape_char_prop(raw, precompiled_ast, prop_key, allow_empty)?;
         let eff_enc = self.eff_encoding(term);
         if let Some(ch) = ch_str.chars().next() {
-            let is_dyn = dfdl_core::expr::is_expression(raw);
+            // Treat promoted constant-folded escape expressions as dynamic so runtime conflict
+            // error classification (`Unparse` vs static `SchemaDefinition`) stays exact (Lot S1).
+            let is_dyn = dfdl_core::expr::is_expression(raw)
+                || dfdl_sir::semantic::DynamicPropertyKey::from_dfdl_name(prop_key).is_some_and(
+                    |k| {
+                        self.core
+                            .schema
+                            .term_expr_ast(term.id, ExprOrigin::DynamicProperty(k))
+                            .is_some()
+                    },
+                );
             for entry in &self.active_delimiters {
                 let (delim, ic, delim_is_dynamic) = match entry {
                     ActiveDelimiter::Resolved {

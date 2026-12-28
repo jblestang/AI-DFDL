@@ -50,24 +50,25 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<(Cow<'d, str>, &'d str)> {
         // Match `prop_hint` directly (or static delimiter pool raw text) with zero
         // `term_property_introspection` reads or runtime `parse_expr()` calls (`SIR-01`/`SIR-04`).
+        use dfdl_sir::semantic::DynamicPropertyKey;
         let (matched_known, prop_name, is_dyn, origin) = match prop_hint {
             "separator" => (
                 true,
                 "separator",
                 term.framing.separator == DelimiterKind::Dynamic,
-                Some(ExprOrigin::DynamicProperty("separator")),
+                Some(ExprOrigin::DynamicProperty(DynamicPropertyKey::Separator)),
             ),
             "initiator" => (
                 true,
                 "initiator",
                 term.framing.initiator == DelimiterKind::Dynamic,
-                Some(ExprOrigin::DynamicProperty("initiator")),
+                Some(ExprOrigin::DynamicProperty(DynamicPropertyKey::Initiator)),
             ),
             "terminator" => (
                 true,
                 "terminator",
                 term.framing.terminator == DelimiterKind::Dynamic,
-                Some(ExprOrigin::DynamicProperty("terminator")),
+                Some(ExprOrigin::DynamicProperty(DynamicPropertyKey::Terminator)),
             ),
             _ if self.core.schema.static_delim_raw(term.framing.separator) == Some(raw_delim) => {
                 (true, "separator", false, None)
@@ -288,11 +289,10 @@ impl<'a> UnparserEngine<'a> {
         term: &SemanticTerm,
     ) -> DFDLResult<Cow<'static, str>> {
         // Dynamic `outputNewLine` expressions must be evaluated per-term at runtime.
-        if self
-            .core
-            .schema
-            .term_expr_ast(term.id, ExprOrigin::DynamicProperty("outputNewLine"))
-            .is_some()
+        if term
+            .framing
+            .dynamic_props
+            .contains(dfdl_sir::semantic::DynamicPropertyKey::OutputNewLine)
         {
             return self.resolve_output_new_line(term).map(Cow::Owned);
         }
@@ -337,10 +337,19 @@ impl<'a> UnparserEngine<'a> {
     /// # Normative References
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — `dfdl:outputNewLine`
     pub(crate) fn resolve_output_new_line(&mut self, term: &SemanticTerm) -> DFDLResult<String> {
-        let eval_str: Cow<'_, str> = if let Some(ast) = self
-            .core
-            .schema
-            .term_expr_ast(term.id, ExprOrigin::DynamicProperty("outputNewLine"))
+        let eval_str: Cow<'_, str> = if let Some(ast) = term
+            .framing
+            .dynamic_props
+            .contains(dfdl_sir::semantic::DynamicPropertyKey::OutputNewLine)
+            .then(|| {
+                self.core.schema.term_expr_ast(
+                    term.id,
+                    ExprOrigin::DynamicProperty(
+                        dfdl_sir::semantic::DynamicPropertyKey::OutputNewLine,
+                    ),
+                )
+            })
+            .flatten()
         {
             // Dynamic `outputNewLine` expression: evaluate against the current infoset context.
             let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
@@ -668,6 +677,55 @@ impl<'a> UnparserEngine<'a> {
                 let Some(sd) = self.core.schema.static_delim(sd_id) else {
                     return Ok(());
                 };
+                // Lot S3 fast path: write pre-encoded bytes directly for static byte-aligned encodings.
+                if !self.core.fused_telemetry.force_general_exec
+                    && !term
+                        .framing
+                        .dynamic_props
+                        .contains(dfdl_sir::semantic::DynamicPropertyKey::Encoding)
+                {
+                    let needs_nl = sd.unparse_decoded_text.is_none()
+                        && Self::contains_unescaped_nl_entity(&sd.unparse_first_alt);
+                    let nl_kind_opt = if !needs_nl {
+                        Some(0u8)
+                    } else if term
+                        .framing
+                        .dynamic_props
+                        .contains(dfdl_sir::semantic::DynamicPropertyKey::OutputNewLine)
+                    {
+                        None
+                    } else {
+                        match self
+                            .core
+                            .schema
+                            .term_extended_framing(term.id)
+                            .and_then(|e| e.output_new_line.as_deref())
+                        {
+                            None | Some("%LF;" | "\n") => Some(0u8),
+                            Some("%CR;%LF;" | "\r\n") => Some(1u8),
+                            Some("%CR;" | "\r") => Some(2u8),
+                            Some("%NEL;" | "\u{0085}") => Some(3u8),
+                            Some("%LS;" | "\u{2028}") => Some(4u8),
+                            Some(_) => None,
+                        }
+                    };
+                    if let Some(nl_kind) = nl_kind_opt {
+                        let key = dfdl_sir::semantic::EncodedUnparseDelimKey {
+                            delim_id: sd_id,
+                            encoding_id: term.framing.encoding_id,
+                            nl_kind,
+                            strict_policy: term.framing.encoding_error_policy_error,
+                        };
+                        if let Some(bytes) = self.core.schema.encoded_unparse_delim(key) {
+                            if bytes.is_empty() {
+                                return Ok(());
+                            }
+                            self.align_for_delimiter(term)?;
+                            self.ensure_bit_order(term.framing.bit_order)?;
+                            return self.writer.write_bytes(bytes);
+                        }
+                    }
+                }
                 // Fast path: static delimiter without `%NL;` or `%#rXX;` was pre-decoded at compile time.
                 if let Some(decoded) = sd.unparse_decoded_text.as_deref() {
                     // Empty decoded delimiter (`%ES;` or whitespace-only) emits nothing and skips MTA.
@@ -683,7 +741,13 @@ impl<'a> UnparserEngine<'a> {
                 self.write_delimiter_first_alt_with_mta(&sd.unparse_first_alt, term, true)
             }
             DelimiterKind::Dynamic => {
-                let origin = ExprOrigin::DynamicProperty(prop_name);
+                let prop_key = dfdl_sir::semantic::DynamicPropertyKey::from_dfdl_name(prop_name)
+                    .ok_or_else(|| {
+                        DFDLError::internal_invariant_static(
+                            "Internal SIR invariant error: unknown delimiter property key",
+                        )
+                    })?;
+                let origin = ExprOrigin::DynamicProperty(prop_key);
                 // Resolve precompiled dynamic AST or surface deferred lowering-time SDE (`SIR-01`/`SIR-04`).
                 let Some(ast) = self
                     .core
@@ -752,20 +816,35 @@ impl<'a> UnparserEngine<'a> {
                     return Ok(());
                 };
                 let ic = term.framing.ignore_case;
+                // Preserve `is_dynamic = true` for constant-folded delimiter expressions so runtime
+                // escape/delimiter conflict checks still report `DFDLErrorKind::Unparse` (Lot S1).
+                let is_dynamic = dfdl_sir::semantic::DynamicPropertyKey::from_dfdl_name(prop_name)
+                    .is_some_and(|k| {
+                        self.core
+                            .schema
+                            .term_expr_ast(term.id, ExprOrigin::DynamicProperty(k))
+                            .is_some()
+                    });
                 // Reuse pre-split non-empty, non-`%ES;` alternatives compiled into SIR (`SIR-05`).
                 for alt in &sd.active_escape_alts {
                     self.active_delimiters
                         .push(crate::ActiveDelimiter::Resolved {
                             text: String::from(alt.as_ref()),
                             ignore_case: ic,
-                            is_dynamic: false,
+                            is_dynamic,
                         });
                 }
                 Ok(())
             }
             DelimiterKind::Dynamic => {
                 // Resolve precompiled dynamic delimiter AST directly (`SIR-01`/`SIR-04`).
-                let origin = ExprOrigin::DynamicProperty(prop_name);
+                let prop_key = dfdl_sir::semantic::DynamicPropertyKey::from_dfdl_name(prop_name)
+                    .ok_or_else(|| {
+                        DFDLError::internal_invariant_static(
+                            "Internal SIR invariant error: unknown delimiter property key",
+                        )
+                    })?;
+                let origin = ExprOrigin::DynamicProperty(prop_key);
                 let eval_res = (|| -> DFDLResult<Vec<(String, bool)>> {
                     let Some(ast) = self
                         .core

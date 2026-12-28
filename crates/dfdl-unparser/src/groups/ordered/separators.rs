@@ -88,7 +88,9 @@ impl<'a> UnparserEngine<'a> {
                 // Resolve precompiled SIR AST or surface deferred lowering-time SDE (`SIR-01`).
                 match self.core.schema.resolve_term_expr(
                     ctx.term.id,
-                    dfdl_sir::semantic::ExprOrigin::DynamicProperty("separator"),
+                    dfdl_sir::semantic::ExprOrigin::DynamicProperty(
+                        dfdl_sir::semantic::DynamicPropertyKey::Separator,
+                    ),
                 )? {
                     Some(entry) => {
                         if let Some(ref sir_ast) = entry.ast {

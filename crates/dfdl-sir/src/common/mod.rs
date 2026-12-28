@@ -52,8 +52,9 @@ mod property_parsers;
 // Re-export all submodule APIs at `schema::common` to keep internal partitioning transparent.
 pub use calendar_pattern::*;
 pub use calendar_props::{
-    is_known_tz_name, is_valid_xs_date_time_epoch, validate_calendar_language_syntax,
-    validate_calendar_time_zone,
+    is_known_tz_name, is_valid_xs_date_time_epoch, lookup_cldr_tz_alias, parse_calendar_time_zone,
+    parse_numeric_tz_offset, validate_calendar_language_syntax, validate_calendar_time_zone,
+    CompiledTimeZone, TzAliasTarget, TzOffsetOutOfRange,
 };
 pub use delimiter::*;
 pub use enums::*;

@@ -953,12 +953,30 @@ impl<'a> ParserEngine<'a> {
                             term.id,
                             dfdl_sir::semantic::ExprOrigin::Discriminator,
                         );
-                        // Outer `DFDLResult` propagates structural/coercion/EBV errors (SDEs), while
-                        // inner `Result<bool, DFDLError>` defers expression evaluation errors so
-                        // `MissingNode` and non-fatal errors can backtrack active PoUs cleanly.
-                        // Pass `disc_entry`'s lexical XML namespace environment (`ns_env`) so
-                        // QName prefixes inside the discriminator expression resolve accurately.
-                        let res = self.with_expr_context(
+                        // Lot S1: short-circuit constant-folded `AlwaysTrue` discriminator when
+                        // coercion permits or value is already boolean.
+                        if !force_general
+                            && disc.static_outcome == Some(true)
+                            && (allow_coercion
+                                || disc_entry
+                                    .and_then(|e| e.bound_op.as_ref())
+                                    .is_some_and(|op| {
+                                        matches!(
+                                            op,
+                                            dfdl_sir::semantic::BoundExprOp::Literal(
+                                                dfdl_core::infoset::DfdlValue::Boolean(true)
+                                            )
+                                        )
+                                    }))
+                        {
+                            true
+                        } else {
+                            // Outer `DFDLResult` propagates structural/coercion/EBV errors (SDEs), while
+                            // inner `Result<bool, DFDLError>` defers expression evaluation errors so
+                            // `MissingNode` and non-fatal errors can backtrack active PoUs cleanly.
+                            // Pass `disc_entry`'s lexical XML namespace environment (`ns_env`) so
+                            // QName prefixes inside the discriminator expression resolve accurately.
+                            let res = self.with_expr_context(
                             builder,
                             &current_path,
                             Some(term.id),
@@ -1072,22 +1090,25 @@ impl<'a> ParserEngine<'a> {
                                 }
                             },
                         )?;
-                        match res {
-                            Ok(b) => b,
-                            // Propagate fatal errors immediately, except `MissingNode` which
-                            // turns a discriminator false so speculative PoU branches can backtrack.
-                            Err(e)
-                                if e.is_fatal()
-                                    && e.code
-                                        != Some(dfdl_core::error::DFDLErrorCode::MissingNode) =>
-                            {
-                                return Err(e);
-                            }
-                            Err(e) => {
-                                // Non-fatal expression error (or `MissingNode`): record cause and fail.
-                                eval_cause =
-                                    Some(alloc::format!("evaluation error: {}", e.message));
-                                false
+                            match res {
+                                Ok(b) => b,
+                                // Propagate fatal errors immediately, except `MissingNode` which
+                                // turns a discriminator false so speculative PoU branches can backtrack.
+                                Err(e)
+                                    if e.is_fatal()
+                                        && e.code
+                                            != Some(
+                                                dfdl_core::error::DFDLErrorCode::MissingNode,
+                                            ) =>
+                                {
+                                    return Err(e);
+                                }
+                                Err(e) => {
+                                    // Non-fatal expression error (or `MissingNode`): record cause and fail.
+                                    eval_cause =
+                                        Some(alloc::format!("evaluation error: {}", e.message));
+                                    false
+                                }
                             }
                         }
                     } else {
@@ -1298,6 +1319,25 @@ impl<'a> ParserEngine<'a> {
             let can_precompute_msg = msg_ns_env.is_none() || msg_ns_env == assert_ns_env;
             let force_general =
                 self.core.fused_telemetry.force_general_exec || self.is_general_expr_eval_forced();
+            // Snapshot tunable coercion flag prior to borrowing `self` inside `with_expr_context`.
+            let allow_coercion = self.options.allow_expression_result_coercion;
+            // Lot S1: skip constant-folded `AlwaysTrue` assertion immediately.
+            if !force_general
+                && assert_item.static_outcome == Some(true)
+                && (allow_coercion
+                    || assert_entry
+                        .and_then(|e| e.bound_op.as_ref())
+                        .is_some_and(|op| {
+                            matches!(
+                                op,
+                                dfdl_sir::semantic::BoundExprOp::Literal(
+                                    dfdl_core::infoset::DfdlValue::Boolean(true)
+                                )
+                            )
+                        }))
+            {
+                continue;
+            }
 
             // Materialize the full element path only if the assertion AST navigates paths;
             // path-independent expressions evaluate cleanly against `InfosetPath::root()`.
@@ -1306,8 +1346,6 @@ impl<'a> ParserEngine<'a> {
             } else {
                 dfdl_core::types::InfosetPath::root()
             };
-            // Snapshot tunable coercion flag prior to borrowing `self` inside `with_expr_context`.
-            let allow_coercion = self.options.allow_expression_result_coercion;
             // Evaluate the assertion predicate via `eval_compiled_expr` (honoring `force_general`)
             // using the assertion's own lexical XML namespace environment.
             let (is_true, precomputed_msg) = self.with_expr_context(

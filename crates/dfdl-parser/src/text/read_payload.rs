@@ -397,8 +397,14 @@ impl<'a> ParserEngine<'a> {
             None
         } else {
             let static_sep = self.core.schema.static_delim_raw(term.framing.separator);
-            self.eval_sir_string_prop_opt(term, "separator", static_sep, builder, elem_name)?
-                .filter(|s| !s.is_empty())
+            self.eval_sir_string_prop_opt(
+                term,
+                dfdl_sir::semantic::DynamicPropertyKey::Separator,
+                static_sep,
+                builder,
+                elem_name,
+            )?
+            .filter(|s| !s.is_empty())
         };
         // Borrow as `&str` so downstream scanning helpers avoid cloning owned delimiter strings.
         let sep_str = eval_sep.as_deref();
@@ -410,20 +416,29 @@ impl<'a> ParserEngine<'a> {
                 None
             } else {
                 let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
-                self.eval_sir_string_prop_opt(term, "terminator", static_term, builder, elem_name)?
-                    .filter(|s| !s.is_empty())
+                self.eval_sir_string_prop_opt(
+                    term,
+                    dfdl_sir::semantic::DynamicPropertyKey::Terminator,
+                    static_term,
+                    builder,
+                    elem_name,
+                )?
+                .filter(|s| !s.is_empty())
             };
         // Borrow terminator as `&str` alongside `sep_str`.
         let term_str = eval_term.as_deref();
 
-        // Resolve effective pad trimming flags based on `textTrimKind` and simple-type rules
-        // (e.g. numeric/calendar/boolean defaults vs string preservation).
-        let eff_trim = TextFormatPlan::effective_trim_kind(
-            term.framing.text_trim_kind,
-            term.text_format(self.core.schema),
-            term.calendar_plan(self.core.schema),
-            simple_type,
-        );
+        // Read precomputed effective trim kind from `SemanticTerm` (unless forced general eval).
+        let eff_trim = if !self.core.fused_telemetry.force_general_exec {
+            term.effective_trim_kind()
+        } else {
+            TextFormatPlan::effective_trim_kind(
+                term.framing.text_trim_kind,
+                term.text_format(self.core.schema),
+                term.calendar_plan(self.core.schema),
+                simple_type,
+            )
+        };
         // `Head`, `Both`, and `PadChar` trim leading pad characters; `Tail`, `Both`, and `PadChar` trim trailing ones.
         let trim_leading = matches!(
             eff_trim,

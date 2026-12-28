@@ -258,6 +258,21 @@ impl SemanticSchema {
         cold.encoded_delims.get(idx).map(|(_, cd)| cd)
     }
 
+    /// Looks up pre-encoded static unparse delimiter bytes in `cold_tables.encoded_unparse_delims` (`Lot S3`).
+    #[inline]
+    #[must_use]
+    pub fn encoded_unparse_delim(
+        &self,
+        key: super::EncodedUnparseDelimKey,
+    ) -> Option<&super::EncodedUnparseDelimResult> {
+        let cold = self.cold_tables.as_deref()?;
+        let idx = cold
+            .encoded_unparse_delims
+            .binary_search_by_key(&key, |&(k, _)| k)
+            .ok()?;
+        cold.encoded_unparse_delims.get(idx).map(|(_, res)| res)
+    }
+
     /// Finds the interned `(StaticDelimId, &CompiledStaticDelimiter)` matching `raw`, if static (`P1`).
     #[inline]
     #[must_use]

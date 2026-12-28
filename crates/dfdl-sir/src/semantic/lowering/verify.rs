@@ -108,8 +108,9 @@ impl SemanticSchema {
         codec: &PhysicalCodecPlan,
         ep: &TermExprPlan,
     ) -> DFDLResult<()> {
+        use crate::semantic::expr_plan::DynamicPropertyKey;
         // Shared validator checking one `RuntimeValue::Dynamic(ExprId)` property against `expr_inventory` and `ep`.
-        let check = |prop_name: &'static str,
+        let check = |prop_key: DynamicPropertyKey,
                      eid: ExprId,
                      ep_expr: Option<ExprId>|
          -> DFDLResult<()> {
@@ -119,11 +120,10 @@ impl SemanticSchema {
                     "Internal SIR invariant error: out-of-bounds codec RuntimeValue ExprId",
                 ));
             };
-            // Confirm `entry` belongs to `term_id` and matches `DynamicProperty(prop_name)`.
+            // Confirm `entry` belongs to `term_id` and matches `DynamicProperty(prop_key)`.
             if entry.id != eid
                 || entry.owner != term_id
-                || entry.origin
-                    != crate::semantic::expr_plan::ExprOrigin::DynamicProperty(prop_name)
+                || entry.origin != crate::semantic::expr_plan::ExprOrigin::DynamicProperty(prop_key)
             {
                 return Err(DFDLError::internal_invariant_static("Internal SIR invariant error: codec RuntimeValue ExprId owner or origin mismatch",
                     ));
@@ -142,7 +142,7 @@ impl SemanticSchema {
             | PhysicalCodecPlan::BinaryBoolean { byte_order, .. }
             | PhysicalCodecPlan::BinaryHex { byte_order, .. } => {
                 if let RuntimeValue::Dynamic(bo_eid) = *byte_order {
-                    check("byteOrder", bo_eid, ep.byte_order_expr)?;
+                    check(DynamicPropertyKey::ByteOrder, bo_eid, ep.byte_order_expr)?;
                 }
             }
             // Binary float codecs carrying dynamic `byteOrder` and/or `binaryFloatRep`.
@@ -152,10 +152,14 @@ impl SemanticSchema {
                 ..
             } => {
                 if let RuntimeValue::Dynamic(bo_eid) = *byte_order {
-                    check("byteOrder", bo_eid, ep.byte_order_expr)?;
+                    check(DynamicPropertyKey::ByteOrder, bo_eid, ep.byte_order_expr)?;
                 }
                 if let RuntimeValue::Dynamic(fr_eid) = *float_rep {
-                    check("binaryFloatRep", fr_eid, ep.binary_float_rep_expr)?;
+                    check(
+                        DynamicPropertyKey::BinaryFloatRep,
+                        fr_eid,
+                        ep.binary_float_rep_expr,
+                    )?;
                 }
             }
             // Text codecs carrying dynamic `encoding`.
@@ -165,7 +169,7 @@ impl SemanticSchema {
             | PhysicalCodecPlan::TextCalendar { encoding, .. }
             | PhysicalCodecPlan::TextHexBinary { encoding, .. } => {
                 if let RuntimeValue::Dynamic(enc_eid) = *encoding {
-                    check("encoding", enc_eid, ep.encoding_expr)?;
+                    check(DynamicPropertyKey::Encoding, enc_eid, ep.encoding_expr)?;
                 }
             }
             // Codecs without dynamic `RuntimeValue` fields.
@@ -686,14 +690,15 @@ impl SemanticSchema {
         // SIR-GATE-06: every `DelimiterKind::Dynamic` on framing or sequence separator must have
         // a matching `CompiledExprEntry` (with either a compiled AST or a deferred error).
         for sem in self.terms_iter() {
+            use crate::semantic::expr_plan::DynamicPropertyKey;
             let checks = [
-                ("initiator", sem.framing.initiator),
-                ("terminator", sem.framing.terminator),
-                ("separator", sem.framing.separator),
+                (DynamicPropertyKey::Initiator, sem.framing.initiator),
+                (DynamicPropertyKey::Terminator, sem.framing.terminator),
+                (DynamicPropertyKey::Separator, sem.framing.separator),
             ];
-            for (prop_name, kind) in checks {
+            for (prop_key, kind) in checks {
                 if kind == DelimiterKind::Dynamic {
-                    let origin = crate::semantic::expr_plan::ExprOrigin::DynamicProperty(prop_name);
+                    let origin = crate::semantic::expr_plan::ExprOrigin::DynamicProperty(prop_key);
                     let valid = self
                         .term_expr_entry(sem.id, origin)
                         .is_some_and(|e| e.ast.is_some() || e.deferred_error.is_some());
@@ -706,8 +711,9 @@ impl SemanticSchema {
             }
             if let SemanticTermKind::Sequence(ref seq) = sem.kind {
                 if seq.separator == DelimiterKind::Dynamic {
-                    let origin =
-                        crate::semantic::expr_plan::ExprOrigin::DynamicProperty("separator");
+                    let origin = crate::semantic::expr_plan::ExprOrigin::DynamicProperty(
+                        DynamicPropertyKey::Separator,
+                    );
                     let valid = self
                         .term_expr_entry(sem.id, origin)
                         .is_some_and(|e| e.ast.is_some() || e.deferred_error.is_some());
@@ -777,10 +783,52 @@ impl SemanticSchema {
                 }
             }
         }
+        // Lot S4: Verify all valid `xs:pattern` and `extra_patterns` regexes are precompiled.
+        for term in self.terms.iter().flatten() {
+            if let Some(facets) = term
+                .validation()
+                .and_then(|v| v.constraints.as_deref())
+                .and_then(|c| c.facets.as_deref())
+            {
+                if facets_have_valid_uncompiled_pattern(facets) {
+                    return missing(
+                        "Internal SIR invariant error: valid xs:pattern reached SIR uncompiled",
+                    );
+                }
+            }
+        }
         // Verify global `SchemaCapabilities` conservatively covers all present features.
         self.verify_capabilities()?;
         Ok(())
     }
+}
+
+/// Recursively checks whether any valid `xs:pattern` lacks its precompiled `DfdlRegex` (`Lot S4`).
+fn facets_have_valid_uncompiled_pattern(facets: &crate::common::SimpleTypeFacets) -> bool {
+    if let Some(ref pat) = facets.pattern {
+        if facets.compiled_pattern.is_none()
+            && matches!(
+                dfdl_core::pattern::compile_xsd_pattern_or_defer(pat),
+                Ok(Some(_))
+            )
+        {
+            return true;
+        }
+    }
+    for (pat, compiled) in facets.extra_patterns.iter() {
+        if compiled.is_none()
+            && matches!(
+                dfdl_core::pattern::compile_xsd_pattern_or_defer(pat),
+                Ok(Some(_))
+            )
+        {
+            return true;
+        }
+    }
+    facets
+        .union_members
+        .iter()
+        .any(facets_have_valid_uncompiled_pattern)
 }
 
 /// Recursively checks whether any `PathStep` in `ast` carries a raw `predicate_expr` without

@@ -73,7 +73,17 @@ pub fn validation_plan_from_term(term: &CompiledTerm) -> CompiledValidationPlan 
                 || !f.rep_values.is_empty()
                 || !f.rep_values_numeric.is_empty()
             {
-                Some(Box::new(f.clone()))
+                let mut cloned = f.clone();
+                let simple_type = match term.kind {
+                    TermKind::Element(ref el) => match el.type_ir {
+                        CompiledType::Simple(st) => Some(st),
+                        CompiledType::Complex(_) => None,
+                    },
+                    _ => None,
+                };
+                // Pre-compile any valid `xs:pattern` regexes and typed facet caches (`Lot S4`).
+                precompile_facet_patterns_and_cache(&mut cloned, simple_type);
+                Some(Box::new(cloned))
             } else {
                 None
             },
@@ -89,6 +99,28 @@ pub fn validation_plan_from_term(term: &CompiledTerm) -> CompiledValidationPlan 
         has_rep_type_mapping,
         constraints,
     }
+}
+
+/// Pre-compiles valid `xs:pattern` regexes and populates `compiled_cache` recursively (`Lot S4`).
+fn precompile_facet_patterns_and_cache(
+    facets: &mut dfdl_sir::common::SimpleTypeFacets,
+    simple_type: Option<dfdl_infoset::DfdlSimpleType>,
+) {
+    if let Some(ref pat) = facets.pattern {
+        if facets.compiled_pattern.is_none() {
+            if let Ok(Some(re)) = dfdl_core::pattern::compile_xsd_pattern_or_defer(pat) {
+                facets.compiled_pattern = Some(alloc::sync::Arc::new(re));
+            }
+        }
+    }
+    for (pat, slot) in facets.extra_patterns.iter_mut() {
+        if slot.is_none() {
+            if let Ok(Some(re)) = dfdl_core::pattern::compile_xsd_pattern_or_defer(pat) {
+                *slot = Some(alloc::sync::Arc::new(re));
+            }
+        }
+    }
+    facets.compile_cache_for_type(simple_type);
 }
 
 /// Lowers a `StatementPlan` from a `CompiledTerm` and its precomputed `TermExprPlan`.
@@ -220,6 +252,7 @@ pub fn statement_plan_from_term(term: &CompiledTerm, expr_plan: &TermExprPlan) -
                     compiled_regex: a.compiled_regex.clone(),
                     failure_type: a.failure_type,
                     message: a.message.clone(),
+                    static_outcome: None,
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
@@ -232,6 +265,7 @@ pub fn statement_plan_from_term(term: &CompiledTerm, expr_plan: &TermExprPlan) -
             raw: raw.clone(),
             regex: props.discriminator_regex.as_deref().cloned(),
             message: props.discriminator_message.clone(),
+            static_outcome: None,
         })
     });
     StatementPlan {

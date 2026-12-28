@@ -153,39 +153,14 @@ pub fn resolve_tz_name(name: &str) -> Option<ResolvedTz> {
     if let Some(iana) = lookup_bundled_iana(trimmed) {
         return Some(ResolvedTz::Iana(iana));
     }
-    // Small alias table only for non-IANA CLDR metazone / DFDL abbreviations & display names.
-    match trimmed {
-        // Generic US metazone names and CLDR short IDs observe regional DST rules.
-        "ET" | "Eastern Time" | "usnyc" => {
-            lookup_bundled_iana("America/New_York").map(ResolvedTz::Iana)
+    // Delegate non-IANA CLDR/DFDL aliases to the canonical table in `dfdl-sir`.
+    match dfdl_sir::common::calendar_props::lookup_cldr_tz_alias(trimmed)? {
+        dfdl_sir::common::calendar_props::TzAliasTarget::Iana(canonical) => {
+            lookup_bundled_iana(canonical).map(ResolvedTz::Iana)
         }
-        "CT" | "Central Time" => lookup_bundled_iana("America/Chicago").map(ResolvedTz::Iana),
-        "MT" | "Mountain Time" => lookup_bundled_iana("America/Denver").map(ResolvedTz::Iana),
-        "PT" | "Pacific Time" | "uslax" | "Los Angeles Time" => {
-            lookup_bundled_iana("America/Los_Angeles").map(ResolvedTz::Iana)
+        dfdl_sir::common::calendar_props::TzAliasTarget::FixedMinutes(mins) => {
+            Some(ResolvedTz::FixedMinutes(mins))
         }
-        // Explicit US Standard/Daylight abbreviations encode a fixed UTC offset.
-        "EDT" | "Eastern Daylight Time" => Some(ResolvedTz::FixedMinutes(-240)),
-        "CDT" | "Eastern Standard Time" | "Central Daylight Time" => {
-            Some(ResolvedTz::FixedMinutes(-300))
-        }
-        "MDT" | "CST" | "Central Standard Time" | "Mountain Daylight Time" => {
-            Some(ResolvedTz::FixedMinutes(-360))
-        }
-        "PDT" | "Mountain Standard Time" | "Pacific Daylight Time" => {
-            Some(ResolvedTz::FixedMinutes(-420))
-        }
-        "AKDT" | "PST" | "Pacific Standard Time" => Some(ResolvedTz::FixedMinutes(-480)),
-        "AKST" => Some(ResolvedTz::FixedMinutes(-540)),
-        // Common European, Asian, and Oceania fixed-offset abbreviations.
-        "BST" => Some(ResolvedTz::FixedMinutes(60)),
-        "CEST" => Some(ResolvedTz::FixedMinutes(120)),
-        "IST" => Some(ResolvedTz::FixedMinutes(330)),
-        "JST" | "KST" => Some(ResolvedTz::FixedMinutes(540)),
-        "AEST" => Some(ResolvedTz::FixedMinutes(600)),
-        "AEDT" => Some(ResolvedTz::FixedMinutes(660)),
-        "NZST" => Some(ResolvedTz::FixedMinutes(720)),
-        _ => None,
     }
 }
 
@@ -394,14 +369,6 @@ pub fn effective_tz_offset_minutes_at_hms(
     observe_dst: bool,
     reject_gap: bool,
 ) -> Option<i32> {
-    let CivilDateTime {
-        year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-    } = dt;
     // Reject empty or whitespace-only timezone specifications immediately.
     let trimmed = tz_str.trim();
     if trimmed.is_empty() {
@@ -412,59 +379,95 @@ pub fn effective_tz_offset_minutes_at_hms(
         return match resolved {
             // Fixed-offset aliases ignore civil date/time and `observe_dst`.
             ResolvedTz::FixedMinutes(mins) => Some(mins),
-            ResolvedTz::Iana(tz) => {
-                // Clamp month and day into valid `i8` calendar bounds for `jiff::civil::Date`.
-                let m8 = i8::try_from(month.clamp(1, 12)).unwrap_or(1);
-                let d8 = i8::try_from(day.clamp(1, 31)).unwrap_or(1);
-                // When DST observation is disabled, return the historical/modern standard offset.
-                // Map out-of-range years to a leap/non-leap representative inside `1900..=2100`
-                // so Feb 29 on proleptic Gregorian leap years (e.g., 1896, 2400) does not fail
-                // `Date::new` on non-leap `1900`/`2100` and silently return `+00:00` (`AUD-09`).
-                if !observe_dst {
-                    let is_leap = (year.rem_euclid(4) == 0 && year.rem_euclid(100) != 0)
-                        || year.rem_euclid(400) == 0;
-                    let y_std = if year < 1900 {
-                        if is_leap {
-                            1904
-                        } else {
-                            1901
-                        }
-                    } else if year > 2100 {
-                        if is_leap {
-                            2096
-                        } else {
-                            2099
-                        }
-                    } else {
-                        i16::try_from(year).unwrap_or(2020)
-                    };
-                    // Invalid civil dates (e.g. Feb 30 during lax validation) fall back safely (`AUD-M08`).
-                    if Date::new(y_std, m8, d8).is_err() {
-                        return Some(iana_standard_offset_minutes_at(&tz, y_std, 1, 15));
-                    }
-                    return Some(iana_standard_offset_minutes_at(&tz, y_std, m8, d8));
-                }
-                // Guard `jiff`'s `-9999..=9999` year limit; out-of-range years use modern standard time.
-                let Some(y16) = i16::try_from(year)
-                    .ok()
-                    .filter(|y| (-9999..=9999).contains(y))
-                else {
-                    return Some(iana_standard_offset_minutes_at(&tz, 2020, 1, 15));
-                };
-                // Invalid civil dates (e.g. Feb 30 during lax validation) fall back safely.
-                if Date::new(y16, m8, d8).is_err() {
-                    return Some(iana_standard_offset_minutes_at(&tz, 2020, 1, 15));
-                }
-                let Some(dt) = build_civil_datetime(y16, m8, d8, hour, minute, second) else {
-                    return Some(iana_standard_offset_minutes_at(&tz, 2020, 1, 15));
-                };
-                // Evaluate total offset (standard + DST) with caller's gap-rejection policy.
-                iana_total_offset_minutes(&tz, dt, reject_gap)
-            }
+            ResolvedTz::Iana(tz) => eval_iana_offset_minutes(&tz, dt, observe_dst, reject_gap),
         };
     }
     // Fall back to numeric offset parsing (`[+-]HH:MM`, `UTC±H`, `Etc/GMT±H`, etc.).
     super::iso::parse_tz_offset_minutes(trimmed)
+}
+
+/// Resolves a pre-parsed [`dfdl_sir::semantic::CompiledTimeZone`] in O(1) without string parsing
+/// for `None`, `Utc`, and `FixedOffsetMinutes`, resolving `Iana` indices directly (`Lot S4`).
+#[must_use]
+pub fn effective_tz_offset_minutes_compiled(
+    tz: dfdl_sir::semantic::CompiledTimeZone,
+    dt: CivilDateTime,
+    observe_dst: bool,
+    reject_gap: bool,
+) -> Option<i32> {
+    match tz {
+        dfdl_sir::semantic::CompiledTimeZone::None => None,
+        dfdl_sir::semantic::CompiledTimeZone::Utc => Some(0),
+        dfdl_sir::semantic::CompiledTimeZone::FixedOffsetMinutes(mins) => Some(mins),
+        dfdl_sir::semantic::CompiledTimeZone::Iana(_) => tz
+            .iana_name()
+            .and_then(lookup_bundled_iana)
+            .and_then(|iana| eval_iana_offset_minutes(&iana, dt, observe_dst, reject_gap)),
+    }
+}
+
+/// Evaluates the effective UTC offset in minutes for a resolved IANA `TimeZone` at `dt`.
+fn eval_iana_offset_minutes(
+    tz: &TimeZone,
+    dt: CivilDateTime,
+    observe_dst: bool,
+    reject_gap: bool,
+) -> Option<i32> {
+    let CivilDateTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    } = dt;
+    // Clamp month and day into valid `i8` calendar bounds for `jiff::civil::Date`.
+    let m8 = i8::try_from(month.clamp(1, 12)).unwrap_or(1);
+    let d8 = i8::try_from(day.clamp(1, 31)).unwrap_or(1);
+    // When DST observation is disabled, return the historical/modern standard offset.
+    // Map out-of-range years to a leap/non-leap representative inside `1900..=2100`
+    // so Feb 29 on proleptic Gregorian leap years (e.g., 1896, 2400) does not fail
+    // `Date::new` on non-leap `1900`/`2100` and silently return `+00:00` (`AUD-09`).
+    if !observe_dst {
+        let is_leap =
+            (year.rem_euclid(4) == 0 && year.rem_euclid(100) != 0) || year.rem_euclid(400) == 0;
+        let y_std = if year < 1900 {
+            if is_leap {
+                1904
+            } else {
+                1901
+            }
+        } else if year > 2100 {
+            if is_leap {
+                2096
+            } else {
+                2099
+            }
+        } else {
+            i16::try_from(year).unwrap_or(2020)
+        };
+        // Invalid civil dates (e.g. Feb 30 during lax validation) fall back safely (`AUD-M08`).
+        if Date::new(y_std, m8, d8).is_err() {
+            return Some(iana_standard_offset_minutes_at(tz, y_std, 1, 15));
+        }
+        return Some(iana_standard_offset_minutes_at(tz, y_std, m8, d8));
+    }
+    // Guard `jiff`'s `-9999..=9999` year limit; out-of-range years use modern standard time.
+    let Some(y16) = i16::try_from(year)
+        .ok()
+        .filter(|y| (-9999..=9999).contains(y))
+    else {
+        return Some(iana_standard_offset_minutes_at(tz, 2020, 1, 15));
+    };
+    // Invalid civil dates (e.g. Feb 30 during lax validation) fall back safely.
+    if Date::new(y16, m8, d8).is_err() {
+        return Some(iana_standard_offset_minutes_at(tz, 2020, 1, 15));
+    }
+    let Some(civil_dt) = build_civil_datetime(y16, m8, d8, hour, minute, second) else {
+        return Some(iana_standard_offset_minutes_at(tz, 2020, 1, 15));
+    };
+    // Evaluate total offset (standard + DST) with caller's gap-rejection policy.
+    iana_total_offset_minutes(tz, civil_dt, reject_gap)
 }
 
 /// Computes the effective UTC offset in minutes for `tz_str` at civil date/hour
@@ -814,12 +817,24 @@ mod tests {
         let sir_aliases = dfdl_sir::common::calendar_props::CLDR_DFDL_TZ_ALIASES;
         assert!(sir_aliases
             .windows(2)
-            .all(|w| matches!((w.first(), w.get(1)), (Some(a), Some(b)) if a < b)));
-        for alias in sir_aliases {
-            assert!(
-                resolve_tz_name(alias).is_some(),
-                "CLDR_DFDL_TZ_ALIASES entry '{alias}' failed resolve_tz_name"
-            );
+            .all(|w| matches!((w.first(), w.get(1)), (Some((a, _)), Some((b, _))) if a < b)));
+        for &(alias, target) in sir_aliases {
+            let resolved = resolve_tz_name(alias);
+            match target {
+                dfdl_sir::common::calendar_props::TzAliasTarget::Iana(canon) => {
+                    assert!(
+                        matches!(resolved, Some(ResolvedTz::Iana(ref tz)) if tz.iana_name() == Some(canon)),
+                        "CLDR_DFDL_TZ_ALIASES entry '{alias}' did not resolve to IANA '{canon}'"
+                    );
+                }
+                dfdl_sir::common::calendar_props::TzAliasTarget::FixedMinutes(mins) => {
+                    assert_eq!(
+                        resolved,
+                        Some(ResolvedTz::FixedMinutes(mins)),
+                        "CLDR_DFDL_TZ_ALIASES entry '{alias}' did not resolve to FixedMinutes({mins})"
+                    );
+                }
+            }
         }
 
         assert!(!dfdl_sir::common::is_known_tz_name("Etc/Unknown"));

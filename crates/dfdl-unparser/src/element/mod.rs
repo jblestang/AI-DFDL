@@ -317,6 +317,10 @@ impl<'a> UnparserEngine<'a> {
         if self.eff_length_kind(term) != LengthKind::Explicit {
             return Ok(None);
         }
+        // Short-circuit constant-folded or literal `dfdl:length` unless forced general eval is active.
+        if !self.core.fused_telemetry.force_general_exec && !term.framing.has_dynamic_length {
+            return Ok(self.eff_explicit_length_const(term));
+        }
         // Prefer a compiled runtime `dfdl:length` expression AST when present on this term.
         if let Some(ast) = self.core.schema.term_expr_ast(term.id, ExprOrigin::Length) {
             let schema = self.core.schema;

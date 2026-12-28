@@ -432,9 +432,15 @@ impl<'a> ParserEngine<'a> {
             encoding: self.dynamic_overrides.encoding,
             ..Default::default()
         };
+        use dfdl_sir::semantic::DynamicPropertyKey;
         // Step 1: Probe dynamic `encoding` expression.
-        let enc_origin = ExprOrigin::DynamicProperty("encoding");
-        let enc_ast = self.core.schema.term_expr_ast(term.id, enc_origin);
+        let enc_origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::Encoding);
+        let enc_ast = term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::Encoding)
+            .then(|| self.core.schema.term_expr_ast(term.id, enc_origin))
+            .flatten();
         let needs_encoding = enc_ast.is_some();
         let dyn_encoding_opt = if needs_encoding && overrides.encoding.is_none() {
             if let Some(ast) = enc_ast {
@@ -448,8 +454,13 @@ impl<'a> ParserEngine<'a> {
         };
         // Step 2: Determine whether `dfdl:byteOrder` must be evaluated (binary non-hex/string types
         // or prefixed-length elements inheriting binary byte order).
-        let bo_origin = ExprOrigin::DynamicProperty("byteOrder");
-        let bo_ast = self.core.schema.term_expr_ast(term.id, bo_origin);
+        let bo_origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::ByteOrder);
+        let bo_ast = term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::ByteOrder)
+            .then(|| self.core.schema.term_expr_ast(term.id, bo_origin))
+            .flatten();
         let needs_byte_order = (term.framing.representation == Representation::Binary
             && !matches!(
                 simple_type,
@@ -459,14 +470,29 @@ impl<'a> ParserEngine<'a> {
             && bo_ast.is_some();
         // Step 3: Gate text-boolean and text-number dynamic properties by simple type and format plan.
         let tf = term.text_format(self.core.schema);
-        let bt_origin = ExprOrigin::DynamicProperty("textBooleanTrueRep");
-        let bt_ast = self.core.schema.term_expr_ast(term.id, bt_origin);
+        let bt_origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::TextBooleanTrueRep);
+        let bt_ast = term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::TextBooleanTrueRep)
+            .then(|| self.core.schema.term_expr_ast(term.id, bt_origin))
+            .flatten();
         let needs_bool_true = simple_type == DfdlSimpleType::Boolean && bt_ast.is_some();
-        let bf_origin = ExprOrigin::DynamicProperty("textBooleanFalseRep");
-        let bf_ast = self.core.schema.term_expr_ast(term.id, bf_origin);
+        let bf_origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::TextBooleanFalseRep);
+        let bf_ast = term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::TextBooleanFalseRep)
+            .then(|| self.core.schema.term_expr_ast(term.id, bf_origin))
+            .flatten();
         let needs_bool_false = simple_type == DfdlSimpleType::Boolean && bf_ast.is_some();
-        let exp_origin = ExprOrigin::DynamicProperty("textStandardExponentRep");
-        let exp_ast = self.core.schema.term_expr_ast(term.id, exp_origin);
+        let exp_origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::TextStandardExponentRep);
+        let exp_ast = term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::TextStandardExponentRep)
+            .then(|| self.core.schema.term_expr_ast(term.id, exp_origin))
+            .flatten();
         let needs_exp_rep = term.framing.representation == Representation::Text
             && tf.is_some_and(|t| {
                 t.text_number_rep == TextNumberRep::Standard && t.text_standard_base == 10
@@ -488,15 +514,30 @@ impl<'a> ParserEngine<'a> {
                         | BinaryCalendarRep::Ibm4690Packed
                 )
             );
-        let cal_lang_origin = ExprOrigin::DynamicProperty("calendarLanguage");
-        let cal_lang_ast = self.core.schema.term_expr_ast(term.id, cal_lang_origin);
+        let cal_lang_origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::CalendarLanguage);
+        let cal_lang_ast = term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::CalendarLanguage)
+            .then(|| self.core.schema.term_expr_ast(term.id, cal_lang_origin))
+            .flatten();
         let needs_bin_cal_lang = is_packed_cal && cal_lang_ast.is_some();
-        let cal_tz_origin = ExprOrigin::DynamicProperty("calendarTimeZone");
-        let cal_tz_ast = self.core.schema.term_expr_ast(term.id, cal_tz_origin);
+        let cal_tz_origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::CalendarTimeZone);
+        let cal_tz_ast = term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::CalendarTimeZone)
+            .then(|| self.core.schema.term_expr_ast(term.id, cal_tz_origin))
+            .flatten();
         let needs_bin_cal_tz = is_packed_cal && cal_tz_ast.is_some();
         // Step 5: Gate `binaryFloatRep` for binary floating-point elements.
-        let bfr_origin = ExprOrigin::DynamicProperty("binaryFloatRep");
-        let bfr_ast = self.core.schema.term_expr_ast(term.id, bfr_origin);
+        let bfr_origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::BinaryFloatRep);
+        let bfr_ast = term
+            .framing
+            .dynamic_props
+            .contains(DynamicPropertyKey::BinaryFloatRep)
+            .then(|| self.core.schema.term_expr_ast(term.id, bfr_origin))
+            .flatten();
         let needs_binary_float_rep = term.framing.representation == Representation::Binary
             && matches!(simple_type, DfdlSimpleType::Float | DfdlSimpleType::Double)
             && bfr_ast.is_some();

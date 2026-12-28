@@ -162,12 +162,13 @@ pub(crate) fn parse_calendar_from_digits_plan_with_opts(
     } else {
         None
     };
-    // Apply the same dynamic-override-first precedence to `dfdl:calendarLanguage`.
+    // Apply the same dynamic-override-first precedence to `dfdl:calendarLanguage`,
+    // preferring the canonicalized BCP-47 tag when static (`Lot S4`).
     let calendar_language = decode_opts
         .dynamic_overrides
         .calendar_language
         .as_deref()
-        .or_else(|| cal.and_then(|c| c.language.as_deref()));
+        .or_else(|| cal.and_then(|c| c.canonical_language.as_deref().or(c.language.as_deref())));
     // P4: Reuse pre-validated static `calendarLanguage` / `calendarTimeZone` syntax result when
     // no dynamic override is active; IANA/Olson lookup remains at runtime below.
     let no_dyn_locale_tz = decode_opts.dynamic_overrides.calendar_language.is_none()

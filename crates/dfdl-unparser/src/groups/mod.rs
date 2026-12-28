@@ -91,14 +91,10 @@ fn term_is_empty_statement_sequence(
     term_id: NodeId,
     _depth: usize,
 ) -> bool {
-    // Unwrap any `<xs:group ref="..."/>` wrapper to inspect the referenced sequence plan directly.
-    let target_id = schema
-        .group_ref_plan(term_id)
-        .map_or(term_id, |g| g.ultimate_target);
-    // Check whether the resolved sequence has zero content members and only carries statements.
+    // O(1) read of precomputed `TermAnalysis::is_empty_statement_sequence` (`Lot S5`).
     schema
-        .sequence_plan(target_id)
-        .is_some_and(|p| p.is_empty_statement_sequence)
+        .semantic_term(term_id)
+        .is_some_and(|t| t.analysis.is_empty_statement_sequence)
 }
 
 /// Returns `true` only when an OVC or dynamic-property evaluation error reflects an unresolved
