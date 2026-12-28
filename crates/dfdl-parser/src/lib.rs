@@ -1062,20 +1062,9 @@ impl<'a> ParserEngine<'a> {
         {
             return Ok(static_val.map(alloc::borrow::Cow::Borrowed));
         }
-        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key);
         // Evaluate compiled expression entry if this property was authored as `{ ... }`.
-        if let Some(entry) = self.core.schema.term_expr_entry(term.id, origin) {
-            if let Some(ast) = entry.ast.as_ref() {
-                let ns = self.core.schema.term_origin_namespaces(term.id, origin);
-                let evaluated = self.evaluate_ast_at(
-                    ast,
-                    entry.needs_infoset_doc,
-                    builder,
-                    elem_name,
-                    Some(ns),
-                )?;
-                return Ok(Some(alloc::borrow::Cow::Owned(evaluated)));
-            }
+        if let Some(evaluated) = self.eval_dynamic_prop_str(term, prop_key, builder, elem_name)? {
+            return Ok(Some(alloc::borrow::Cow::Owned(evaluated)));
         }
         // Otherwise borrow the static schema string directly with zero heap allocation.
         Ok(static_val.map(alloc::borrow::Cow::Borrowed))

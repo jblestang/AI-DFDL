@@ -607,7 +607,7 @@ fn occurrence_ok(
         let has_ovc = schema
             .expr_plan(term.id)
             .is_some_and(|ep| ep.ovc_expr.is_some());
-        if has_ovc && !occ.is_scalar {
+        if has_ovc && !occ.is_scalar() {
             return false;
         }
     }
@@ -628,7 +628,7 @@ fn occurrence_ok(
         }
         OccursCountKind::Expression => {
             // Scalars and constant `occursCount` literals need no runtime path lookup.
-            if occ.is_scalar || occ.occurs_count_constant.is_some() {
+            if occ.is_scalar() || occ.occurs_count_constant.is_some() {
                 return true;
             }
             // Dynamic array counts must reference an earlier sibling scalar via `../<local>`
@@ -983,7 +983,7 @@ fn check_term_direct_arena_inner(
         SemanticTermKind::Sequence(seq) => {
             // Only ordered sequences without separators or statement annotations are supported.
             if seq.kind != SequenceKind::Ordered
-                || seq.has_floating_members
+                || seq.has_floating_members()
                 || !seq.separator.is_none()
                 || term.stmt_flags.has_any()
                 || !framing_and_exprs_ok(schema, term, false, is_unparse)

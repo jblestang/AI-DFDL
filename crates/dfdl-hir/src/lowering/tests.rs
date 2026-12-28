@@ -1595,8 +1595,8 @@ fn test_occurrence_plan_and_sequence_plan_lowering() {
     let occ_val = super::sequence::lower_occurrence_plan(&parsed_elem, parsed_elem_ir, false);
     // Array flags: `is_array = (max != Some(1))`, `is_parsed = (OccursCountKind::Parsed)`.
     // Confirms array cardinality classification distinguishes arrays from scalars (`max == Some(1)`).
-    assert!(occ_val.is_array);
-    assert!(!occ_val.is_scalar);
+    assert!(occ_val.is_array());
+    assert!(!occ_val.is_scalar());
     // Confirm parsed occurrence mode without stop-value sentinel and with simple text/scalar rep.
     assert!(occ_val.is_parsed);
     assert!(!occ_val.is_stop_value);

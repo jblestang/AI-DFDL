@@ -360,7 +360,7 @@ impl<'a> UnparserEngine<'a> {
             self.validate_present_element_bounds(member_id, eval_ctx.parent_elem, children_count)?;
             // Treat multiple present infoset children as an array even if schema fallback lacks
             // an `OccurrencePlan`, ensuring 1-based `occursIndex()` predicates remain consistent.
-            let is_array = children_count > 1 || occ_plan.is_some_and(|occ| occ.is_array);
+            let is_array = children_count > 1 || occ_plan.is_some_and(|occ| occ.is_array());
             // Default `minOccurs` to 1 when `occ_plan` is absent (non-element terms cannot reach here).
             let min_occurs = occ_plan.map_or(1, |occ| occ.min_occurs);
             // Unparse the contiguous `[c_start..c_end)` infoset slice starting at relative offset 0.

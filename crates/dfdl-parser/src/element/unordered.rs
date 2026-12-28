@@ -535,7 +535,7 @@ impl<'a> ParserEngine<'a> {
                         // `occursCountKind` defaults to `Parsed`. Non-scalar `Parsed` elements
                         // (including `maxOccurs = 0` per GFD.240 §16.1) parse speculatively and
                         // validate bounds afterward; non-`Parsed` members honor explicit `maxOccurs`.
-                        let max_occurs = if !occurrence.is_scalar
+                        let max_occurs = if !occurrence.is_scalar()
                             && occurrence.occurs_count_kind == OccursCountKind::Parsed
                         {
                             usize::MAX
@@ -905,7 +905,7 @@ impl<'a> ParserEngine<'a> {
                         // For non-scalar `OccursCountKind::Parsed` elements, `parsed_cnt < min_occurs`
                         // is a recoverable Validation Error (when validation is enabled) rather than
                         // a Parse Error; scalar or non-`Parsed` shortages fail parsing immediately.
-                        if !occurrence.is_scalar
+                        if !occurrence.is_scalar()
                             && occurrence.occurs_count_kind == OccursCountKind::Parsed
                         {
                             // Format `prefix:local` when a namespace prefix exists; otherwise bare local name.

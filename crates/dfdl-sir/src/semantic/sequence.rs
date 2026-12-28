@@ -323,12 +323,6 @@ pub struct OccurrencePlan {
     /// Constant `dfdl:occursCount` when specified as a static integer literal; `None` when
     /// omitted or specified as a runtime DFDL expression.
     pub occurs_count_constant: Option<usize>,
-    /// `true` when `minOccurs == 1 && maxOccurs == Some(1)` (strictly single-occurrence scalar).
-    ///
-    /// Scalar elements bypass array-loop overhead and ignore `Parsed`/`StopValue` modes.
-    pub is_scalar: bool,
-    /// `true` when `maxOccurs > 1` or `maxOccurs` is `unbounded` (DFDL §16.1; `maxOccurs = 0` is `false`).
-    pub is_array: bool,
     /// Declared 1-byte cardinality classification matching `min_occurs` and `max_occurs`
     /// (GFD.240 §5.3.1; `occurs_count_kind` owns §16.1 acquisition semantics) (`M05`).
     pub cardinality: CardinalityKind,
@@ -357,6 +351,22 @@ pub struct OccurrencePlan {
     pub use_nil_for_default: bool,
     /// `true` when unparsing this element can legally produce an empty infoset contribution.
     pub can_be_empty_on_unparse: bool,
+}
+
+impl OccurrencePlan {
+    /// Returns `true` when `minOccurs == 1 && maxOccurs == Some(1)` (derived from `cardinality`).
+    #[inline]
+    #[must_use]
+    pub const fn is_scalar(&self) -> bool {
+        self.cardinality.is_scalar()
+    }
+
+    /// Returns `true` when `maxOccurs > 1` or `unbounded` (derived from `cardinality`, GFD.240 §5.3.1).
+    #[inline]
+    #[must_use]
+    pub const fn is_array(&self) -> bool {
+        self.cardinality.is_array()
+    }
 }
 
 /// Precomputed per-member plan within a `SequencePlan`.
@@ -648,8 +658,6 @@ pub struct SequencePlan {
     ///
     /// Empty sequences act purely as statement containers (e.g., `assert` or `setVariable`).
     pub is_empty_statement_sequence: bool,
-    /// `true` when at least one direct element member declares `dfdl:floating="yes"` (GFD.240 §14.4).
-    pub has_floating_members: bool,
     /// Precomputed 1-byte dispatch classification eliminating runtime floating-member scans (`M03`).
     pub execution_kind: SequenceExecutionKind,
     /// Precomputed plan entries aligned 1:1 with `CompiledSequence::members`.
@@ -662,4 +670,17 @@ pub struct SequencePlan {
     pub fixed_binary: Option<FixedBinarySequencePlan>,
     /// Typed diagnostic reason when `fixed_binary` is `None` (`W02`).
     pub fixed_binary_ineligibility: Option<FixedBinaryIneligibilityReason>,
+}
+
+impl SequencePlan {
+    /// Returns `true` when at least one direct element member declares `dfdl:floating="yes"`
+    /// (derived from `execution_kind`).
+    #[inline]
+    #[must_use]
+    pub const fn has_floating_members(&self) -> bool {
+        matches!(
+            self.execution_kind,
+            SequenceExecutionKind::AllFloating | SequenceExecutionKind::MixedFloating
+        )
+    }
 }

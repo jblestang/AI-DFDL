@@ -11,7 +11,7 @@ use crate::semantic::codec::PhysicalCodecPlan;
 use crate::semantic::expr_plan::{BoundExprOp, ExprId, RuntimeValue, TermExprPlan};
 use crate::semantic::framing::DelimiterKind;
 use crate::semantic::validation::StatementFlags;
-use crate::types::{LengthKind, LengthUnits, NodeId, Representation, SequenceKind};
+use crate::types::{NodeId, SequenceKind};
 use dfdl_infoset::DfdlSimpleType;
 use dfdl_types::error::{DFDLError, DFDLResult};
 
@@ -523,88 +523,30 @@ impl SemanticSchema {
                     occ.min_occurs,
                     occ.max_occurs,
                 );
-                if occ.cardinality != expected_card
-                    || occ.is_scalar != expected_card.is_scalar()
-                    || occ.is_array != expected_card.is_array()
-                {
+                if occ.cardinality != expected_card {
                     return missing(
-                        "Internal SIR invariant error: OccurrencePlan cardinality/is_scalar/is_array mismatch",
+                        "Internal SIR invariant error: OccurrencePlan cardinality mismatch",
                     );
                 }
             }
-            // Validate `TermAnalysis::static_length_flags` consistency against framing and codec (`M06`/`M07`).
-            if let Some(st) = sem.simple_type() {
-                let is_implicit_bin_fixed = sem.framing.representation == Representation::Binary
-                    && crate::semantic::analysis::implicit_binary_bit_width(st).is_some();
-                let flags = sem.analysis.static_length_flags;
-                if flags.contains(
-                    crate::semantic::analysis::StaticLengthFlags::IMPLICIT_BINARY_FIXED_WIDTH,
-                ) != is_implicit_bin_fixed
-                {
-                    return missing(
-                        "Internal SIR invariant error: TermAnalysis IMPLICIT_BINARY_FIXED_WIDTH mismatch",
-                    );
-                }
-                let is_reservable = sem.framing.representation == Representation::Binary
-                    && sem.framing.initiator.is_none()
-                    && sem.framing.terminator.is_none()
-                    && ((sem.framing.length_kind == LengthKind::Explicit
-                        && sem.framing.explicit_length.is_some())
-                        || (sem.framing.length_kind == LengthKind::Implicit
-                            && is_implicit_bin_fixed));
-                if flags.is_fixed_binary_reservable() != is_reservable {
-                    return missing(
-                        "Internal SIR invariant error: TermAnalysis FIXED_BINARY_RESERVABLE mismatch",
-                    );
-                }
-                let has_text_num_pat = sem
-                    .text_format(self)
-                    .and_then(|tf| tf.text_number_pattern.as_deref())
-                    .is_some();
-                let is_text_cal = sem.framing.representation == Representation::Text
-                    && matches!(
+            // Validate `TermAnalysis::static_length_flags` via the single shared SIR helper (`M06`/`M07`).
+            let expected_len_flags = match sem.simple_type() {
+                Some(st) => {
+                    let has_num_pat = sem
+                        .text_format(self)
+                        .and_then(|tf| tf.text_number_pattern.as_deref())
+                        .is_some();
+                    crate::semantic::analysis::StaticLengthFlags::compute_for_simple(
                         st,
-                        dfdl_infoset::DfdlSimpleType::Date
-                            | dfdl_infoset::DfdlSimpleType::Time
-                            | dfdl_infoset::DfdlSimpleType::DateTime
-                    );
-                let is_text_num_pat =
-                    sem.framing.representation == Representation::Text && has_text_num_pat;
-                let has_explicit_const = sem.framing.length_kind == LengthKind::Explicit
-                    && sem.framing.explicit_length.is_some();
-                let expect_static_enc = has_explicit_const
-                    && matches!(
-                        sem.framing.length_units,
-                        LengthUnits::Bits | LengthUnits::Bytes
+                        &sem.framing,
+                        has_num_pat,
                     )
-                    && !is_text_cal
-                    && !is_text_num_pat;
-                let expect_char_enc = has_explicit_const
-                    && sem.framing.length_units == LengthUnits::Characters
-                    && st != dfdl_infoset::DfdlSimpleType::HexBinary
-                    && !is_text_cal
-                    && !is_text_num_pat;
-                let expect_implicit_vi =
-                    sem.framing.length_kind == LengthKind::Implicit && is_implicit_bin_fixed;
-                if flags.contains(
-                    crate::semantic::analysis::StaticLengthFlags::EXPLICIT_VALUE_INDEPENDENT_STATIC_ENC,
-                ) != expect_static_enc
-                    || flags.contains(
-                        crate::semantic::analysis::StaticLengthFlags::EXPLICIT_VALUE_INDEPENDENT_IF_FIXED_CHAR_ENC,
-                    ) != expect_char_enc
-                    || flags.contains(
-                        crate::semantic::analysis::StaticLengthFlags::IMPLICIT_VALUE_INDEPENDENT,
-                    ) != expect_implicit_vi
-                {
-                    return missing(
-                        "Internal SIR invariant error: TermAnalysis static value-independent flags mismatch",
-                    );
                 }
-            } else if sem.analysis.static_length_flags
-                != crate::semantic::analysis::StaticLengthFlags::NONE
-            {
+                None => crate::semantic::analysis::StaticLengthFlags::NONE,
+            };
+            if sem.analysis.static_length_flags != expected_len_flags {
                 return missing(
-                    "Internal SIR invariant error: non-simple term must have empty static_length_flags",
+                    "Internal SIR invariant error: TermAnalysis static_length_flags mismatch",
                 );
             }
             // Validate topological child/member/branch slots, fusion, dispatch, and codec compatibility.
@@ -637,11 +579,12 @@ impl SemanticSchema {
                             );
                         }
                     }
+                    let has_floating = seq_plan.members.iter().any(|m| m.is_floating);
                     let expected_exec_kind = if seq_plan.kind == SequenceKind::Unordered {
                         crate::semantic::sequence::SequenceExecutionKind::Unordered
                     } else if seq_plan.members.is_empty() {
                         crate::semantic::sequence::SequenceExecutionKind::EmptyStatements
-                    } else if seq_plan.has_floating_members {
+                    } else if has_floating {
                         if seq_plan
                             .members
                             .iter()

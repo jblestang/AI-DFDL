@@ -396,7 +396,7 @@ impl DirectFramePlan {
                 is_nillable: false,
                 occurrence,
                 ..
-            } if occurrence.is_scalar
+            } if occurrence.is_scalar()
                 && root_term.framing.alignment_bits <= 8
                 && root_term.framing.bit_order == BitOrder::MostSignificantBitFirst
                 && static_ascii_initiator(schema, root_term) == Some(&[]) =>
@@ -630,7 +630,7 @@ fn compile_frame_body(
         else {
             continue;
         };
-        if !occurrence.is_scalar
+        if !occurrence.is_scalar()
             || b_term.framing.alignment_bits > 8
             || b_term.framing.bit_order != BitOrder::MostSignificantBitFirst
             || !matches!(b_term.framing.content_boundary, ContentBoundary::Implicit)
@@ -899,7 +899,7 @@ fn compile_sequence_ops(
                 occurrence,
                 ..
             } => {
-                if !occurrence.is_scalar
+                if !occurrence.is_scalar()
                     || member.framing.alignment_bits > 8
                     || member.framing.bit_order != BitOrder::MostSignificantBitFirst
                     || !matches!(member.framing.content_boundary, ContentBoundary::Implicit)
@@ -946,7 +946,7 @@ fn compile_sequence_ops(
                     schema.term_expr_ast(member.id, ExprOrigin::OutputValueCalc)
                 {
                     let ovc_local = extract_ovc_count_sibling_local(ovc_ast)?;
-                    if !occurrence.is_scalar || !is_aligned_int_kind(kind) {
+                    if !occurrence.is_scalar() || !is_aligned_int_kind(kind) {
                         return None;
                     }
                     // Sibling names were already proven unique in this container.
@@ -958,7 +958,7 @@ fn compile_sequence_ops(
 
                 match occurrence.occurs_count_kind {
                     OccursCountKind::Fixed | OccursCountKind::Implicit => {
-                        let repeat_count = if occurrence.is_scalar {
+                        let repeat_count = if occurrence.is_scalar() {
                             1u16
                         } else {
                             let max = occurrence.max_occurs?;
@@ -991,7 +991,7 @@ fn compile_sequence_ops(
                             ));
                         }
                     }
-                    OccursCountKind::Expression if !occurrence.is_scalar => {
+                    OccursCountKind::Expression if !occurrence.is_scalar() => {
                         if ovc_count_target.is_some() {
                             return None;
                         }

@@ -86,14 +86,9 @@ impl<'a> UnparserEngine<'a> {
             let Some(orig) = origin else {
                 return Ok((Cow::Borrowed(raw_delim), prop_name));
             };
-            let Some(entry) = self.core.schema.resolve_term_expr(term.id, orig)? else {
+            let Some(val) = self.resolve_and_eval_term_expr_opt(term.id, orig)? else {
                 return Ok((Cow::Borrowed(""), prop_name));
             };
-            let Some(ast) = entry.ast.as_ref() else {
-                return Ok((Cow::Borrowed(""), prop_name));
-            };
-            let mut ctx = self.try_make_expr_context_opt(entry.needs_infoset_doc)?;
-            let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
             (Cow::Owned(value_into_string(val)), true)
         } else if matched_known {
             // Static delimiter property known to be literal: return without reparsing `{...}`.
@@ -325,28 +320,26 @@ impl<'a> UnparserEngine<'a> {
     /// # Normative References
     /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — `dfdl:outputNewLine`
     pub(crate) fn resolve_output_new_line(&mut self, term: &SemanticTerm) -> DFDLResult<String> {
-        let eval_str: Cow<'_, str> = if let Some(entry) = term
+        let eval_str: Cow<'_, str> = if term
             .framing
             .dynamic_props
             .contains(dfdl_sir::semantic::DynamicPropertyKey::OutputNewLine)
-            .then(|| {
-                self.core.schema.term_expr_entry(
-                    term.id,
-                    ExprOrigin::DynamicProperty(
-                        dfdl_sir::semantic::DynamicPropertyKey::OutputNewLine,
-                    ),
-                )
-            })
-            .flatten()
-            .filter(|e| e.ast.is_some())
         {
-            // Dynamic `outputNewLine` expression: evaluate against the current infoset context.
-            let mut ctx = self.try_make_expr_context_opt(entry.needs_infoset_doc)?;
-            let Some(ast) = entry.ast.as_ref() else {
-                return Ok(String::from("\n"));
-            };
-            let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
-            Cow::Owned(value_into_string(val))
+            match self.eval_term_expr_opt(
+                term.id,
+                ExprOrigin::DynamicProperty(dfdl_sir::semantic::DynamicPropertyKey::OutputNewLine),
+            )? {
+                Some(val) => Cow::Owned(value_into_string(val)),
+                None => match self
+                    .core
+                    .schema
+                    .term_extended_framing(term.id)
+                    .and_then(|e| e.output_new_line.as_deref())
+                {
+                    Some(raw) => Cow::Borrowed(raw),
+                    None => return Ok(String::from("\n")),
+                },
+            }
         } else if let Some(raw) = self
             .core
             .schema
@@ -733,14 +726,9 @@ impl<'a> UnparserEngine<'a> {
                     })?;
                 let origin = ExprOrigin::DynamicProperty(prop_key);
                 // Resolve precompiled dynamic entry or surface deferred lowering-time SDE (`SIR-01`/`SIR-04`).
-                let Some(entry) = self.core.schema.resolve_term_expr(term.id, origin)? else {
+                let Some(val) = self.resolve_and_eval_term_expr_opt(term.id, origin)? else {
                     return Ok(());
                 };
-                let Some(ast) = entry.ast.as_ref() else {
-                    return Ok(());
-                };
-                let mut ctx = self.try_make_expr_context_opt(entry.needs_infoset_doc)?;
-                let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
                 let evaluated = value_into_string(val);
                 // Validate DFDL entity syntax on the dynamically evaluated delimiter string.
                 dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
@@ -828,14 +816,9 @@ impl<'a> UnparserEngine<'a> {
                     })?;
                 let origin = ExprOrigin::DynamicProperty(prop_key);
                 let eval_res = (|| -> DFDLResult<Vec<(String, bool)>> {
-                    let Some(entry) = self.core.schema.resolve_term_expr(term.id, origin)? else {
+                    let Some(val) = self.resolve_and_eval_term_expr_opt(term.id, origin)? else {
                         return Ok(Vec::new());
                     };
-                    let Some(ast) = entry.ast.as_ref() else {
-                        return Ok(Vec::new());
-                    };
-                    let mut ctx = self.try_make_expr_context_opt(entry.needs_infoset_doc)?;
-                    let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
                     let evaluated = value_into_string(val);
                     dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
                         prop_name, &evaluated,

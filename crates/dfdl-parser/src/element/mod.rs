@@ -72,7 +72,7 @@
 //!
 //! # Key Invariants
 //!
-//! - `current_occurs_index` is 1-based for `fn:occursIndex()` whenever `occ.is_array` is `true`,
+//! - `current_occurs_index` is 1-based for `fn:occursIndex()` whenever `occ.is_array()` is `true`,
 //!   and is always restored on return even when an error occurs.
 //! - Speculative occurrences past `min_occurs` (except under `Expression`, `Fixed`, and
 //!   `StopValue`) execute inside a `PouKind::Occurrence` frame so non-fatal failures roll back
@@ -544,7 +544,7 @@ impl<'a> ParserEngine<'a> {
         // Fast path: an unseparated (`sep_opt.is_none()`), represented scalar (`1..1`) without
         // `dfdl:inputValueCalc` can bypass `resolve_element_max_occurs`, loop state, and PoUs.
         let has_ivc = term.has_ivc();
-        if occ.is_scalar
+        if occ.is_scalar()
             && sep_ctx.sep_opt.is_none()
             && !has_ivc
             && self.core.schema.term_has_representation(term.id)
@@ -558,7 +558,7 @@ impl<'a> ParserEngine<'a> {
 
         // Compute the upper bound on iterations (`1` for scalars, evaluated expression, or `usize::MAX`).
         let max_occurs =
-            self.resolve_element_max_occurs(term, occ.occurs_count_kind, builder, occ.is_scalar)?;
+            self.resolve_element_max_occurs(term, occ.occurs_count_kind, builder, occ.is_scalar())?;
 
         // Elements computed via `dfdl:inputValueCalc` or lacking physical representation do not
         // consume sequence separators and follow `parse_separators_none_element`.
@@ -569,7 +569,7 @@ impl<'a> ParserEngine<'a> {
                 has_ivc,
                 builder,
                 max_occurs,
-                occ.is_array,
+                occ.is_array(),
             );
         }
 
@@ -579,7 +579,7 @@ impl<'a> ParserEngine<'a> {
         // after parsing when validation is enabled.
         let min_occurs = match occ.occurs_count_kind {
             // `Parsed`/`StopValue`: arrays speculate from 0; strict scalars (`1..1`) require 1.
-            OccursCountKind::Parsed | OccursCountKind::StopValue => usize::from(occ.is_scalar),
+            OccursCountKind::Parsed | OccursCountKind::StopValue => usize::from(occ.is_scalar()),
             // `Expression`/`Fixed`: every expected occurrence up to `max_occurs` is required.
             OccursCountKind::Expression | OccursCountKind::Fixed => max_occurs,
             // `Implicit`: XSD `minOccurs` controls the required prefix before speculative slots.
@@ -587,7 +587,7 @@ impl<'a> ParserEngine<'a> {
         };
         // Seed 1-based `fn:occursIndex()` offset from existing same-QName siblings in the parent;
         // hidden-group elements query the hidden child list rather than the visible infoset.
-        let initial_occurrences = if !occ.is_array {
+        let initial_occurrences = if !occ.is_array() {
             0
         } else {
             let is_hidden = self.frame_flags.in_hidden_group || term.framing.is_hidden;
@@ -613,7 +613,7 @@ impl<'a> ParserEngine<'a> {
         // Second scalar fast path: handles scalars whose `occursCountKind` (e.g. `Expression` or
         // `Implicit` after resolution) yielded `max_occurs == 1` with no separator and no stopValue.
         if !state.occ.is_stop_value
-            && state.occ.is_scalar
+            && state.occ.is_scalar()
             && state.max_occurs == 1
             && state.sep_ctx.sep_opt.is_none()
         {
@@ -872,14 +872,13 @@ impl<'a> ParserEngine<'a> {
                         return Ok(v);
                     }
                 }
-                if let Some(entry) = self
+                if let Some((ast, needs_doc)) = self
                     .core
                     .schema
                     .term_expr_entry(term.id, dfdl_sir::semantic::ExprOrigin::OccursCount)
+                    .and_then(|e| e.ast.as_ref().map(|a| (a, e.needs_infoset_doc)))
                 {
-                    if let Some(ast) = entry.ast.as_ref() {
-                        return eval_ast_fn(ast, entry.needs_infoset_doc, self);
-                    }
+                    return eval_ast_fn(ast, needs_doc, self);
                 }
                 if let Some(v) = self
                     .require_occurrence_plan(term.id)
@@ -1390,7 +1389,7 @@ impl<'a> ParserEngine<'a> {
     ///
     /// Performs the following phases in order:
     /// 1. Opens a `PouKind::Occurrence` frame if `!is_stop_value && count >= min_occurs`.
-    /// 2. Updates 1-based `current_occurs_index` and `in_array_context` when `occ.is_array`.
+    /// 2. Updates 1-based `current_occurs_index` and `in_array_context` when `occ.is_array()`.
     /// 3. Matches any leading `Prefix` or `Infix` sequence separator, or suppresses leading empty
     ///    infix separators under `AnyEmpty` when `minOccurs == 0` and no occurrences exist yet.
     /// 4. Captures `pre_elem_cp`, evaluates element pattern statements, and parses one occurrence
@@ -1432,7 +1431,7 @@ impl<'a> ParserEngine<'a> {
         };
         // Update 1-based `fn:occursIndex()` for array occurrences prior to separator/element eval.
         let occurrences = state.initial_occurrences.saturating_add(state.count);
-        if state.occ.is_array {
+        if state.occ.is_array() {
             self.core.current_occurs_index = occurrences.saturating_add(1);
             self.core.in_array_context = true;
         }
@@ -2002,7 +2001,7 @@ impl<'a> ParserEngine<'a> {
         if !(!state.occ.is_stop_value
             && attempt.elem_consumed_zero
             && state.count >= state.min_occurs
-            && state.occ.is_array
+            && state.occ.is_array()
             && state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::Never)
         {
             return Ok(None);
@@ -2342,7 +2341,7 @@ impl<'a> ParserEngine<'a> {
         } else {
             // Required occurrence (`count < min_occurs`) failed: wrap array failures with `qname[idx]`
             // (1-based index) and `.with_populate_context()`, or propagate scalar errors directly.
-            if state.occ.is_array {
+            if state.occ.is_array() {
                 let qname = self
                     .core
                     .schema

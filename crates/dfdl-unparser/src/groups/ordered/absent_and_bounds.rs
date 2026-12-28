@@ -127,7 +127,7 @@ impl<'a> UnparserEngine<'a> {
 
         // Element member with `dfdl:inputValueCalc` or zero representation: iterate any matching
         // infoset elements in `[c_start..c_end)` with 1-based `occursIndex` when array-typed.
-        let is_arr_ivc = children_count > 1 || member.occ_plan.is_some_and(|occ| occ.is_array);
+        let is_arr_ivc = children_count > 1 || member.occ_plan.is_some_and(|occ| occ.is_array());
         if let Some(children_slice) = member.eval_ctx.parent_elem.children.get(c_start..c_end) {
             for (idx, child_node) in children_slice.iter().enumerate() {
                 let InfosetNode::Element(ref child_elem) = child_node;
@@ -650,7 +650,7 @@ impl<'a> UnparserEngine<'a> {
         }
         // Extract lower bound, array flag, default synthesis strategy, and OVC marker.
         let min_occurs = occ.min_occurs;
-        let is_arr = occ.is_array;
+        let is_arr = occ.is_array();
         let eff_def = m_term.effective_default_value();
         let default_synth = occ.default_synthesis;
         let has_ovc = m_term

@@ -110,24 +110,72 @@ impl<'a> ParserEngine<'a> {
         if !term.framing.dynamic_props.contains(prop_key) {
             return Ok(alloc::borrow::Cow::Borrowed(static_raw.unwrap_or("")));
         }
-        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key);
         // Resolve precompiled runtime expression entry or surface deferred lowering-time SDE (`SIR-01`).
-        if let Some(entry) = self.core.schema.resolve_term_expr(term.id, origin)? {
-            if let Some(ast) = entry.ast.as_ref() {
-                let ns = self.core.schema.term_origin_namespaces(term.id, origin);
-                let val =
-                    self.evaluate_ast_at(ast, entry.needs_infoset_doc, builder, None, Some(ns))?;
-                // Validate DFDL character entities and property-specific constraints at runtime
-                // because dynamic expressions bypass static schema-compile literal validation.
-                dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
-                    prop_key.as_dfdl_name(),
-                    &val,
-                )?;
-                return Ok(alloc::borrow::Cow::Owned(val));
-            }
+        if let Some(val) = self.resolve_and_eval_dynamic_prop_str(term, prop_key, builder, None)? {
+            // Validate DFDL character entities and property-specific constraints at runtime
+            // because dynamic expressions bypass static schema-compile literal validation.
+            dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
+                prop_key.as_dfdl_name(),
+                &val,
+            )?;
+            return Ok(alloc::borrow::Cow::Owned(val));
         }
         // Static property fast path: borrow directly without heap allocation.
         Ok(alloc::borrow::Cow::Borrowed(static_raw.unwrap_or("")))
+    }
+
+    /// Evaluates a dynamic property expression from `term_expr_entry` (no deferred-error check),
+    /// using precompiled `needs_infoset_doc` and origin-scoped XML namespaces (`M02`).
+    #[inline]
+    pub(crate) fn eval_dynamic_prop_str(
+        &mut self,
+        term: &dfdl_sir::semantic::SemanticTerm,
+        prop_key: dfdl_sir::semantic::DynamicPropertyKey,
+        builder: &dyn ParseInfosetSink,
+        elem_name: Option<&str>,
+    ) -> DFDLResult<Option<alloc::string::String>> {
+        if !term.framing.dynamic_props.contains(prop_key) {
+            return Ok(None);
+        }
+        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key);
+        let Some((ast, needs_doc)) = self
+            .core
+            .schema
+            .term_expr_entry(term.id, origin)
+            .and_then(|e| e.ast.as_ref().map(|a| (a, e.needs_infoset_doc)))
+        else {
+            return Ok(None);
+        };
+        let ns = self.core.schema.term_origin_namespaces(term.id, origin);
+        self.evaluate_ast_at(ast, needs_doc, builder, elem_name, Some(ns))
+            .map(Some)
+    }
+
+    /// Resolves and evaluates a dynamic property expression via `resolve_term_expr` (surfacing
+    /// deferred lowering-time SDEs), using precompiled `needs_infoset_doc` and origin namespaces.
+    #[inline]
+    pub(crate) fn resolve_and_eval_dynamic_prop_str(
+        &mut self,
+        term: &dfdl_sir::semantic::SemanticTerm,
+        prop_key: dfdl_sir::semantic::DynamicPropertyKey,
+        builder: &dyn ParseInfosetSink,
+        elem_name: Option<&str>,
+    ) -> DFDLResult<Option<alloc::string::String>> {
+        if !term.framing.dynamic_props.contains(prop_key) {
+            return Ok(None);
+        }
+        let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key);
+        let Some((ast, needs_doc)) = self
+            .core
+            .schema
+            .resolve_term_expr(term.id, origin)?
+            .and_then(|e| e.ast.as_ref().map(|a| (a, e.needs_infoset_doc)))
+        else {
+            return Ok(None);
+        };
+        let ns = self.core.schema.term_origin_namespaces(term.id, origin);
+        self.evaluate_ast_at(ast, needs_doc, builder, elem_name, Some(ns))
+            .map(Some)
     }
 
     /// Evaluates a pre-compiled `ExprAst` in the current parser execution context and coerces the

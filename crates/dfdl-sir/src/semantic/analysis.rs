@@ -354,6 +354,53 @@ impl StaticLengthFlags {
     pub const fn bits(self) -> u8 {
         self.0
     }
+
+    /// Computes the canonical `StaticLengthFlags` for a simple element (single source of truth
+    /// shared by HIR lowering and `SemanticSchema::verify_self_invariants`).
+    #[must_use]
+    pub const fn compute_for_simple(
+        st: dfdl_infoset::DfdlSimpleType,
+        framing: &crate::semantic::framing::FramingPlan,
+        has_text_number_pattern: bool,
+    ) -> Self {
+        use crate::types::{LengthKind, LengthUnits, Representation};
+        use dfdl_infoset::DfdlSimpleType;
+        let mut bits = 0u8;
+        let is_binary = matches!(framing.representation, Representation::Binary);
+        let is_text = matches!(framing.representation, Representation::Text);
+        let is_implicit_bin_fixed = is_binary && implicit_binary_bit_width(st).is_some();
+        if is_implicit_bin_fixed {
+            bits |= Self::IMPLICIT_BINARY_FIXED_WIDTH.0;
+        }
+        let is_explicit = matches!(framing.length_kind, LengthKind::Explicit);
+        let is_implicit = matches!(framing.length_kind, LengthKind::Implicit);
+        let has_explicit_const = is_explicit && framing.explicit_length.is_some();
+        let is_reservable = is_binary
+            && framing.initiator.is_none()
+            && framing.terminator.is_none()
+            && (has_explicit_const || (is_implicit && is_implicit_bin_fixed));
+        if is_reservable {
+            bits |= Self::FIXED_BINARY_RESERVABLE.0;
+        }
+        let is_text_cal = is_text
+            && matches!(
+                st,
+                DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime
+            );
+        if has_explicit_const && !is_text_cal && !(is_text && has_text_number_pattern) {
+            if matches!(framing.length_units, LengthUnits::Bits | LengthUnits::Bytes) {
+                bits |= Self::EXPLICIT_VALUE_INDEPENDENT_STATIC_ENC.0;
+            } else if matches!(framing.length_units, LengthUnits::Characters)
+                && !matches!(st, DfdlSimpleType::HexBinary)
+            {
+                bits |= Self::EXPLICIT_VALUE_INDEPENDENT_IF_FIXED_CHAR_ENC.0;
+            }
+        }
+        if is_implicit && is_implicit_bin_fixed {
+            bits |= Self::IMPLICIT_VALUE_INDEPENDENT.0;
+        }
+        Self(bits)
+    }
 }
 
 /// Precomputed semantic facts for a single `CompiledTerm`.

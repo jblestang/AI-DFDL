@@ -1188,6 +1188,50 @@ impl<'a> UnparserEngine<'a> {
         Ok(static_val.map(alloc::borrow::Cow::Borrowed))
     }
 
+    /// Evaluates a compiled term expression via `term_expr_entry` (no deferred-error check),
+    /// using precompiled `needs_infoset_doc` and origin-scoped XML namespaces (`M02`).
+    #[inline]
+    pub(crate) fn eval_term_expr_opt(
+        &mut self,
+        term_id: NodeId,
+        origin: ExprOrigin,
+    ) -> DFDLResult<Option<DfdlValue>> {
+        let Some((ast, needs_doc)) = self
+            .core
+            .schema
+            .term_expr_entry(term_id, origin)
+            .and_then(|e| e.ast.as_ref().map(|a| (a, e.needs_infoset_doc)))
+        else {
+            return Ok(None);
+        };
+        let schema = self.core.schema;
+        let mut ctx = self.try_make_expr_context_opt(needs_doc)?;
+        ctx.in_scope_namespaces = schema.term_origin_namespaces(term_id, origin);
+        dfdl_expression::eval_expr(ast, &mut ctx).map(Some)
+    }
+
+    /// Resolves and evaluates a compiled term expression via `resolve_term_expr` (surfacing
+    /// deferred lowering-time SDEs), using precompiled `needs_infoset_doc` and origin namespaces.
+    #[inline]
+    pub(crate) fn resolve_and_eval_term_expr_opt(
+        &mut self,
+        term_id: NodeId,
+        origin: ExprOrigin,
+    ) -> DFDLResult<Option<DfdlValue>> {
+        let Some((ast, needs_doc)) = self
+            .core
+            .schema
+            .resolve_term_expr(term_id, origin)?
+            .and_then(|e| e.ast.as_ref().map(|a| (a, e.needs_infoset_doc)))
+        else {
+            return Ok(None);
+        };
+        let schema = self.core.schema;
+        let mut ctx = self.try_make_expr_context_opt(needs_doc)?;
+        ctx.in_scope_namespaces = schema.term_origin_namespaces(term_id, origin);
+        dfdl_expression::eval_expr(ast, &mut ctx).map(Some)
+    }
+
     /// Returns `true` when an element's serialized bit width is strictly independent of its scalar value.
     ///
     /// Used during `dfdl:contentLength` / `dfdl:valueLength` measurement (`measuring_length = true`)
@@ -3555,21 +3599,12 @@ impl<'a> UnparserEngine<'a> {
             return Ok(None);
         }
         let mut is_measurement_placeholder = false;
-        let schema = self.core.schema;
-        // Resolve precompiled SIR OVC entry or surface deferred lowering-time SDE (`SIR-01`).
-        let Some(ovc_entry) = schema.resolve_term_expr(term.id, ExprOrigin::OutputValueCalc)?
-        else {
-            return Ok(None);
-        };
-        let Some(sir_ast) = ovc_entry.ast.as_ref() else {
-            return Ok(None);
-        };
-        let eval_res = {
-            let mut ctx = self.try_make_expr_context_opt(ovc_entry.needs_infoset_doc)?;
-            ctx.in_scope_namespaces =
-                schema.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
-            dfdl_expression::eval_expr(sir_ast, &mut ctx)
-        };
+        let eval_res =
+            match self.resolve_and_eval_term_expr_opt(term.id, ExprOrigin::OutputValueCalc) {
+                Ok(Some(v)) => Ok(v),
+                Ok(None) => return Ok(None),
+                Err(e) => Err(e),
+            };
         let raw_val = match eval_res {
             Ok(v) => v,
             Err(err) => {

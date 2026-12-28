@@ -898,56 +898,19 @@ pub(super) fn lower_term_recursive(
         constant_bits
     };
 
-    // M06/M07: Precompute 1-byte static length/value-independence/reservation flags for simple elements.
-    let static_length_flags = if let TermKind::Element(ref elem) = term.kind {
-        if let CompiledType::Simple(st) = elem.type_ir {
-            use dfdl_sir::semantic::analysis::{implicit_binary_bit_width, StaticLengthFlags};
-            use dfdl_sir::types::{LengthKind, LengthUnits, Representation};
-            let mut flags = StaticLengthFlags::NONE;
-            let is_implicit_bin_fixed = framing.representation == Representation::Binary
-                && implicit_binary_bit_width(st).is_some();
-            if is_implicit_bin_fixed {
-                flags = flags.union(StaticLengthFlags::IMPLICIT_BINARY_FIXED_WIDTH);
-            }
-            let is_reservable = framing.representation == Representation::Binary
-                && framing.initiator.is_none()
-                && framing.terminator.is_none()
-                && ((framing.length_kind == LengthKind::Explicit
-                    && framing.explicit_length.is_some())
-                    || (framing.length_kind == LengthKind::Implicit && is_implicit_bin_fixed));
-            if is_reservable {
-                flags = flags.union(StaticLengthFlags::FIXED_BINARY_RESERVABLE);
-            }
-            let is_text_cal = framing.representation == Representation::Text
-                && matches!(
+    // M06/M07: Precompute 1-byte static length flags via the single shared SIR helper.
+    let static_length_flags = match &term.kind {
+        TermKind::Element(elem) => match elem.type_ir {
+            CompiledType::Simple(st) => {
+                dfdl_sir::semantic::analysis::StaticLengthFlags::compute_for_simple(
                     st,
-                    dfdl_infoset::DfdlSimpleType::Date
-                        | dfdl_infoset::DfdlSimpleType::Time
-                        | dfdl_infoset::DfdlSimpleType::DateTime
-                );
-            let is_text_num_pat = framing.representation == Representation::Text
-                && props.text_number_pattern().is_some();
-            let has_explicit_const =
-                framing.length_kind == LengthKind::Explicit && framing.explicit_length.is_some();
-            if has_explicit_const && !is_text_cal && !is_text_num_pat {
-                if matches!(framing.length_units, LengthUnits::Bits | LengthUnits::Bytes) {
-                    flags = flags.union(StaticLengthFlags::EXPLICIT_VALUE_INDEPENDENT_STATIC_ENC);
-                } else if framing.length_units == LengthUnits::Characters
-                    && st != dfdl_infoset::DfdlSimpleType::HexBinary
-                {
-                    flags = flags
-                        .union(StaticLengthFlags::EXPLICIT_VALUE_INDEPENDENT_IF_FIXED_CHAR_ENC);
-                }
+                    framing,
+                    props.text_number_pattern().is_some(),
+                )
             }
-            if framing.length_kind == LengthKind::Implicit && is_implicit_bin_fixed {
-                flags = flags.union(StaticLengthFlags::IMPLICIT_VALUE_INDEPENDENT);
-            }
-            flags
-        } else {
-            dfdl_sir::semantic::analysis::StaticLengthFlags::NONE
-        }
-    } else {
-        dfdl_sir::semantic::analysis::StaticLengthFlags::NONE
+            CompiledType::Complex(_) => dfdl_sir::semantic::analysis::StaticLengthFlags::NONE,
+        },
+        _ => dfdl_sir::semantic::analysis::StaticLengthFlags::NONE,
     };
 
     // Construct the finalized `TermAnalysis` record from aggregated flags, bounds, and effects.

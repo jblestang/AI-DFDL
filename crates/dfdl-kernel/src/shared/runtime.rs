@@ -715,13 +715,12 @@ pub fn evaluate_dynamic_bo_enc_core(
         .dynamic_props
         .contains(DynamicPropertyKey::Encoding)
     {
-        if let Some(entry) = schema.term_expr_entry(term.id, enc_origin) {
-            if let Some(ast) = entry.ast.as_ref() {
-                let ns = schema.term_origin_namespaces(term.id, enc_origin);
-                Some(eval_origin(enc_origin, ast, entry.needs_infoset_doc, ns)?)
-            } else {
-                None
-            }
+        if let Some((ast, needs_doc)) = schema
+            .term_expr_entry(term.id, enc_origin)
+            .and_then(|e| e.ast.as_ref().map(|a| (a, e.needs_infoset_doc)))
+        {
+            let ns = schema.term_origin_namespaces(term.id, enc_origin);
+            Some(eval_origin(enc_origin, ast, needs_doc, ns)?)
         } else {
             None
         }
@@ -730,31 +729,31 @@ pub fn evaluate_dynamic_bo_enc_core(
     };
 
     let bo_origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::ByteOrder);
-    let bo_entry = term
+    let bo_info = term
         .framing
         .dynamic_props
         .contains(DynamicPropertyKey::ByteOrder)
-        .then(|| schema.term_expr_entry(term.id, bo_origin))
+        .then(|| {
+            schema
+                .term_expr_entry(term.id, bo_origin)
+                .and_then(|e| e.ast.as_ref().map(|a| (a, e.needs_infoset_doc)))
+        })
         .flatten();
-    let needs_bo = bo_entry.is_some_and(|e| e.ast.is_some())
-        && (reads_byte_order || term.prefixed_inherits_byte_order(schema));
-    if needs_bo {
-        if let Some(entry) = bo_entry {
-            if let Some(ast) = entry.ast.as_ref() {
-                let ns = schema.term_origin_namespaces(term.id, bo_origin);
-                let bo_str = eval_origin(bo_origin, ast, entry.needs_infoset_doc, ns)?;
-                let parsed_bo = dfdl_core::properties::parse_byte_order(&bo_str)?;
-                // DFDL §11.3: bigEndian is forbidden when bitOrder is leastSignificantBitFirst.
-                if term.framing.bit_order == BitOrder::LeastSignificantBitFirst
-                    && parsed_bo == ByteOrder::BigEndian
-                {
-                    return Err(DFDLError::sde_static(
-                        dfdl_types::SdeKind::RuntimeSde,
-                        "Runtime Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
-                    ));
-                }
-                result.byte_order = Some(parsed_bo);
+    if reads_byte_order || term.prefixed_inherits_byte_order(schema) {
+        if let Some((ast, needs_doc)) = bo_info {
+            let ns = schema.term_origin_namespaces(term.id, bo_origin);
+            let bo_str = eval_origin(bo_origin, ast, needs_doc, ns)?;
+            let parsed_bo = dfdl_core::properties::parse_byte_order(&bo_str)?;
+            // DFDL §11.3: bigEndian is forbidden when bitOrder is leastSignificantBitFirst.
+            if term.framing.bit_order == BitOrder::LeastSignificantBitFirst
+                && parsed_bo == ByteOrder::BigEndian
+            {
+                return Err(DFDLError::sde_static(
+                    dfdl_types::SdeKind::RuntimeSde,
+                    "Runtime Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
+                ));
             }
+            result.byte_order = Some(parsed_bo);
         }
     }
 

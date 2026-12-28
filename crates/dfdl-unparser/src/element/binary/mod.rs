@@ -195,20 +195,9 @@ impl<'a> UnparserEngine<'a> {
         }
         let origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::BinaryFloatRep);
         // Evaluate compiled XPath/DFDL expression if `binaryFloatRep` is dynamic.
-        if let Some(entry) = self.core.schema.term_expr_entry(term.id, origin) {
-            if let Some(ast) = entry.ast.as_ref() {
-                let schema = self.core.schema;
-                let mut ctx = self.try_make_expr_context_opt(entry.needs_infoset_doc)?;
-                ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, origin);
-                let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
-                let s = alloc::format!("{}", val);
-                dfdl_sir::common::parse_binary_float_rep(&s)
-            } else {
-                Ok(term
-                    .binary_format(self.core.schema)
-                    .map(|b| b.binary_float_rep)
-                    .unwrap_or_default())
-            }
+        if let Some(val) = self.eval_term_expr_opt(term.id, origin)? {
+            let s = alloc::format!("{}", val);
+            dfdl_sir::common::parse_binary_float_rep(&s)
         } else {
             // Otherwise read the static property (defaults to IEEE-754 if omitted).
             Ok(term

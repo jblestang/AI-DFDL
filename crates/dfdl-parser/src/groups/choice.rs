@@ -538,24 +538,18 @@ impl<'a> ParserEngine<'a> {
                 .term_expr_entry(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey)
                 .is_none_or(|e| e.needs_infoset_doc);
             (ast, needs_doc)
+        } else if let Some((ast, needs_doc)) = self
+            .core
+            .schema
+            .resolve_term_expr(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey)?
+            .and_then(|e| e.ast.as_ref().map(|a| (a, e.needs_infoset_doc)))
+        {
+            (ast, needs_doc)
         } else {
-            let Some(entry) = self
-                .core
-                .schema
-                .resolve_term_expr(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey)?
-            else {
-                return Err(DFDLError::sde_static(
-                    dfdl_core::SdeKind::ExpressionSyntax,
-                    "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
-                ));
-            };
-            let Some(ast) = entry.ast.as_ref() else {
-                return Err(DFDLError::sde_static(
-                    dfdl_core::SdeKind::ExpressionSyntax,
-                    "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
-                ));
-            };
-            (ast, entry.needs_infoset_doc)
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::ExpressionSyntax,
+                "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
+            ));
         };
         let current_path = if needs_infoset_doc {
             builder.try_current_path()?

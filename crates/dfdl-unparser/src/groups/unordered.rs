@@ -571,7 +571,7 @@ impl<'a> UnparserEngine<'a> {
                 // `maxOccurs = 0` is `Prohibited` and not an array) (`M05`).
                 let is_array = member_term
                     .and_then(|t| t.occurrence())
-                    .is_some_and(|occ| occ.is_array);
+                    .is_some_and(|occ| occ.is_array());
                 let min_occurs = member_term
                     .filter(|m_term| m_term.is_element())
                     .map_or(1, |m_term| m_term.min_occurs());
@@ -1053,7 +1053,7 @@ impl<'a> UnparserEngine<'a> {
             if !matches!(ock, OccursCountKind::Parsed | OccursCountKind::StopValue) {
                 // Ignore `occursCountKind="expression"` on scalar `1..1` elements so a file-level
                 // `<dfdl:format occursCountKind="expression"/>` cannot exempt required scalars.
-                let is_scalar = m_term.occurrence().is_none_or(|o| o.is_scalar);
+                let is_scalar = m_term.occurrence().is_none_or(|o| o.is_scalar());
                 let is_expr_ock = ock == OccursCountKind::Expression && !is_scalar;
                 // Fail immediately if required occurrences are missing and cannot be synthesized.
                 // Per `P1-32` / `UnparseArrayExpressionConstant.tdml::exprReqAbsentArray_01` parity
@@ -1103,7 +1103,7 @@ impl<'a> UnparserEngine<'a> {
                     if let Some(state_opt) = synth_opt {
                         // Use precomputed `OccurrencePlan::is_array` (`maxOccurs > 1` or `unbounded`,
                         // GFD.240 §5.3.1; `maxOccurs = 0` is `Prohibited` and not an array).
-                        let is_arr = m_term.occurrence().is_some_and(|o| o.is_array);
+                        let is_arr = m_term.occurrence().is_some_and(|o| o.is_array());
                         let can_suspend = self.core.schema.term_can_suspend_refined(member_id);
                         // Emit each missing occurrence in 0-based slot `occ` (`[cnt..target_min)`).
                         for occ in cnt..target_min {

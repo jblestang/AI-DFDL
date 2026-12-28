@@ -57,7 +57,6 @@ pub fn lower_occurrence_plan(
     let cardinality =
         dfdl_sir::semantic::CardinalityKind::from_bounds(elem.min_occurs, elem.max_occurs);
     let is_scalar = cardinality.is_scalar();
-    let is_array = cardinality.is_array();
     let occurs_count_kind = props.occurs_count_kind;
     // Extract constant occursCount; dynamic expressions evaluate at runtime instead.
     let occurs_count_constant = match props.occurs_count_prop.as_ref() {
@@ -97,8 +96,6 @@ pub fn lower_occurrence_plan(
         max_occurs: elem.max_occurs,
         occurs_count_kind,
         occurs_count_constant,
-        is_scalar,
-        is_array,
         cardinality,
         is_parsed,
         is_stop_value,
@@ -406,7 +403,6 @@ pub fn sequence_plan_try_lower_with_budget(
         separator_policy: sep_policy,
         initiated_content: props.initiated_content,
         is_empty_statement_sequence: seq.members.is_empty(),
-        has_floating_members,
         execution_kind,
         members,
         unordered_meta,

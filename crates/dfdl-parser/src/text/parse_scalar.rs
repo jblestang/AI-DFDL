@@ -2229,140 +2229,74 @@ impl<'a> ParserEngine<'a> {
         // `require_single_char = true` enforces single-character/DFDL-entity rules).
         use dfdl_sir::semantic::DynamicPropertyKey;
         let dec_sep_static = tf.map_or(".", |t| t.text_standard_decimal_separator.as_str());
-        let dec_sep_origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(
-            DynamicPropertyKey::TextStandardDecimalSeparator,
-        );
-        let dec_sep: Cow<'_, str> = if uses_standard_base10_number
-            && term
-                .framing
-                .dynamic_props
-                .contains(DynamicPropertyKey::TextStandardDecimalSeparator)
-        {
-            if let Some(entry) = self.core.schema.term_expr_entry(term.id, dec_sep_origin) {
-                if let Some(ast) = entry.ast.as_ref() {
-                    // Dynamic expression overrides static `textStandardDecimalSeparator`.
-                    let ns = self
-                        .core
-                        .schema
-                        .term_origin_namespaces(term.id, dec_sep_origin);
-                    let s = self.evaluate_ast_at(
-                        ast,
-                        entry.needs_infoset_doc,
-                        builder,
-                        elem_name,
-                        Some(ns),
-                    )?;
-                    Cow::Owned(
-                        dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
-                            "textStandardDecimalSeparator",
-                            &s,
-                            true,
-                        )?,
-                    )
-                } else {
-                    Cow::Borrowed(dec_sep_static)
-                }
+        let dec_sep: Cow<'_, str> = if uses_standard_base10_number {
+            if let Some(s) = self.eval_dynamic_prop_str(
+                term,
+                DynamicPropertyKey::TextStandardDecimalSeparator,
+                builder,
+                elem_name,
+            )? {
+                Cow::Owned(
+                    dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
+                        "textStandardDecimalSeparator",
+                        &s,
+                        true,
+                    )?,
+                )
             } else {
-                // No dynamic AST: borrow the static separator directly.
                 Cow::Borrowed(dec_sep_static)
             }
         } else {
-            // Non-base-10 or non-standard rep: keep static separator without evaluating expressions.
             Cow::Borrowed(dec_sep_static)
         };
 
         // Resolve `textStandardGroupingSeparator`, defaulting empty static values to `","`.
-        // Track `eval_grp_sep_used` so distinctness validation knows a dynamic value was supplied.
         let grp_sep_static = tf.map_or("", |t| t.text_standard_grouping_separator.as_str());
         let mut eval_grp_sep_used = false;
-        let grp_sep_origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(
-            DynamicPropertyKey::TextStandardGroupingSeparator,
-        );
-        let grp_sep: Cow<'_, str> = if uses_standard_base10_number
-            && term
-                .framing
-                .dynamic_props
-                .contains(DynamicPropertyKey::TextStandardGroupingSeparator)
-        {
-            if let Some(entry) = self.core.schema.term_expr_entry(term.id, grp_sep_origin) {
-                if let Some(ast) = entry.ast.as_ref() {
-                    // Dynamic expression overrides static `textStandardGroupingSeparator`.
-                    eval_grp_sep_used = true;
-                    let ns = self
-                        .core
-                        .schema
-                        .term_origin_namespaces(term.id, grp_sep_origin);
-                    let s = self.evaluate_ast_at(
-                        ast,
-                        entry.needs_infoset_doc,
-                        builder,
-                        elem_name,
-                        Some(ns),
-                    )?;
-                    Cow::Owned(
-                        dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
-                            "textStandardGroupingSeparator",
-                            &s,
-                            true,
-                        )?,
-                    )
-                } else if grp_sep_static.is_empty() {
-                    Cow::Borrowed(",")
-                } else {
-                    Cow::Borrowed(grp_sep_static)
-                }
+        let grp_sep: Cow<'_, str> = if uses_standard_base10_number {
+            if let Some(s) = self.eval_dynamic_prop_str(
+                term,
+                DynamicPropertyKey::TextStandardGroupingSeparator,
+                builder,
+                elem_name,
+            )? {
+                eval_grp_sep_used = true;
+                Cow::Owned(
+                    dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
+                        "textStandardGroupingSeparator",
+                        &s,
+                        true,
+                    )?,
+                )
             } else if grp_sep_static.is_empty() {
-                // Static grouping separator was unset/empty; default to `","`.
                 Cow::Borrowed(",")
             } else {
-                // Static grouping separator was configured; borrow it directly.
                 Cow::Borrowed(grp_sep_static)
             }
         } else if grp_sep_static.is_empty() {
-            // Non-base-10 or non-standard rep with empty static grouping separator defaults to `","`.
             Cow::Borrowed(",")
         } else {
             Cow::Borrowed(grp_sep_static)
         };
 
-        // Resolve `textStandardExponentRep` dynamically unless already overridden by a caller scope
-        // (`allow_multi_char`, i.e., `require_single_char = false`, since exponent reps may be multi-char).
-        let exp_rep_origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(
-            DynamicPropertyKey::TextStandardExponentRep,
-        );
+        // Resolve `textStandardExponentRep` dynamically unless already overridden by a caller scope.
         let eval_exp_rep = if uses_standard_base10_number
             && self.dynamic_overrides.text_standard_exponent_rep.is_none()
-            && term
-                .framing
-                .dynamic_props
-                .contains(DynamicPropertyKey::TextStandardExponentRep)
         {
-            if let Some(entry) = self.core.schema.term_expr_entry(term.id, exp_rep_origin) {
-                if let Some(ast) = entry.ast.as_ref() {
-                    // Evaluate runtime exponent representation expression in the term's namespace scope.
-                    let ns = self
-                        .core
-                        .schema
-                        .term_origin_namespaces(term.id, exp_rep_origin);
-                    let s = self.evaluate_ast_at(
-                        ast,
-                        entry.needs_infoset_doc,
-                        builder,
-                        elem_name,
-                        Some(ns),
-                    )?;
-                    Some(
-                        dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
-                            "textStandardExponentRep",
-                            &s,
-                            false,
-                        )?,
-                    )
-                } else {
-                    None
-                }
-            } else {
-                None
+            match self.eval_dynamic_prop_str(
+                term,
+                DynamicPropertyKey::TextStandardExponentRep,
+                builder,
+                elem_name,
+            )? {
+                Some(s) => Some(
+                    dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
+                        "textStandardExponentRep",
+                        &s,
+                        false,
+                    )?,
+                ),
+                None => None,
             }
         } else {
             None

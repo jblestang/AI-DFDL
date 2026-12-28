@@ -3024,8 +3024,8 @@ fn sir_gate_14_sequence_execution_kind_occurrence_cardinality_and_stop_value_es(
         .occurrence()
         .unwrap();
     assert_eq!(occ.cardinality, CardinalityKind::Prohibited);
-    assert!(!occ.is_array);
-    assert!(!occ.is_scalar);
+    assert!(!occ.is_array());
+    assert!(!occ.is_scalar());
 
     let stop_plan = sir
         .semantic_term(f1)
@@ -3152,7 +3152,7 @@ fn sir_gate_14_sequence_execution_kind_occurrence_cardinality_and_stop_value_es(
 
             let forbid_occ = p_sir.semantic_term(forbid).unwrap().occurrence().unwrap();
             assert_eq!(forbid_occ.cardinality, CardinalityKind::Prohibited);
-            assert!(!forbid_occ.is_array);
+            assert!(!forbid_occ.is_array());
 
             // Parse `[0x2A]` -> only `val = 42` emitted, 0 occurrences of `forbid`.
             let mut r = BitReader::new(
@@ -3550,7 +3550,7 @@ fn sir_gate_14_m05_cardinality_and_occurs_count_kind_normative_matrix() {
 
         let p_occ = sir.semantic_term(p).unwrap().occurrence().unwrap();
         assert_eq!(p_occ.cardinality, CardinalityKind::Prohibited);
-        assert!(!p_occ.is_array);
+        assert!(!p_occ.is_array());
 
         let (doc_off, errs_off) = parse_with_mode(&sir, b"P:x,P:y", ValidationMode::Off).unwrap();
         assert!(errs_off.is_empty(), "seq={seq_k:?} off: {errs_off:?}");
