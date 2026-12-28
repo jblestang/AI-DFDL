@@ -1,13 +1,16 @@
 # Upstream Apache Daffodil TDML Defect Catalog & Technical Audit
 
-**Source of Truth:** [`crates/dfdl-tests/src/tdml/upstream_defects.rs`](src/tdml/upstream_defects.rs) (`UPSTREAM_TDML_DEFECTS`, **91** total table entries including external DFDLSchemas/auxiliary entries, **88** active official TDML `xfailed` entries; plus external DFDLSchemas xfails: `syslog_5424_example_02` in `Syslog` and `Syslog-Solarwinds`) & [`crates/dfdl-tests/src/tests/tdml_core.rs`](src/tests/tdml_core.rs) (`KNOWN_MALFORMED_UPSTREAM_TDML_FILES`, 2 files)  
+**Source of Truth:** [`crates/dfdl-tests/src/tdml/upstream_defects.rs`](src/tdml/upstream_defects.rs) (`UPSTREAM_TDML_DEFECTS`, **91** total table entries covering **90** unique `(suite, test_name)` cases: **88** active official TDML `xfailed` cases + **2** external DFDLSchemas `Syslog` xfails: `syslog_5424_example_02` in `testsSolarwinds.tdml` and `testsSyslog.tdml`) & [`crates/dfdl-tests/src/tests/tdml_core.rs`](src/tests/tdml_core.rs) (`KNOWN_MALFORMED_UPSTREAM_TDML_FILES`, 2 files)  
+**Per-Case Analyses (FR):** [`crates/dfdl-tests/xfails/INDEX.md`](xfails/INDEX.md) (**90** individual Markdown sheets + index)  
 **Corpus Executed:** **4,689** unique test cases across **190** executed TDML suites (**192** discovered files, 2 known malformed skipped; **4,601** strictly passed = 98.1%, **88** `xfailed` = 1.9%, **0** failed).
 
 ---
 
 ## Executive Verdict: Should Any of These Tests Succeed?
 
-**Short answer: No — all 81 `xfailed` entries represent upstream TDML suite defects, non-portable JVM SPI fixtures, ICU4J millisecond-truncation fixtures, normative GFD.240 §12.3.4/§12.3.7/§13.11 updates, or tests where 1-pass round-tripping is mathematically impossible under OGF DFDL v1.0.** All 81 are strictly accounted under `report.xfailed` (`0` hidden inside `report.passed`). Furthermore, all `StaleExpectedInfoset`, `UpstreamFixtureNamespaceMismatch`, and `UpstreamNegativeZeroRoundFixture` entries also undergo full Pass-2 / declared round-trip verification (`roundtrip.rs` does not skip round-trip on infoset overrides).
+**Short answer: No — all 88 active official TDML `xfailed` cases (and the 2 external `Syslog` `xfailed` cases, 90 unique cases / 91 registry entries total) represent upstream TDML suite defects, non-portable JVM SPI fixtures, ICU4J millisecond-truncation fixtures, normative GFD.240 §12.3.4/§12.3.7/§13.11/§14.4 updates, Level 3 Daffodil-NYI stubs, or tests where 1-pass round-tripping is mathematically impossible under OGF DFDL v1.0.** All 88 official cases are strictly accounted under `report.xfailed` (`0` hidden inside `report.passed`). See [`xfails/INDEX.md`](xfails/INDEX.md) for the complete, up-to-date 90-case breakdown and one dedicated French analysis file per test case.
+
+*(Historical 81-entry breakdown retained below for traceability; newer Level 3 / NYI additions appear in §10.)*
 
 The **81** active cataloged entries break down into:
 - **13 JVM-only SPI & runner self-test cases** (`10` `JavaSpiLayer` + `3` `CustomSpiValidator`: `stringAsXml_01_a`, `stringAsXml_10`, `stringAsXml_11`, plus `infosetFileMustNotHaveDocType` and `choice_errorNotSuppressed_validationErrorCheck`).
