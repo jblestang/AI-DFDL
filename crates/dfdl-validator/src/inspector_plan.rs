@@ -26,9 +26,6 @@ use alloc::vec::Vec;
 use dfdl_core::encoding::EncodingKind;
 use dfdl_core::kernel::state::ValueSlotId;
 use dfdl_sir::common::{DelimToken, TextTrimKind};
-use dfdl_sir::semantic::arena_eligibility::{
-    decode_single_ascii_pad_byte, has_dot_pattern_discriminator_only,
-};
 use dfdl_sir::semantic::{
     BackendProfile, CapabilityDiagnostic, CapabilityReport, CapabilityStatus, ChoiceParseDispatch,
     ContentBoundary, DelimiterKind, ExprOrigin, FramingPlan, PhysicalCodecPlan, SemanticSchema,
@@ -160,6 +157,57 @@ fn collect_live_inspector_slots(schema: &SemanticSchema) -> BTreeMap<u32, ValueS
         }
     }
     map
+}
+
+/// Decodes a DFDL single-byte ASCII pad character specification (literal char, `%#rXX;`, `%SP;`, etc.).
+fn decode_single_ascii_pad_byte(raw: &str) -> Option<u8> {
+    if raw.len() == 1 && raw.is_ascii() && raw != "%" {
+        return raw.as_bytes().first().copied();
+    }
+    match raw {
+        "%SP;" => return Some(b' '),
+        "%NUL;" => return Some(0),
+        "%HT;" => return Some(b'\t'),
+        "%LF;" => return Some(b'\n'),
+        "%CR;" => return Some(b'\r'),
+        _ => {}
+    }
+    if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(raw) {
+        return (rb <= 0x7F).then_some(rb);
+    }
+    let decoded = dfdl_core::properties::decode_dfdl_character_entities(raw);
+    if decoded.len() == 1 && decoded.is_ascii() {
+        decoded.as_bytes().first().copied()
+    } else {
+        None
+    }
+}
+
+/// Returns `true` iff `term` carries solely a `<dfdl:discriminator testKind="pattern" testPattern="."/>`.
+fn has_dot_pattern_discriminator_only(
+    schema: &SemanticSchema,
+    term: &SemanticTerm,
+    require_single_byte_encoding: bool,
+) -> bool {
+    if !term.stmt_flags.has_pattern_discriminator()
+        || term.stmt_flags.has_expr_discriminator()
+        || term.stmt_flags.has_pattern_asserts()
+        || term.stmt_flags.has_expr_asserts()
+        || term.stmt_flags.has_set_variables()
+        || term.stmt_flags.has_new_variable_instances()
+    {
+        return false;
+    }
+    let has_dot = schema
+        .statement_plan(term.id)
+        .and_then(|sp| sp.discriminator.as_ref())
+        .is_some_and(|d| d.raw == ".");
+    has_dot
+        && (!require_single_byte_encoding
+            || matches!(
+                schema.encoding(term.framing.encoding_id),
+                EncodingKind::Ascii | EncodingKind::Utf8 | EncodingKind::Iso8859_1
+            ))
 }
 
 /// Builds a [`CapabilityDiagnostic`] anchored at `term`.
@@ -1063,4 +1111,17 @@ fn lower_inspector_choice(
         branches,
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_single_ascii_pad_byte;
+
+    #[test]
+    fn test_decode_single_ascii_pad_byte_entities() {
+        assert_eq!(decode_single_ascii_pad_byte("%#r00;"), Some(0));
+        assert_eq!(decode_single_ascii_pad_byte("%SP;"), Some(b' '));
+        assert_eq!(decode_single_ascii_pad_byte(" "), Some(b' '));
+        assert_eq!(decode_single_ascii_pad_byte("%#r80;"), None);
+    }
 }

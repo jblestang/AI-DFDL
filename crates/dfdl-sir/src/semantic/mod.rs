@@ -54,9 +54,6 @@
 
 /// Static per-term representation, bit-length bounds, side-effect, and requirement analyses (`TermAnalysis`, `Presence`, `Requirement`).
 pub mod analysis;
-// Static direct-arena parse/unparse eligibility check computed once during lowering.
-#[doc(hidden)]
-pub mod arena_eligibility;
 /// Compiled calendar patterns and packed BCD numeric slot layouts (`CalendarPlan`, `BcdNumericLayout`) for DFDL §13.11–§13.13.
 pub mod calendar;
 /// Backend eligibility and guard classification (`BackendProfile`, `CapabilityReport`, `analyze_capability`) across interpreter, validator, and JIT.
@@ -69,8 +66,6 @@ pub mod codec;
 pub mod expr_plan;
 /// Deduplicated `u16`-indexed pools for text/binary formatting, extended framing, and property introspection (`TextFormatPlan`, `BinaryFormatPlan`).
 pub mod format;
-/// Flat pre-compiled byte-aligned frame execution plans (`DirectFramePlan`) for 1-pass `InfosetArena` I/O.
-pub mod frame_plan;
 /// Bit-normalized DFDL §12 framing, delimiter, alignment, and nil-handling plans (`FramingPlan`, `ContentBoundary`, `NilPlan`).
 pub mod framing;
 /// Cycle-safe normalization of single- and multi-hop `TermKind::GroupRef` chains (`ResolvedGroupRef`).
@@ -133,11 +128,6 @@ pub use format::{
     ExtendedFramingPlan, OutputNewLineKind, PrefixLengthExtras, PropertyIntrospectionId,
     PropertyIntrospectionPlan, StaticTextFormatExtras, StopValueAlt, StopValuePlan, TextFormatPlan,
     TextFormatPlanId,
-};
-pub use frame_plan::{
-    AlignedFieldKind, AlignedFieldOp, DirectBranchBody, DirectBranchPlan, DirectFramePlan,
-    DirectFrameRepeat, FrameOp, FRAME_BRANCH_FALLBACK, FRAME_BRANCH_INVALID,
-    MAX_FRAME_CONTAINER_DEPTH, MAX_FRAME_COUNT_REGS, MAX_STACK_FRAME_BYTES,
 };
 pub use framing::{
     collect_enclosing_group_chain, text_boolean_requires_equal_length_from_framing,

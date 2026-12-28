@@ -177,10 +177,6 @@ impl SchemaCapabilities {
     ///
     /// Enables runtime engines to skip per-term encoding/byte-order BOM tracking when clear.
     pub const HAS_DYNAMIC_BO_ENC_OR_UNSIGNALED_UTF: Self = Self(1 << 2);
-    /// Schema is statically eligible for zero-allocation direct parsing into `InfosetArena`.
-    pub const DIRECT_ARENA_PARSE: Self = Self(1 << 3);
-    /// Schema is statically eligible for zero-allocation direct unparsing from `InfosetArena`.
-    pub const DIRECT_ARENA_UNPARSE: Self = Self(1 << 4);
     /// Schema requires a full `InfosetBuilder` tree during general sink-based parsing
     /// (non-empty `expr_inventory` or at least one `dfdl:occursStopValue` plan).
     pub const NEEDS_INFOSET_TREE: Self = Self(1 << 5);
@@ -218,20 +214,6 @@ impl SchemaCapabilities {
         (self.0 & Self::HAS_DYNAMIC_BO_ENC_OR_UNSIGNALED_UTF.0) != 0
     }
 
-    /// Returns `true` when the schema was precomputed as eligible for direct `InfosetArena` parsing.
-    #[inline]
-    #[must_use]
-    pub const fn supports_direct_arena_parse(self) -> bool {
-        (self.0 & Self::DIRECT_ARENA_PARSE.0) != 0
-    }
-
-    /// Returns `true` when the schema was precomputed as eligible for direct `InfosetArena` unparsing.
-    #[inline]
-    #[must_use]
-    pub const fn supports_direct_arena_unparse(self) -> bool {
-        (self.0 & Self::DIRECT_ARENA_UNPARSE.0) != 0
-    }
-
     /// Returns `true` when general sink-based parsing must materialize an `InfosetBuilder` tree.
     #[inline]
     #[must_use]
@@ -246,20 +228,6 @@ impl SchemaCapabilities {
         let cleared = self.0 & !Self::NEEDS_INFOSET_TREE.0;
         let bit = if needs { Self::NEEDS_INFOSET_TREE.0 } else { 0 };
         Self(cleared | bit)
-    }
-
-    /// Returns a copy of `self` with `DIRECT_ARENA_PARSE` (bit 3) and `DIRECT_ARENA_UNPARSE` (bit 4) updated.
-    #[inline]
-    #[must_use]
-    pub const fn with_direct_arena(self, parse: bool, unparse: bool) -> Self {
-        let cleared = self.0 & !(Self::DIRECT_ARENA_PARSE.0 | Self::DIRECT_ARENA_UNPARSE.0);
-        let p = if parse { Self::DIRECT_ARENA_PARSE.0 } else { 0 };
-        let u = if unparse {
-            Self::DIRECT_ARENA_UNPARSE.0
-        } else {
-            0
-        };
-        Self(cleared | p | u)
     }
 
     /// Constructs [`SchemaCapabilities`] from individual boolean flags.
@@ -689,14 +657,10 @@ pub struct SemanticSchema {
     pub(crate) prop_ns_overrides: Vec<(NodeId, PropertyKeyName, NamespaceEnvId)>,
     /// Boxed cold precomputed tables (`P1`–`P5`) keeping `size_of::<SemanticSchema>() <= 600`.
     pub(crate) cold_tables: Option<alloc::boxed::Box<SemanticColdTables>>,
-    /// Optional flat 1-pass `DirectFramePlan` for byte-aligned `InfosetArena` execution (`Lot 3`).
-    pub(crate) direct_frame_plan:
-        Option<alloc::boxed::Box<crate::semantic::frame_plan::DirectFramePlan>>,
 }
 
 impl SemanticSchema {
-    /// Constructs a [`SemanticSchema`] from lowered [`SemanticSchemaParts`], finalizing
-    /// direct-arena parse/unparse eligibility capability bits by construction.
+    /// Constructs a [`SemanticSchema`] from lowered [`SemanticSchemaParts`].
     ///
     /// # Arguments
     ///
@@ -704,7 +668,7 @@ impl SemanticSchema {
     ///
     /// # Returns
     ///
-    /// Finalized [`SemanticSchema`] with `capabilities` updated for direct-arena eligibility.
+    /// Finalized [`SemanticSchema`].
     #[must_use]
     pub fn from_parts(parts: SemanticSchemaParts) -> Self {
         let has_cold = !parts.encoded_delims.is_empty()
@@ -719,7 +683,7 @@ impl SemanticSchema {
                 term_deferred_sdes: parts.term_deferred_sdes,
             })
         });
-        let mut schema = Self {
+        Self {
             schema_uid: SchemaUid::next(),
             root_element_id: parts.root_element_id,
             terms: parts.terms,
@@ -747,27 +711,7 @@ impl SemanticSchema {
             namespace_envs: parts.namespace_envs,
             prop_ns_overrides: parts.prop_ns_overrides,
             cold_tables,
-            direct_frame_plan: None,
-        };
-        let direct_parse = crate::semantic::arena_eligibility::compute_direct_arena_parse(&schema);
-        let direct_unparse =
-            crate::semantic::arena_eligibility::compute_direct_arena_unparse(&schema);
-        schema.capabilities = schema
-            .capabilities
-            .with_direct_arena(direct_parse, direct_unparse);
-        if direct_parse && direct_unparse {
-            schema.direct_frame_plan =
-                crate::semantic::frame_plan::DirectFramePlan::try_compile(&schema)
-                    .map(alloc::boxed::Box::new);
         }
-        schema
-    }
-
-    /// Returns the optional pre-compiled 1-pass [`DirectFramePlan`](crate::semantic::frame_plan::DirectFramePlan) for this schema.
-    #[inline]
-    #[must_use]
-    pub fn direct_frame_plan(&self) -> Option<&crate::semantic::frame_plan::DirectFramePlan> {
-        self.direct_frame_plan.as_deref()
     }
 
     /// Returns this schema's non-zero identity token for `InfosetArena` `QName` table binding (`O1`).

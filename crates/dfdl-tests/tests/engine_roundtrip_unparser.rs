@@ -302,7 +302,6 @@ fn test_direct_arena_unparse_fixed_binary_parity_and_zero_growth() {
 /// - Bytes 6..8: two `'X'` fill bytes padding `frame` to explicit length 8 bytes
 ///
 /// # Assertions
-/// - Schema passes `schema_supports_direct_arena_unparse`.
 /// - `UnparserEngine::unparse_arena` and `dfdl_unparser::unparse_arena` both match `unparse_document`.
 /// - Mismatched root element `<wrong/>` fails strictly with `Err`.
 #[test]
@@ -532,12 +531,10 @@ fn test_direct_arena_unparse_ovc_count_choice_and_fill_byte() {
 }
 
 // Migrated from crates/dfdl-unparser/src/arena.rs
-/// Verifies that schemas outside the direct-arena subset (here, delimited UTF-8 text with a
-/// sequence separator) report `schema_supports_direct_arena_unparse == false` and delegate
-/// seamlessly through `UnparserEngine::unparse_arena` with exact `unparse_document` parity.
+/// Verifies that delimited UTF-8 text with a sequence separator unparses seamlessly through
+/// `UnparserEngine::unparse_arena` with exact `unparse_document` parity.
 ///
 /// # Assertions
-/// - `schema_supports_direct_arena_unparse(&schema)` is `false`.
 /// - `UnparserEngine::unparse_arena` reproduces `unparse_document` output (`b"hello"`).
 #[test]
 fn test_direct_arena_unparse_delegates_delimited_text_cleanly() {

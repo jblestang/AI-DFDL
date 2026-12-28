@@ -825,8 +825,8 @@ fn test_phase1_aud_f02_left_framing_align_before_bit_order_parity() {
     assert_eq!(w_fast.into_sink().into_vec(), wire.to_vec());
 }
 
-/// Regression test for `AUD-F05`: `DirectArenaParser` enforces `ResourceLimits::max_nesting_depth`
-/// identically to `ParserEngine`, and `arena_eligibility` strictly rejects cyclic graphs.
+/// Regression test for `AUD-F05`: `parse_into_arena_checked` enforces `ResourceLimits::max_nesting_depth`
+/// identically to `ParserEngine`, and cyclic graphs fail cleanly without overflowing the stack.
 #[test]
 fn test_phase1_aud_f05_direct_arena_depth_limit_and_cycle_rejection() {
     // 1. Nesting depth limit parity across 4 nested complex elements.
@@ -888,8 +888,13 @@ fn test_phase1_aud_f05_direct_arena_depth_limit_and_cycle_rejection() {
     b.set_root(root);
     // Point sequence member back to itself via root -> seq -> root cycle.
     if let Ok(cyc_schema) = b.build_semantic() {
-        assert!(!dfdl_sir::semantic::arena_eligibility::compute_direct_arena_parse(&cyc_schema));
-        assert!(!dfdl_sir::semantic::arena_eligibility::compute_direct_arena_unparse(&cyc_schema));
+        let res = parse_arena(&cyc_schema, &[7], ResourceLimits::default(), false);
+        assert!(matches!(
+            res,
+            Err(DFDLErrorKind::ImplementationLimit
+                | DFDLErrorKind::SchemaDefinition
+                | DFDLErrorKind::Parse)
+        ));
     }
 }
 

@@ -11,7 +11,7 @@ Compiled DFDL 1.0 Semantic Intermediate Representation (SIR), plan pools, capabi
 
 ## Key Modules & APIs
 
-- `semantic`: lowered SIR plans and analyses including `SemanticSchema`, `SemanticTerm`, `TermAnalysis`, `PhysicalCodecPlan`, `capability`, `arena_eligibility`, `path_match`, `framing`, `format`, `choice`, `sequence`, `expr_plan`, `validation`, `calendar`, `group_ref`, and `property_lookup`.
+- `semantic`: lowered SIR plans and analyses including `SemanticSchema`, `SemanticTerm`, `TermAnalysis`, `PhysicalCodecPlan`, `capability`, `path_match`, `framing`, `format`, `choice`, `sequence`, `expr_plan`, `validation`, `calendar`, `group_ref`, and `property_lookup`.
 - `common`: neutral value types, delimiter tables, escape schemes, facets, pre-compiled ICU patterns, and property parsers shared between HIR and SIR (e.g., `parse_binary_float_rep`, `validate_binary_calendar_pattern`).
 - `types`: structural enums and descriptors (`NodeId`, `LengthKind`, `AlignmentKind`, `Representation`, `EmptyElementParsePolicy`, `DfdlProp`, `DfdlPropExpr`).
 

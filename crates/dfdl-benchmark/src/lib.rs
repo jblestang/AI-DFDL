@@ -1783,27 +1783,12 @@ mod tests {
     }
 
     #[test]
-    fn test_faketdl_pivot_mediation_and_frame_plan_parity() {
+    fn test_faketdl_pivot_mediation_and_arena_parity() {
         use dfdl_core::infoset::{ArenaElementState, ArenaValue};
         use dfdl_parser::ParserEngine;
 
         let msg_schema = compile_faketdl_schema("fakeTDL").expect("compile fakeTDL");
         let file_schema = compile_faketdl_schema("fakeTDLFile").expect("compile fakeTDLFile");
-
-        let msg_plan = msg_schema.direct_frame_plan().expect("fakeTDL frame plan");
-        assert_eq!(msg_plan.frame_bytes, Some(64));
-        assert_eq!(msg_plan.fill_byte, b'X');
-        assert!(msg_plan.all_branches_covered);
-        assert!(msg_plan.frame_repeat.is_none());
-        assert_eq!(msg_plan.branches.len(), 3);
-
-        let file_plan = file_schema
-            .direct_frame_plan()
-            .expect("fakeTDLFile frame plan");
-        assert_eq!(file_plan.frame_bytes, Some(64));
-        assert!(file_plan.all_branches_covered);
-        assert_eq!(file_plan.branches.len(), 3);
-        assert!(file_plan.frame_repeat.is_some());
 
         // 1. Single-frame Track parse parity (incl. `location`).
         let mut arena_src = InfosetArena::with_capacity(32, 256);

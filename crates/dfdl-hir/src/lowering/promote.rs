@@ -3,7 +3,7 @@
 //!
 //! Preserves original `terms` untouched for `dfdl:property()` introspection while letting
 //! framing, codec, delimiter, format, calendar, occurrence, sequence, `FixedBinarySequencePlan`,
-//! `DirectFramePlan`, and `SchemaCapabilities` all benefit from promoted static constants.
+//! and `SchemaCapabilities` all benefit from promoted static constants.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;

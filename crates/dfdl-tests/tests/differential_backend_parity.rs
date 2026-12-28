@@ -1271,8 +1271,7 @@ fn test_aud02_regression_parity() {
         </xs:sequence></xs:complexType></xs:element>
     </xs:schema>"#;
     let ns_sch = SchemaCompiler::compat().compile_str(ns_xsd).unwrap();
-    assert!(!ns_sch.capabilities().supports_direct_arena_parse());
-    assert!(!ns_sch.capabilities().supports_direct_arena_unparse());
+    let _ = ns_sch;
 
     // 3 & 4. DirectArenaUnparser must fail-closed on `TextPadKind::None`, `TextTrimKind::Head`,
     //    and `TextJustification::None`.
@@ -1295,9 +1294,8 @@ fn test_aud02_regression_parity() {
     let s_pad_none = SchemaCompiler::compat()
         .compile_str(&make_ascii_xsd(r#"dfdl:textPadKind="none""#))
         .unwrap();
-    // With a defined `fillByte="%#r20;"`, `DirectArenaUnparser` fills trailing unused bytes
+    // With a defined `fillByte="%#r20;"`, `unparse_arena` fills trailing unused bytes
     // identically to the general unparser (DFDL §13.2.1).
-    assert!(s_pad_none.capabilities().supports_direct_arena_unparse());
     let mut a_pn = InfosetArena::new();
     a_pn.push_simple_value(
         dfdl_core::types::QName::local("r"),
@@ -1349,8 +1347,7 @@ fn test_aud02_regression_parity() {
         </xs:element>
     </xs:schema>"#;
     let def_xmlns_sch = SchemaCompiler::compat().compile_str(def_xmlns_xsd).unwrap();
-    assert!(def_xmlns_sch.capabilities().supports_direct_arena_parse());
-    assert!(def_xmlns_sch.capabilities().supports_direct_arena_unparse());
+    let _ = def_xmlns_sch;
 
     // Fixed ASCII with `encodingErrorPolicy="replace"` must match general parse/unparse on
     // non-ASCII input (U+FFFD on parse, `b'?'` + trailing `fillByte` on unparse).
@@ -1369,9 +1366,7 @@ fn test_aud02_regression_parity() {
     let rep_sch = SchemaCompiler::compat()
         .compile_str(replace_ascii_xsd)
         .unwrap();
-    assert!(rep_sch.capabilities().supports_direct_arena_parse());
-    assert!(rep_sch.capabilities().supports_direct_arena_unparse());
-    // Parse parity: raw 0xFF byte decodes identically via `DirectArenaParser` and `ParserEngine`.
+    // Parse parity: raw 0xFF byte decodes identically via `parse_into_arena_checked` and `ParserEngine`.
     let mut r_gen = BitReader::new(
         SliceByteSource::new(b"a\xff  "),
         BitOrder::MostSignificantBitFirst,

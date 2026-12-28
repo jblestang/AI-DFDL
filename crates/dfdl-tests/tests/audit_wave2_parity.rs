@@ -161,15 +161,6 @@ fn test_aud_h02_text_trim_and_hex_limit_parity() {
         </xs:schema>"#
     );
     let schema_txt = SchemaCompiler::compat().compile_str(&xsd_txt).unwrap();
-    // Ensure `textTrimKind="padChar"` stays on the direct-arena fast path (no silent fallback).
-    assert!(
-        schema_txt.capabilities().supports_direct_arena_parse(),
-        "left-justified padChar TextString must remain direct-arena parse eligible"
-    );
-    assert!(
-        schema_txt.capabilities().supports_direct_arena_unparse(),
-        "left-justified padChar TextString must remain direct-arena unparse eligible"
-    );
     let bytes = b"ab  ";
     let mut r_gen = BitReader::new(
         SliceByteSource::new(bytes),
@@ -218,8 +209,6 @@ fn test_aud_h02_text_trim_and_hex_limit_parity() {
             </xs:schema>"#
         );
         let schema_j = SchemaCompiler::compat().compile_str(&xsd_j).unwrap();
-        assert!(schema_j.capabilities().supports_direct_arena_parse());
-        assert!(schema_j.capabilities().supports_direct_arena_unparse());
         let mut r_g = BitReader::new(
             SliceByteSource::new(input),
             BitOrder::MostSignificantBitFirst,

@@ -9931,10 +9931,6 @@ fn test_p1_to_p5_sir_lowering_invariants() {
     assert!(sem.term_can_match_qname(NodeId(1), &QName::local("a")));
     assert!(!sem.term_can_match_qname(NodeId(1), &QName::local("missing")));
 
-    // Non-arena schema has no compiled `DirectFramePlan`.
-    assert!(!sem.capabilities().supports_direct_arena_parse());
-    assert!(sem.direct_frame_plan().is_none());
-
     // P4: `StaticTextFormatExtras` and `CalendarPlan` precompiled fields populated.
     let tf = sem.term_text_format(NodeId(2)).expect("text format");
     let extras = tf.static_extras.as_deref().expect("static_extras");
@@ -10058,34 +10054,4 @@ fn test_p1_to_p5_sir_lowering_invariants() {
     assert!(sem2.check_deferred_sde(NodeId(2), false).is_err());
     assert!(sem2.check_deferred_sde(NodeId(3), true).is_err());
     assert!(sem2.check_deferred_sde(NodeId(4), true).is_ok());
-
-    // --- Direct-arena eligible schema compiles a `DirectFramePlan` ---
-    let mut b = crate::SchemaBuilder::new();
-    let f = b
-        .add_term_with_props(
-            QName::local("x"),
-            TermKind::Element(CompiledElement {
-                name: QName::local("x"),
-                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
-                min_occurs: 1,
-                max_occurs: Some(1),
-                is_nillable: false,
-                default_value: None,
-            }),
-            ResolvedProperties {
-                representation: Representation::Binary,
-                length_kind: LengthKind::Explicit,
-                length: Some(4),
-                length_units: LengthUnits::Bytes,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    b.set_root(f);
-    let arena_sem = b.build_semantic().expect("arena semantic schema");
-    assert!(arena_sem.capabilities().supports_direct_arena_parse());
-    assert!(arena_sem.capabilities().supports_direct_arena_unparse());
-    // Bare simple root stays eligible for direct arena capability bits; `DirectFramePlan`
-    // targets complex frames.
-    assert!(arena_sem.direct_frame_plan().is_none());
 }
