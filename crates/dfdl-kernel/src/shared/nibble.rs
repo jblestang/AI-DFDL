@@ -282,7 +282,6 @@ pub fn write_nibble_packed_bytes_to_writer<BS: ByteSink + ?Sized>(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use dfdl_io::{BitOrder, ByteOrder, SliceByteSource, VecByteSink};
@@ -305,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn test_nibble_roundtrip_odd_width() {
+    fn test_nibble_roundtrip_odd_width() -> DFDLResult<()> {
         let mut w = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -318,9 +317,8 @@ mod tests {
             NibbleRep::Packed,
             Some(12),
             DFDLErrorKind::SchemaDefinition,
-        )
-        .unwrap();
-        w.flush_align(0).unwrap();
+        )?;
+        w.flush_align(0)?;
         let bytes = w.into_sink().into_vec();
         assert_eq!(bytes, alloc::vec![0x12, 0xC0]);
 
@@ -329,15 +327,14 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let decoded = NibbleRep::Packed
-            .read_exact_nibble_bytes(
-                &mut r,
-                12,
-                LengthUnits::Bits,
-                DFDLErrorKind::Parse,
-                |rd, n| rd.read_bits(n),
-            )
-            .unwrap();
+        let decoded = NibbleRep::Packed.read_exact_nibble_bytes(
+            &mut r,
+            12,
+            LengthUnits::Bits,
+            DFDLErrorKind::Parse,
+            |rd, n| rd.read_bits(n),
+        )?;
         assert_eq!(decoded, alloc::vec![0x01, 0x2C]);
+        Ok(())
     }
 }

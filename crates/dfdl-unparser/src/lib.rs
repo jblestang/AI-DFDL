@@ -109,6 +109,32 @@ use dfdl_sir::types::{
 };
 
 pub use arena::unparse_arena;
+
+/// Unparses an owned [`InfosetDocument`] into a [`BitWriter<BS>`].
+///
+/// Convenience wrapper over [`UnparserEngine::new`] and [`UnparserEngine::unparse_document`].
+/// For zero-allocation, low-latency steady-state unparsing on eligible schemas, use
+/// [`unparse_arena`].
+///
+/// # Arguments
+/// - `schema`: Compiled schema (`&SemanticSchema` or wrapper implementing `AsRef<SemanticSchema>`).
+/// - `writer`: Mutable [`BitWriter<BS>`] positioned at the start of the output stream.
+/// - `doc`: Source [`InfosetDocument`] to serialize.
+///
+/// # Errors
+/// Propagates any unparse, schema definition, validation, or sink I/O [`DFDLError`].
+///
+/// # Normative References
+/// - [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131) (Unparsing an Infoset)
+#[inline]
+pub fn unparse_document<'a, BS: ByteSink + 'a, S: AsRef<SemanticSchema> + ?Sized>(
+    schema: &'a S,
+    writer: &'a mut BitWriter<BS>,
+    doc: &'a InfosetDocument,
+) -> DFDLResult<()> {
+    let mut unparser = UnparserEngine::new(schema.as_ref(), writer);
+    unparser.unparse_document(doc)
+}
 pub use element::measure_element_content_bits;
 use element::validate_unparse_value_sir;
 pub use framing::decode_unparse_delimiter;
@@ -274,6 +300,62 @@ pub(crate) enum ActiveDelimiter {
     },
 }
 
+/// Copyable unparse execution control flags grouped for exhaustive sub-engine propagation (`P2`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct UnparseControlState {
+    /// When `true`, suppresses `setVariable`, `newVariableInstance`, and validation side effects (used for `stopValue` trailers).
+    pub(crate) suppress_stop_value_side_effects: bool,
+    /// `true` while measuring bit length via a scratch unparser.
+    pub(crate) measuring_length: bool,
+    /// Global remaining unparser suspension replay budget shared across nested sequences (`AUD-16`).
+    pub(crate) suspension_replay_budget: usize,
+    /// Current active sequence nesting depth for cross-sequence OVC bubbling.
+    pub(crate) sequence_depth: usize,
+    /// One-shot guard skipping the next leading prefix/infix separator during suspension replay.
+    pub(crate) skip_next_leading_sep: bool,
+    /// Active measurement-time property suppression mode for `dfdl:valueLength`.
+    pub(crate) measure_strip: MeasureStrip,
+    /// Current complex-element nesting depth tracked for `limits.max_nesting_depth`.
+    pub(crate) current_nesting_depth: usize,
+    /// Document-relative base bit offset added when recording `unparsed_start_bits` inside isolated sub-unparsers (`AUD-013`).
+    pub(crate) start_bit_base_offset: usize,
+}
+
+impl Default for UnparseControlState {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            suppress_stop_value_side_effects: false,
+            measuring_length: false,
+            suspension_replay_budget: dfdl_core::limits::ResourceLimits::default()
+                .max_suspension_replays,
+            sequence_depth: 0,
+            skip_next_leading_sep: false,
+            measure_strip: MeasureStrip::None,
+            current_nesting_depth: 0,
+            start_bit_base_offset: 0,
+        }
+    }
+}
+
+impl UnparseControlState {
+    /// Copies all control fields while resetting the one-shot `skip_next_leading_sep` guard.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn fork_isolated(&self) -> Self {
+        Self {
+            suppress_stop_value_side_effects: self.suppress_stop_value_side_effects,
+            measuring_length: self.measuring_length,
+            suspension_replay_budget: self.suspension_replay_budget,
+            sequence_depth: self.sequence_depth,
+            skip_next_leading_sep: false,
+            measure_strip: self.measure_strip,
+            current_nesting_depth: self.current_nesting_depth,
+            start_bit_base_offset: self.start_bit_base_offset,
+        }
+    }
+}
+
 /// DFDL Runtime Streaming Unparser Engine.
 ///
 /// Drives schema-directed unparsing of an `InfosetDocument` into a `BitWriter<dyn ByteSink>`,
@@ -311,11 +393,6 @@ pub struct UnparserEngine<'a> {
     /// Pushed on entry to `unparse_element_with_index_internal` (after NVI evaluation) and
     /// popped unconditionally on exit.
     pub(crate) path_stack: Vec<UnparsePathFrame<'a>>,
-    /// When `true`, suppresses `setVariable`, `newVariableInstance`, and validation side effects (used for `stopValue` trailers).
-    ///
-    /// Ensures synthetic `occursCountKind="stopValue"` trailer serialization never mutates
-    /// user variables or emits spurious validation diagnostics.
-    pub(crate) suppress_stop_value_side_effects: bool,
     /// 0-based index into the current parent `InfosetElement::children` slice during model-group consumption.
     ///
     /// Saved and reset to `0` whenever descending into a child complex element's model group.
@@ -354,34 +431,12 @@ pub struct UnparserEngine<'a> {
     ///
     /// Isolated per term/element via `core::mem::take` and restored on exit.
     pub(crate) dynamic_overrides: DynamicUnparseOverrides,
-    /// `true` while measuring bit length via a scratch unparser; allows fixed-width OVC fields
-    /// whose forward variable/path dependencies are not yet bound to emit zero-width-accurate
-    /// placeholders without polluting `ovc_values`.
-    pub(crate) measuring_length: bool,
-    /// Global remaining unparser suspension replay budget shared across nested sequences (`AUD-16`).
-    pub(crate) suspension_replay_budget: usize,
-    /// Current active sequence nesting depth for cross-sequence OVC bubbling.
-    ///
-    /// Incremented and decremented inside `groups.rs` sequence execution.
-    pub(crate) sequence_depth: usize,
+    /// Grouped control flags and budgets propagated exhaustively to sub-unparsers (`P2`).
+    pub(crate) control: UnparseControlState,
     /// Enables verbose debugging trace output on stderr when the `std` feature is active.
     pub debug_trace: bool,
-    /// One-shot guard skipping the next leading prefix/infix separator during suspension replay.
-    ///
-    /// Saved and restored in `UnparseCheckpoint` when rolling back speculative separator writes.
-    pub(crate) skip_next_leading_sep: bool,
-    /// Active measurement-time property suppression mode for `dfdl:valueLength`.
-    ///
-    /// Controls `eff_length_kind`, `eff_text_pad_kind`, `eff_explicit_length_const`,
-    /// and `eff_facets_*` during `measure.rs` scratch unparsing.
-    pub(crate) measure_strip: MeasureStrip,
-    /// Current complex-element nesting depth tracked for `limits.max_nesting_depth`.
-    pub(crate) current_nesting_depth: usize,
     /// Active stack-linked `dfdl:contentLength` / `dfdl:valueLength` frame chain (`AUD2-F03`).
     pub(crate) active_measure: Option<&'a dfdl_expression::context::MeasureEvalFrame<'a>>,
-    /// Document-relative base bit offset added when recording `unparsed_start_bits` inside
-    /// isolated sub-unparsers (such as `dfdlx:layer` scratch writers) (`AUD-013`).
-    pub(crate) start_bit_base_offset: usize,
 }
 
 /// Borrows the schema term's namespace URI when it matches the infoset element's namespace,
@@ -488,7 +543,14 @@ impl<'a> UnparserEngine<'a> {
         schema: &'a S,
         writer: &'a mut BitWriter<BS>,
     ) -> Self {
-        let schema = schema.as_ref();
+        Self::from_dyn_writer(schema.as_ref(), writer)
+    }
+
+    /// Constructs an `UnparserEngine` over an already type-erased `BitWriter<dyn ByteSink>`.
+    pub(crate) fn from_dyn_writer(
+        schema: &'a SemanticSchema,
+        writer: &'a mut BitWriter<dyn ByteSink + 'a>,
+    ) -> Self {
         // Initialize all traversal stacks, undo logs, and telemetry counters to clean defaults.
         Self {
             core: dfdl_kernel::shared::runtime::RuntimeCore::new(schema),
@@ -497,7 +559,6 @@ impl<'a> UnparserEngine<'a> {
             base_path: dfdl_core::types::InfosetPath::root(),
             current_path: dfdl_core::types::InfosetPath::root(),
             path_stack: Vec::new(),
-            suppress_stop_value_side_effects: false,
             child_cursor: 0,
             active_delimiters: Vec::new(),
             current_namespaces: &[],
@@ -506,17 +567,21 @@ impl<'a> UnparserEngine<'a> {
             raw_stop_bytes_override: None,
             content_length_cache: core::cell::RefCell::new(alloc::collections::BTreeMap::new()),
             dynamic_overrides: DynamicUnparseOverrides::default(),
-            measuring_length: false,
-            suspension_replay_budget: dfdl_core::limits::ResourceLimits::default()
-                .max_suspension_replays,
-            sequence_depth: 0,
+            control: UnparseControlState::default(),
             debug_trace: false,
-            skip_next_leading_sep: false,
-            measure_strip: MeasureStrip::None,
-            current_nesting_depth: 0,
             active_measure: None,
-            start_bit_base_offset: 0,
         }
+    }
+
+    /// Copies [`UnparseControlState`] and `debug_trace` exhaustively onto a sub-unparser (`P2`).
+    #[inline]
+    pub(crate) fn copy_control_to(&self, dst: &mut UnparserEngine<'_>, reset_skip_sep: bool) {
+        dst.control = if reset_skip_sep {
+            self.control.fork_isolated()
+        } else {
+            self.control
+        };
+        dst.debug_trace = self.debug_trace;
     }
 
     /// Configures runtime safety limits enforced by this unparser engine (builder form).
@@ -526,7 +591,7 @@ impl<'a> UnparserEngine<'a> {
     #[inline]
     #[must_use]
     pub fn with_limits(mut self, limits: dfdl_core::limits::ResourceLimits) -> Self {
-        self.suspension_replay_budget = limits.max_suspension_replays;
+        self.control.suspension_replay_budget = limits.max_suspension_replays;
         self.core.limits = limits;
         self
     }
@@ -534,7 +599,7 @@ impl<'a> UnparserEngine<'a> {
     /// Replaces the runtime safety limits enforced by this unparser engine in place.
     #[inline]
     pub fn set_limits(&mut self, limits: dfdl_core::limits::ResourceLimits) {
-        self.suspension_replay_budget = limits.max_suspension_replays;
+        self.control.suspension_replay_budget = limits.max_suspension_replays;
         self.core.limits = limits;
     }
 
@@ -913,7 +978,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225) (`dfdl:valueLength`)
     #[inline]
     pub(crate) fn eff_length_kind(&self, term: &SemanticTerm) -> LengthKind {
-        match self.measure_strip {
+        match self.control.measure_strip {
             MeasureStrip::None | MeasureStrip::Text { keep_len: true } => term.framing.length_kind,
             MeasureStrip::Text { keep_len: false } => LengthKind::Delimited,
             MeasureStrip::HexBinary => {
@@ -945,7 +1010,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225) (`dfdl:valueLength`)
     #[inline]
     pub(crate) fn eff_text_pad_kind(&self, term: &SemanticTerm) -> TextPadKind {
-        match self.measure_strip {
+        match self.control.measure_strip {
             MeasureStrip::Text { .. } => TextPadKind::None,
             MeasureStrip::None | MeasureStrip::HexBinary => term.framing.text_pad_kind,
         }
@@ -969,7 +1034,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225) (`dfdl:valueLength`)
     #[inline]
     pub(crate) fn eff_explicit_length_const(&self, term: &SemanticTerm) -> Option<usize> {
-        match self.measure_strip {
+        match self.control.measure_strip {
             MeasureStrip::Text { keep_len: false } | MeasureStrip::HexBinary => None,
             MeasureStrip::None | MeasureStrip::Text { keep_len: true } => {
                 term.framing.explicit_length
@@ -995,7 +1060,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225) (`dfdl:valueLength`)
     #[inline]
     pub(crate) fn eff_facets_min_length(&self, term: &SemanticTerm) -> Option<usize> {
-        match self.measure_strip {
+        match self.control.measure_strip {
             MeasureStrip::HexBinary => None,
             _ => term.facets().and_then(|f| f.min_length),
         }
@@ -1019,7 +1084,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225) (`dfdl:valueLength`)
     #[inline]
     pub(crate) fn eff_facets_length(&self, term: &SemanticTerm) -> Option<usize> {
-        match self.measure_strip {
+        match self.control.measure_strip {
             MeasureStrip::HexBinary => None,
             _ => term.facets().and_then(|f| f.length),
         }
@@ -1425,7 +1490,7 @@ impl<'a> UnparserEngine<'a> {
             // Vector lengths suffice because diagnostics are strictly append-only.
             val_err_len: self.core.diagnostics.errors.len(),
             warn_len: self.core.diagnostics.warnings.len(),
-            skip_next_leading_sep: self.skip_next_leading_sep,
+            skip_next_leading_sep: self.control.skip_next_leading_sep,
         }
     }
 
@@ -1456,7 +1521,7 @@ impl<'a> UnparserEngine<'a> {
         // Rewind the bitstream writer and separator suppression flag only when requested.
         if rollback_writer {
             self.writer.rollback(cp.writer_cp)?;
-            self.skip_next_leading_sep = cp.skip_next_leading_sep;
+            self.control.skip_next_leading_sep = cp.skip_next_leading_sep;
         }
         // Roll back variable map mutations only if a cloned map and checkpoint both exist.
         if let (Some(ref mut vm), Some(vcp)) = (&mut self.core.active_variable_map, cp.vmap_cp) {
@@ -1632,12 +1697,54 @@ impl<'a> UnparserEngine<'a> {
     /// # Errors
     ///
     /// Propagates unparse errors or returns the first `DFDLErrorKind::Validation` error.
+    #[inline]
     pub fn unparse_document(&mut self, doc: &'a InfosetDocument) -> DFDLResult<()> {
         let (_, mut val_errs) = self.unparse_document_with_diagnostics(doc)?;
         // Surface the earliest validation failure when caller requested strict error return.
         if !val_errs.is_empty() {
             let first_val_err = val_errs.remove(0);
             return Err(first_val_err);
+        }
+        Ok(())
+    }
+
+    /// Streams events from any [`dfdl_core::infoset::InfosetSource`] (such as `InfosetArenaSource`
+    /// or `InfosetTreeSource`) and unparses into `self.writer`, returning `(written_bits, diagnostics)`.
+    pub fn unparse_from_source_with_diagnostics<S: dfdl_core::infoset::InfosetSource>(
+        &mut self,
+        source: &mut S,
+    ) -> DFDLResult<(usize, Vec<DFDLError>)> {
+        use dfdl_core::infoset::{InfosetBuilder, InfosetEventSink};
+
+        let mut builder = InfosetBuilder::with_limits(self.core.limits);
+        while let Some(ev) = source.next_event()? {
+            builder.push_event(ev)?;
+        }
+        let doc = builder.take_document()?;
+
+        let ctrl = self.control.fork_isolated();
+        let dbg = self.debug_trace;
+        let mut sub = UnparserEngine::from_dyn_writer(self.core.schema, &mut *self.writer);
+        sub.core = self.core.fork_for_subengine(false, false);
+        sub.control = ctrl;
+        sub.debug_trace = dbg;
+        sub.core.active_variable_map = self.core.active_variable_map.take();
+        let res = sub.unparse_document_with_diagnostics(&doc);
+        self.core.merge_subengine(sub.core, false);
+        res
+    }
+
+    /// Streams events from any [`dfdl_core::infoset::InfosetSource`] and unparses into
+    /// `self.writer`, failing on the first validation diagnostic when `ValidationMode != Off`.
+    pub fn unparse_from_source<S: dfdl_core::infoset::InfosetSource>(
+        &mut self,
+        source: &mut S,
+    ) -> DFDLResult<()> {
+        let (_, mut val_errs) = self.unparse_from_source_with_diagnostics(source)?;
+        if self.core.validation_mode != dfdl_core::kernel::ValidationMode::Off
+            && !val_errs.is_empty()
+        {
+            return Err(val_errs.remove(0));
         }
         Ok(())
     }
@@ -1733,7 +1840,7 @@ impl<'a> UnparserEngine<'a> {
 
         // Run body in an inner closure so NVI pops reliably on both Ok and Err paths.
         let is_root_choice =
-            self.sequence_depth == 0 && matches!(&term.kind, SemanticTermKind::Choice(_));
+            self.control.sequence_depth == 0 && matches!(&term.kind, SemanticTermKind::Choice(_));
         let outer_res: DFDLResult<()> = (|| {
             // Capture enclosing bit order for byte-aligned restoration upon model-group exit.
             let outer_saved_bit_order = self.writer.bit_order();
@@ -2336,7 +2443,7 @@ impl<'a> UnparserEngine<'a> {
         sub_unparser.current_path = self.current_path.clone();
         sub_unparser.path_stack = self.path_stack.clone();
         sub_unparser.current_namespaces = self.current_namespaces;
-        sub_unparser.suppress_stop_value_side_effects = self.suppress_stop_value_side_effects;
+        self.copy_control_to(&mut sub_unparser, true);
         sub_unparser
             .ovc_values
             .replace_map(self.ovc_values.clone_map());
@@ -2347,15 +2454,10 @@ impl<'a> UnparserEngine<'a> {
         // Carry parent child cursor and dynamic overrides into the layer body.
         sub_unparser.child_cursor = self.child_cursor;
         sub_unparser.dynamic_overrides = self.dynamic_overrides.clone();
-        sub_unparser.measuring_length = self.measuring_length;
-        sub_unparser.sequence_depth = self.sequence_depth;
-        sub_unparser.debug_trace = self.debug_trace;
-        sub_unparser.measure_strip = self.measure_strip;
-        sub_unparser.suspension_replay_budget = self.suspension_replay_budget;
-        sub_unparser.current_nesting_depth = self.current_nesting_depth;
         sub_unparser.active_measure = self.active_measure;
         // Translate child start-bit anchors into document-relative coordinates (`AUD-013`).
-        sub_unparser.start_bit_base_offset = self
+        sub_unparser.control.start_bit_base_offset = self
+            .control
             .start_bit_base_offset
             .saturating_add(self.writer.position().0);
 
@@ -2374,7 +2476,7 @@ impl<'a> UnparserEngine<'a> {
             }
         }
         // Propagate remaining suspension replay budget back from layer body (`AUD-16`).
-        self.suspension_replay_budget = sub_unparser.suspension_replay_budget;
+        self.control.suspension_replay_budget = sub_unparser.control.suspension_replay_budget;
 
         // Capture exact payload bit length before flushing trailing bits, then transform & emit.
         // Passing `bit_length` lets bit-aware layers distinguish payload bits from final-byte flush pad.
@@ -2648,7 +2750,7 @@ impl<'a> UnparserEngine<'a> {
         require_no_rep_type: bool,
     ) -> DFDLResult<()> {
         // Short-circuit when validation is disabled or emitting synthetic `stopValue` trailers.
-        if self.suppress_stop_value_side_effects
+        if self.control.suppress_stop_value_side_effects
             || self.core.validation_mode == dfdl_core::kernel::ValidationMode::Off
         {
             return Ok(());
@@ -2989,8 +3091,8 @@ impl<'a> UnparserEngine<'a> {
         // Scope dfdl:newVariableInstance per occurrence before path_stack.push so NVI
         // default expressions observe the enclosing parent element context (§7.7).
         // Suppressed when emitting synthetic `stopValue` array terminators.
-        let has_nvi =
-            !self.suppress_stop_value_side_effects && term.stmt_flags.has_new_variable_instances();
+        let has_nvi = !self.control.suppress_stop_value_side_effects
+            && term.stmt_flags.has_new_variable_instances();
         if has_nvi {
             self.execute_new_variable_instances(term)?;
         }
@@ -3010,7 +3112,7 @@ impl<'a> UnparserEngine<'a> {
                 self.writer
                     .position()
                     .0
-                    .saturating_add(self.start_bit_base_offset),
+                    .saturating_add(self.control.start_bit_base_offset),
             );
             key
         } else {
@@ -3112,7 +3214,7 @@ impl<'a> UnparserEngine<'a> {
                     self.writer
                         .position()
                         .0
-                        .saturating_add(self.start_bit_base_offset),
+                        .saturating_add(self.control.start_bit_base_offset),
                 );
             }
 
@@ -3158,7 +3260,7 @@ impl<'a> UnparserEngine<'a> {
             // Non-OVC elements execute `dfdl:setVariable` statements after unparsing their content
             // (OVC elements execute `setVariable` right after OVC resolution inside `unparse_ovc_element_content`).
             if !has_ovc
-                && !self.suppress_stop_value_side_effects
+                && !self.control.suppress_stop_value_side_effects
                 && term.stmt_flags.has_set_variables()
             {
                 self.execute_set_variables(term)?;
@@ -3264,7 +3366,7 @@ impl<'a> UnparserEngine<'a> {
             }
         }
         // Execute `dfdl:setVariable` annotations attached to the IVC element unless suppressed.
-        if !self.suppress_stop_value_side_effects && term.stmt_flags.has_set_variables() {
+        if !self.control.suppress_stop_value_side_effects && term.stmt_flags.has_set_variables() {
             self.execute_set_variables(term)?;
         }
         Ok(())
@@ -3481,7 +3583,9 @@ impl<'a> UnparserEngine<'a> {
             Err(err) => {
                 let eff_enc = self.eff_encoding(term);
                 // Allow fixed-width OVC placeholders during scratch length measurement.
-                if self.measuring_length && self.has_value_independent_bit_width(term, &eff_enc) {
+                if self.control.measuring_length
+                    && self.has_value_independent_bit_width(term, &eff_enc)
+                {
                     is_measurement_placeholder = true;
                     // Synthesize a zero/empty typed dummy value matching the term's kind;
                     // its exact value does not affect bit width because `has_value_independent_bit_width` holds.
@@ -3590,7 +3694,7 @@ impl<'a> UnparserEngine<'a> {
             let key = self.try_current_infoset_path_key()?;
             self.ovc_values.insert(key, val.clone());
             // Run `dfdl:setVariable` bindings declared to evaluate after OVC resolution.
-            if !self.suppress_stop_value_side_effects {
+            if !self.control.suppress_stop_value_side_effects {
                 self.execute_set_variables_after_ovc(term)?;
             }
             // Validate facets and `fixed` constraints against the computed OVC value.
@@ -4218,5 +4322,74 @@ mod state_substruct_tests {
         ));
         assert_eq!(d.errors.len(), 1);
         assert_eq!(d.errors_dropped, 0);
+    }
+
+    /// Verifies `UnparseControlState::fork_isolated` and `UnparserEngine::copy_control_to`
+    /// propagate every control field plus `debug_trace`, resetting `skip_next_leading_sep` only
+    /// when requested.
+    #[test]
+    fn test_copy_control_to_propagates_all_fields() {
+        use super::{MeasureStrip, UnparseControlState, UnparserEngine};
+        use dfdl_core::io::bitstream::BitWriter;
+        use dfdl_core::io::{BitOrder, ByteOrder, VecByteSink};
+
+        let schema = dfdl_sir::semantic::SemanticSchema::default();
+        let mut w_parent = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut parent = UnparserEngine::new(&schema, &mut w_parent);
+        parent.control = UnparseControlState {
+            suppress_stop_value_side_effects: true,
+            measuring_length: true,
+            suspension_replay_budget: 7,
+            sequence_depth: 3,
+            skip_next_leading_sep: true,
+            measure_strip: MeasureStrip::Text { keep_len: true },
+            current_nesting_depth: 4,
+            start_bit_base_offset: 24,
+        };
+        parent.debug_trace = true;
+
+        let mut w_direct = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut direct_child = UnparserEngine::new(&schema, &mut w_direct);
+        parent.copy_control_to(&mut direct_child, false);
+        assert!(direct_child.control.suppress_stop_value_side_effects);
+        assert!(direct_child.control.measuring_length);
+        assert_eq!(direct_child.control.suspension_replay_budget, 7);
+        assert_eq!(direct_child.control.sequence_depth, 3);
+        assert!(direct_child.control.skip_next_leading_sep);
+        assert_eq!(
+            direct_child.control.measure_strip,
+            MeasureStrip::Text { keep_len: true }
+        );
+        assert_eq!(direct_child.control.current_nesting_depth, 4);
+        assert_eq!(direct_child.control.start_bit_base_offset, 24);
+        assert!(direct_child.debug_trace);
+
+        let mut w_iso = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut iso_child = UnparserEngine::new(&schema, &mut w_iso);
+        parent.copy_control_to(&mut iso_child, true);
+        assert!(iso_child.control.suppress_stop_value_side_effects);
+        assert!(iso_child.control.measuring_length);
+        assert_eq!(iso_child.control.suspension_replay_budget, 7);
+        assert_eq!(iso_child.control.sequence_depth, 3);
+        assert!(!iso_child.control.skip_next_leading_sep);
+        assert_eq!(
+            iso_child.control.measure_strip,
+            MeasureStrip::Text { keep_len: true }
+        );
+        assert_eq!(iso_child.control.current_nesting_depth, 4);
+        assert_eq!(iso_child.control.start_bit_base_offset, 24);
+        assert!(iso_child.debug_trace);
     }
 }

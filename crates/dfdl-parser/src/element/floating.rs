@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 
 use super::super::{ParserEngine, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_sir::semantic::{SemanticTerm, SemanticTermKind, SequencePlan};
 use dfdl_sir::types::{OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy};
 
@@ -68,7 +68,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         seq_term: &SemanticTerm,
         seq: &SequencePlan,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         sep_opts: UnorderedSeqSepOpts<'_>,
     ) -> DFDLResult<()> {
         let all_represented_floating = seq
@@ -109,7 +109,7 @@ impl<'a> ParserEngine<'a> {
         };
 
         // Save caller's sibling context so nested fixed members receive accurate delimiter cues.
-        let prev_following_sibling = self.has_following_enclosing_sibling;
+        let prev_following_sibling = self.frame_flags.has_following_enclosing_sibling;
 
         // Parse each represented non-floating member strictly in schema order, draining any
         // intervening floating occurrences before it.
@@ -125,7 +125,7 @@ impl<'a> ParserEngine<'a> {
                 ));
             };
             let is_last_member = !member.has_following_rep_in_seq && floating_indices.is_empty();
-            self.has_following_enclosing_sibling = prev_following_sibling
+            self.frame_flags.has_following_enclosing_sibling = prev_following_sibling
                 || member.has_following_rep_in_seq
                 || !floating_indices.is_empty();
             let member_res = self.parse_element_with_separators(
@@ -144,7 +144,7 @@ impl<'a> ParserEngine<'a> {
                 },
             );
             if member_res.is_err() {
-                self.has_following_enclosing_sibling = prev_following_sibling;
+                self.frame_flags.has_following_enclosing_sibling = prev_following_sibling;
             }
             let (occurrences_parsed, _slots) = member_res?;
             if let Some(c) = counts.get_mut(idx) {
@@ -152,7 +152,7 @@ impl<'a> ParserEngine<'a> {
             }
             total_element_count = total_element_count.saturating_add(occurrences_parsed);
         }
-        self.has_following_enclosing_sibling = prev_following_sibling;
+        self.frame_flags.has_following_enclosing_sibling = prev_following_sibling;
 
         // Drain any floating occurrences trailing after the last fixed member.
         self.drain_floating_members(drain_ctx, &mut counts, &mut total_element_count, builder)?;
@@ -165,7 +165,7 @@ impl<'a> ParserEngine<'a> {
                     && !self.peek_any_in_scope_terminator()
                     && self.peek_literal_delimiter(sep)
                 {
-                    let allow_outer_sep = self.has_following_enclosing_sibling
+                    let allow_outer_sep = self.frame_flags.has_following_enclosing_sibling
                         && sep_pos != SeparatorPosition::Postfix
                         && self.peek_outer_in_scope_delimiter(outer_delims_len);
                     if !allow_outer_sep {
@@ -220,7 +220,7 @@ impl<'a> ParserEngine<'a> {
         });
         if !self.reader.is_eof()
             && !self.peek_any_in_scope_terminator()
-            && (!self.has_following_enclosing_sibling || !all_floating_min_satisfied)
+            && (!self.frame_flags.has_following_enclosing_sibling || !all_floating_min_satisfied)
         {
             for &idx in floating_indices {
                 let Some(member) = seq.members.get(idx) else {
@@ -323,7 +323,7 @@ impl<'a> ParserEngine<'a> {
             .iter()
             .map(|qn| (qn.namespace.as_deref(), qn.local_name.as_str()))
             .collect();
-        builder.reorder_children_qname_from(initial_child_count, &schema_name_refs);
+        builder.reorder_children_qname_from(initial_child_count, &schema_name_refs)?;
         Ok(())
     }
 
@@ -334,7 +334,7 @@ impl<'a> ParserEngine<'a> {
         ctx: FloatingDrainCtx<'_>,
         counts: &mut [usize],
         total_element_count: &mut usize,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
     ) -> DFDLResult<()> {
         let FloatingDrainCtx {
             seq_term,

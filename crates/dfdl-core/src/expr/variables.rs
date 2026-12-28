@@ -411,6 +411,9 @@ impl Default for VariableMap {
     }
 }
 
+/// Borrowed lazy variable default expression AST and its in-scope namespace bindings.
+pub type LazyDefaultEvalExpr<'a> = (&'a crate::expr::ExprAst, &'a [(String, String)]);
+
 impl VariableMap {
     /// Constructs a new `VariableMap` pre-populated with the four standard DFDL predefined
     /// variables (`dfdl:encoding`, `dfdl:byteOrder`, `dfdl:binaryFloatRep`, and
@@ -1813,12 +1816,11 @@ impl VariableMap {
     ///
     /// Returns `Ok(Some((ast, ns)))` after transitioning the active frame to `Evaluating`.
     /// Callers must finalize with [`Self::commit_lazy_default_read`] or [`Self::abort_lazy_default_eval`].
-    #[allow(clippy::type_complexity)]
     pub fn begin_lazy_default_eval(
         &self,
         var_idx: usize,
         is_parsing: bool,
-    ) -> DFDLResult<Option<(&crate::expr::ExprAst, &[(String, String)])>> {
+    ) -> DFDLResult<Option<LazyDefaultEvalExpr<'_>>> {
         let Some(var) = self.variables.get(var_idx) else {
             return Ok(None);
         };

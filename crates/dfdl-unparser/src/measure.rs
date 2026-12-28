@@ -810,7 +810,7 @@ fn measure_element_content_core(
     // Propagate caller `ResourceLimits` and nesting depth into measurement sub-engine (`AUD-H08`, `AUD2-F03`).
     if let Some(lim) = limits {
         unparser.core.limits = lim;
-        unparser.suspension_replay_budget = lim.max_suspension_replays;
+        unparser.control.suspension_replay_budget = lim.max_suspension_replays;
     }
     let next_depth = nesting_depth.saturating_add(1);
     if !unparser.core.limits.check_nesting(next_depth) {
@@ -819,10 +819,10 @@ fn measure_element_content_core(
             "Implementation Limit: nesting depth exceeded during content length measurement",
         ));
     }
-    unparser.current_nesting_depth = next_depth;
+    unparser.control.current_nesting_depth = next_depth;
     unparser.active_measure = Some(&measure_frame);
     // Mark engine as speculative measurement so side effects (e.g., variable set) stay isolated.
-    unparser.measuring_length = true;
+    unparser.control.measuring_length = true;
     // Wire custom extension function and layer transform registries into the engine.
     unparser.core.function_registry = function_registry;
     unparser.core.layer_registry = layer_registry;
@@ -899,7 +899,10 @@ fn measure_element_content_core(
                     let mut meas_ctx = dfdl_expression::context::ExprContext::new(doc, path, &[])
                         .with_content_length_measurer(&UNPARSER_CONTENT_MEASURER)
                         .with_active_measure(Some(&measure_frame))
-                        .with_limits_and_depth(unparser.core.limits, unparser.current_nesting_depth)
+                        .with_limits_and_depth(
+                            unparser.core.limits,
+                            unparser.control.current_nesting_depth,
+                        )
                         .with_disallow_extensions(schema.disallow_extensions())
                         .with_truncate_datetime_to_millis(schema.truncate_datetime_to_millis());
                     // Provide compiled schema metadata for path resolution and type coercion.
@@ -946,7 +949,7 @@ fn measure_element_content_core(
                 // `truncateSpecifiedLengthString` is enabled (DFDL §13.7, §18.5.3).
                 // Note: `xs:string` under an inherited `Representation::Binary` still formats as text
                 // and therefore enters this text-stripping branch.
-                unparser.measure_strip = super::MeasureStrip::None;
+                unparser.control.measure_strip = super::MeasureStrip::None;
                 if !include_element_unused
                     && (term.framing.representation == Representation::Text
                         || st == dfdl_core::infoset::DfdlSimpleType::String)
@@ -1036,12 +1039,12 @@ fn measure_element_content_core(
                             }
                         }
                     }
-                    unparser.measure_strip = super::MeasureStrip::Text { keep_len };
+                    unparser.control.measure_strip = super::MeasureStrip::Text { keep_len };
                 } else if !include_element_unused
                     && st == dfdl_core::infoset::DfdlSimpleType::HexBinary
                 {
                     // Strip trailing fill bytes from `xs:hexBinary` under `dfdl:valueLength`.
-                    unparser.measure_strip = super::MeasureStrip::HexBinary;
+                    unparser.control.measure_strip = super::MeasureStrip::HexBinary;
                 }
                 // Unwrap `RepType` codec plans so measurement uses the physical wire representation plan.
                 // Logical-to-wire `dfdlx:repType` conversion produces a value already in wire form or
@@ -1074,12 +1077,12 @@ fn measure_element_content_core(
                     {
                         let is_lit_char = nil_plan.nil_kind == NilKind::LiteralCharacter;
                         // Preserve `LiteralCharacter` nil fill width even during `dfdl:valueLength`.
-                        let prev_strip = unparser.measure_strip;
+                        let prev_strip = unparser.control.measure_strip;
                         if is_lit_char {
-                            unparser.measure_strip = super::MeasureStrip::None;
+                            unparser.control.measure_strip = super::MeasureStrip::None;
                         }
                         let nil_res = unparser.unparse_nil_payload_for_term(term, nil_plan);
-                        unparser.measure_strip = prev_strip;
+                        unparser.control.measure_strip = prev_strip;
                         nil_res?;
                     } else {
                         // A nilled element without a compiled `nilValue` violates schema definitions.
@@ -1153,7 +1156,7 @@ fn measure_element_content_core(
                     }
                 }
                 // Reset `measure_strip` before returning so state never leaks across calls.
-                unparser.measure_strip = super::MeasureStrip::None;
+                unparser.control.measure_strip = super::MeasureStrip::None;
                 Ok(enc)
             }
             SemanticTermKind::ComplexElement { child_id, .. } => {
@@ -1166,14 +1169,15 @@ fn measure_element_content_core(
                         .nil_plan(schema)
                         .filter(|n| !matches!(n.spec, dfdl_sir::semantic::CompiledNilSpec::Absent))
                     {
-                        let prev_strip = unparser.measure_strip;
+                        let prev_strip = unparser.control.measure_strip;
                         // Strip padding around `LiteralValue` nil indicators for `dfdl:valueLength`.
                         if !include_element_unused && nil_plan.nil_kind == NilKind::LiteralValue {
-                            unparser.measure_strip = super::MeasureStrip::Text { keep_len: false };
+                            unparser.control.measure_strip =
+                                super::MeasureStrip::Text { keep_len: false };
                         }
                         let nil_res = unparser.unparse_nil_payload_for_term(term, nil_plan);
                         // Restore prior `measure_strip` regardless of nil serialization outcome.
-                        unparser.measure_strip = prev_strip;
+                        unparser.control.measure_strip = prev_strip;
                         nil_res?;
                     } else {
                         // Missing `nilValue` on a nilled complex element is an unparse error.

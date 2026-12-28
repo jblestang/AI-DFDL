@@ -50,7 +50,7 @@ impl<'a> UnparserEngine<'a> {
         outer_saved_bit_order: dfdl_core::io::traits::BitOrder,
     ) -> DFDLResult<()> {
         let framing = &term.framing;
-        if self.sequence_depth > 0 {
+        if self.control.sequence_depth > 0 {
             self.emit_term_delimiter(term, "initiator", framing.initiator)?;
             self.unparse_choice_term(term, choice, parent_elem)?;
             return self.apply_right_framing(framing, term, true, outer_saved_bit_order);
@@ -108,13 +108,14 @@ impl<'a> UnparserEngine<'a> {
         }
         self.content_length_cache.borrow_mut().clear();
 
-        if self.suspension_replay_budget == 0 {
+        if self.control.suspension_replay_budget == 0 {
             return Err(DFDLError::limit_static(
                 dfdl_core::LimitKind::SuspensionReplays,
                 "Implementation Limit: unparser suspension replay budget exceeded",
             ));
         }
-        self.suspension_replay_budget = self.suspension_replay_budget.saturating_sub(1);
+        self.control.suspension_replay_budget =
+            self.control.suspension_replay_budget.saturating_sub(1);
 
         let mut carry_ovc = start_ovc;
         let mut carry_bits = start_bits;

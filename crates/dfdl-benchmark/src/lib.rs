@@ -10,8 +10,8 @@
 //! 1. Embedded FakeTDL XSD schemas in [`schemas`] are resolved in-memory via [`resolve_faketdl_schema`].
 //! 2. [`compile_faketdl_schema`] compiles the schema graph into a [`SemanticSchema`] rooted at
 //!    either `fakeTDL` (single 64-byte message) or `fakeTDLFile` (sequence of messages).
-//! 3. [`parse_faketdl`] and [`unparse_faketdl`] drive [`ParserEngine`] and [`UnparserEngine`] over
-//!    MSB-first, big-endian [`BitReader`] / [`BitWriter`] streams.
+//! 3. [`parse_faketdl`] and [`unparse_faketdl`] drive [`dfdl_parser::parse_document`] and
+//!    [`dfdl_unparser::unparse_document`] over MSB-first, big-endian [`BitReader`] / [`BitWriter`] streams.
 //! 4. [`validate_infoset`] parses reference XML infosets via [`parse_xml_infoset`] and checks
 //!    structural, nil-state, and numeric equivalence via [`compare_infoset_elements`].
 //! 5. [`benchmark_op`] and [`benchmark_fallible_op`] collect warmup-excluded latency percentiles
@@ -53,10 +53,8 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::types::QName;
-use dfdl_parser::ParserEngine;
 use dfdl_schema::SchemaCompiler;
 use dfdl_sir::SemanticSchema;
-use dfdl_unparser::UnparserEngine;
 use dfdl_xml::{XmlEvent, XmlReader};
 
 /// Hand-written native Rust encoder and decoder for FakeTDL messages.
@@ -197,7 +195,7 @@ pub fn compile_faketdl_schema(root_element: &str) -> DFDLResult<SemanticSchema> 
     )
 }
 
-/// Parses a binary FakeTDL byte buffer into an [`InfosetDocument`] using [`ParserEngine`].
+/// Parses a binary FakeTDL byte buffer into an [`InfosetDocument`] using [`dfdl_parser::parse_document`].
 ///
 /// Configures the underlying [`BitReader`] in `MostSignificantBitFirst` bit order and
 /// `BigEndian` byte order to match the FakeTDL wire specification.
@@ -226,13 +224,11 @@ pub fn parse_faketdl(schema: &SemanticSchema, data: &[u8]) -> DFDLResult<Infoset
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    // Execute the compiled DFDL parser engine from the schema's root element.
-    // Returns the complete InfosetDocument tree or the first fatal processing error.
-    let mut parser = ParserEngine::new(schema, &mut reader);
-    parser.parse_document()
+    // Execute the general parser engine via the convenience free function.
+    dfdl_parser::parse_document(schema, &mut reader)
 }
 
-/// Unparses an [`InfosetDocument`] back into raw FakeTDL bytes using [`UnparserEngine`].
+/// Unparses an [`InfosetDocument`] back into raw FakeTDL bytes using [`dfdl_unparser::unparse_document`].
 ///
 /// Pre-allocates a 64-byte [`VecByteSink`] (matching a single FakeTDL message frame) and writes
 /// bits in `MostSignificantBitFirst` bit order and `BigEndian` byte order.
@@ -260,10 +256,8 @@ pub fn unparse_faketdl(schema: &SemanticSchema, doc: &InfosetDocument) -> DFDLRe
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    // Serialize the infoset into the bitstream and extract the resulting byte vector.
-    // Any unparse failure (e.g. missing required element or suspension error) aborts early.
-    let mut unparser = UnparserEngine::new(schema, &mut writer);
-    unparser.unparse_document(doc)?;
+    // Execute the general unparser engine via the convenience free function.
+    dfdl_unparser::unparse_document(schema, &mut writer, doc)?;
     let bytes = writer.into_sink().into_vec();
     Ok(bytes)
 }
@@ -1704,5 +1698,334 @@ mod tests {
         assert!(!diag_f.1.is_empty());
         assert_eq!(diag_f.0, diag_g.0);
         assert_eq!(diag_f.1.len(), diag_g.1.len());
+    }
+
+    #[test]
+    fn test_direct_free_parse_unparse_document_parity() {
+        use dfdl_parser::ParserEngine;
+        use dfdl_unparser::UnparserEngine;
+
+        let workloads = workloads::build_all_workloads().expect("build workloads");
+        for label in [
+            "W1 Fixed Binary (64B Track)",
+            "W2a Repeated Multi-Msg (192B)",
+            "W3 Delimited Text CSV (85B)",
+        ] {
+            let w = workloads
+                .iter()
+                .find(|w| w.label == label)
+                .expect("workload exists");
+            let mut rf = BitReader::new(
+                SliceByteSource::new(&w.input),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let doc_free = dfdl_parser::parse_document(&w.schema, &mut rf).expect("free parse");
+
+            let mut re = BitReader::new(
+                SliceByteSource::new(&w.input),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let doc_eng = ParserEngine::new(&w.schema, &mut re)
+                .with_force_general_exec(true)
+                .parse_document()
+                .expect("engine parse");
+            assert_eq!(doc_free, doc_eng, "infoset parity mismatch for {label}");
+
+            let mut wf = BitWriter::new(
+                VecByteSink::with_capacity(w.input.len()),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            dfdl_unparser::unparse_document(&w.schema, &mut wf, &doc_free).expect("free unparse");
+            assert_eq!(
+                wf.into_sink().into_vec(),
+                w.input,
+                "free unparse roundtrip mismatch for {label}"
+            );
+
+            let mut we = BitWriter::new(
+                VecByteSink::with_capacity(w.input.len()),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            UnparserEngine::new(&w.schema, &mut we)
+                .with_force_general_exec(true)
+                .unparse_document(&doc_eng)
+                .expect("engine unparse");
+            assert_eq!(we.into_sink().into_vec(), w.input);
+        }
+
+        // Error-parity check on truncated W1 payload (checkpoint rollback -> ParserEngine).
+        let w1 = workloads
+            .iter()
+            .find(|w| w.label == "W1 Fixed Binary (64B Track)")
+            .expect("W1 exists");
+        let truncated = w1.input.get(..12).expect("W1 input length >= 12");
+        let mut rf = BitReader::new(
+            SliceByteSource::new(truncated),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let err_free = dfdl_parser::parse_document(&w1.schema, &mut rf).expect_err("truncated");
+        let mut re = BitReader::new(
+            SliceByteSource::new(truncated),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let err_eng = ParserEngine::new(&w1.schema, &mut re)
+            .with_force_general_exec(true)
+            .parse_document()
+            .expect_err("truncated");
+        assert_eq!(err_free.kind, err_eng.kind);
+        assert_eq!(err_free.message, err_eng.message);
+    }
+
+    #[test]
+    fn test_faketdl_pivot_mediation_and_frame_plan_parity() {
+        use dfdl_core::infoset::{ArenaElementState, ArenaValue};
+        use dfdl_parser::ParserEngine;
+
+        let msg_schema = compile_faketdl_schema("fakeTDL").expect("compile fakeTDL");
+        let file_schema = compile_faketdl_schema("fakeTDLFile").expect("compile fakeTDLFile");
+
+        let msg_plan = msg_schema.direct_frame_plan().expect("fakeTDL frame plan");
+        assert_eq!(msg_plan.frame_bytes, Some(64));
+        assert_eq!(msg_plan.fill_byte, b'X');
+        assert!(msg_plan.all_branches_covered);
+        assert!(msg_plan.frame_repeat.is_none());
+        assert_eq!(msg_plan.branches.len(), 3);
+
+        let file_plan = file_schema
+            .direct_frame_plan()
+            .expect("fakeTDLFile frame plan");
+        assert_eq!(file_plan.frame_bytes, Some(64));
+        assert!(file_plan.all_branches_covered);
+        assert_eq!(file_plan.branches.len(), 3);
+        assert!(file_plan.frame_repeat.is_some());
+
+        // 1. Single-frame Track parse parity (incl. `location`).
+        let mut arena_src = InfosetArena::with_capacity(32, 256);
+        let mut r_fast = BitReader::new(
+            SliceByteSource::new(data::TEST_MSG_01_DAT),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_parser::parse_into_arena(&msg_schema, &mut r_fast, &mut arena_src)
+            .expect("fast parse fakeTDL");
+
+        let mut r_gen = BitReader::new(
+            SliceByteSource::new(data::TEST_MSG_01_DAT),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc_gen = ParserEngine::new(&msg_schema, &mut r_gen)
+            .with_force_general_exec(true)
+            .parse_document()
+            .expect("general parse fakeTDL");
+        assert_eq!(arena_src.to_document().expect("to_doc"), doc_gen);
+
+        // Unparse unmodified Track byte-for-byte.
+        let mut w_orig = BitWriter::new(
+            VecByteSink::with_capacity(64),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_unparser::unparse_arena(&msg_schema, &mut w_orig, &arena_src)
+            .expect("fast unparse fakeTDL");
+        assert_eq!(w_orig.into_sink().into_vec(), data::TEST_MSG_01_DAT);
+
+        // 2. Zero-InfosetDocument pivot mediation: mutate `source` + `speed`, copy to 2nd arena, unparse.
+        let root_id = arena_src.root().expect("root");
+        let (track_id, _) = arena_src
+            .find_child_by_name(root_id, &QName::local("track"))
+            .expect("track child");
+        let (source_id, _) = arena_src
+            .find_child_by_name(track_id, &QName::local("source"))
+            .expect("source child");
+        let (speed_id, _) = arena_src
+            .find_child_by_name(track_id, &QName::local("speed"))
+            .expect("speed child");
+        arena_src
+            .set_str_value(source_id, "GW901")
+            .expect("mutate source");
+        arena_src
+            .set_scalar_value(speed_id, ArenaValue::UnsignedShort(450))
+            .expect("mutate speed");
+
+        let mut arena_dst = InfosetArena::with_capacity(32, 256);
+        arena_dst
+            .bind_schema_names(msg_schema.schema_uid(), msg_schema.term_slot_count(), |i| {
+                msg_schema.term_qname(i)
+            })
+            .expect("bind dst schema");
+        arena_src
+            .copy_subtree_into(root_id, &mut arena_dst)
+            .expect("copy subtree");
+
+        let mut w_mod = BitWriter::new(
+            VecByteSink::with_capacity(64),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_unparser::unparse_arena(&msg_schema, &mut w_mod, &arena_dst)
+            .expect("unparse mediated frame");
+        let modified_wire = w_mod.into_sink().into_vec();
+        assert_eq!(modified_wire.len(), 64);
+
+        // Verify via general parser (`force_general_exec = true`).
+        let mut r_verify = BitReader::new(
+            SliceByteSource::new(&modified_wire),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc_verify = ParserEngine::new(&msg_schema, &mut r_verify)
+            .with_force_general_exec(true)
+            .parse_document()
+            .expect("verify mediated wire");
+        let expected_doc = arena_src.to_document().expect("src doc");
+        assert_eq!(doc_verify, expected_doc);
+        let dst_root = arena_dst.root().expect("dst root");
+        let (dst_track, _) = arena_dst
+            .find_child_by_name(dst_root, &QName::local("track"))
+            .expect("dst track");
+        let (_, dst_speed) = arena_dst
+            .find_child_by_name(dst_track, &QName::local("speed"))
+            .expect("dst speed");
+        assert_eq!(
+            dst_speed.state,
+            ArenaElementState::Value(ArenaValue::UnsignedShort(450))
+        );
+
+        // 3. Multi-frame `fakeTDLFile` (Track + Identity + Ack) parity and exact roundtrip.
+        let mut file_arena = InfosetArena::with_capacity(128, 512);
+        let mut rf_fast = BitReader::new(
+            SliceByteSource::new(data::TEST_FILE_01_DAT),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_parser::parse_into_arena(&file_schema, &mut rf_fast, &mut file_arena)
+            .expect("fast parse fakeTDLFile");
+
+        let mut rf_gen = BitReader::new(
+            SliceByteSource::new(data::TEST_FILE_01_DAT),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let file_doc_gen = ParserEngine::new(&file_schema, &mut rf_gen)
+            .with_force_general_exec(true)
+            .parse_document()
+            .expect("general parse fakeTDLFile");
+        assert_eq!(file_arena.to_document().expect("file to_doc"), file_doc_gen);
+
+        let mut wf = BitWriter::new(
+            VecByteSink::with_capacity(192),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_unparser::unparse_arena(&file_schema, &mut wf, &file_arena)
+            .expect("fast unparse fakeTDLFile");
+        assert_eq!(wf.into_sink().into_vec(), data::TEST_FILE_01_DAT);
+
+        // 3b. Mediating an `ack` frame: unlink one `item` and verify OVC `fn:count(../item)` recomputes.
+        let file_root = file_arena.root().expect("file root");
+        let ack_frame = file_arena
+            .children(file_root)
+            .find_map(|(cid, _)| {
+                file_arena
+                    .find_child_by_name(cid, &QName::local("ack"))
+                    .map(|(ack_id, _)| ack_id)
+            })
+            .expect("ack branch in test_file_01");
+        let (ack_id_elem, _) = file_arena
+            .find_child_by_name(ack_frame, &QName::local("ackID"))
+            .expect("ackID container");
+        let items: Vec<_> = file_arena
+            .children(ack_id_elem)
+            .filter(|(_, n)| {
+                file_arena
+                    .node_name(n)
+                    .is_some_and(|qn| qn.local_name == "item")
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if items.len() >= 2 {
+            let last_item = *items.last().expect("last item");
+            file_arena
+                .unlink_child(ack_id_elem, last_item)
+                .expect("unlink last ack item");
+            let mut wf_ack = BitWriter::new(
+                VecByteSink::with_capacity(192),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            dfdl_unparser::unparse_arena(&file_schema, &mut wf_ack, &file_arena)
+                .expect("unparse mediated ack");
+            let ack_wire = wf_ack.into_sink().into_vec();
+            assert_eq!(ack_wire.len(), 192);
+            // Byte offset 128 ('A' frame) + 1 ('A') + 5 (source) + 3 (sendTime) + 5 (dest) = 142 (2B BE count).
+            let count_be = u16::from_be_bytes([
+                *ack_wire.get(142).expect("count hi"),
+                *ack_wire.get(143).expect("count lo"),
+            ]);
+            assert_eq!(usize::from(count_be), items.len() - 1);
+            let mut rf_ack_gen = BitReader::new(
+                SliceByteSource::new(&ack_wire),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let doc_ack_gen = ParserEngine::new(&file_schema, &mut rf_ack_gen)
+                .with_force_general_exec(true)
+                .parse_document()
+                .expect("re-parse mediated ack with general engine");
+            let mut expected_ack_doc = file_arena.to_document().expect("ack arena doc");
+            // General parser produces the recomputed `count` value.
+            if let Some(root_el) = expected_ack_doc.root.as_mut() {
+                for node in &mut root_el.children {
+                    let InfosetNode::Element(frame_el) = node;
+                    for child in &mut frame_el.children {
+                        let InfosetNode::Element(br) = child;
+                        if br.name.local_name == "ack" {
+                            for c2 in &mut br.children {
+                                let InfosetNode::Element(aid) = c2;
+                                if aid.name.local_name == "ackID" {
+                                    for c3 in &mut aid.children {
+                                        let InfosetNode::Element(ce) = c3;
+                                        if ce.name.local_name == "count" {
+                                            ce.state = ElementState::Value(
+                                                DfdlValue::UnsignedShort(count_be),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(doc_ack_gen, expected_ack_doc);
+        }
+
+        // 4. Negative parity: corrupt BCD nibble in `sendTime` (byte offset 6: `T` + 5B source).
+        let mut bad = data::TEST_MSG_01_DAT.to_vec();
+        *bad.get_mut(6).expect("byte 6") = 0xAB;
+        let mut rb_fast = BitReader::new(
+            SliceByteSource::new(&bad),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let err_fast = dfdl_parser::parse_into_arena(&msg_schema, &mut rb_fast, &mut arena_src)
+            .expect_err("bad bcd fast");
+        let mut rb_gen = BitReader::new(
+            SliceByteSource::new(&bad),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let err_gen = ParserEngine::new(&msg_schema, &mut rb_gen)
+            .with_force_general_exec(true)
+            .parse_document()
+            .expect_err("bad bcd gen");
+        assert_eq!(err_fast.kind, err_gen.kind);
     }
 }

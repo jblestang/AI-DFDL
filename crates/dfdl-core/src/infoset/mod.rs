@@ -2,12 +2,14 @@
 //! alongside `dfdl-core`'s path-aware `InfosetBuilder` and `query` modules.
 
 pub use dfdl_infoset::{arena, calendar, events, iso_calendar, pua, state, value};
+/// Unified streaming parse sink (`ParseInfosetSink`, `NullInfosetSink`, `SinkCheckpoint`).
+pub mod sink;
 /// In-memory Infoset tree (`dfdl_infoset::tree`), `InfosetBuilder`, and `query` navigation.
 pub mod tree;
 
 pub use arena::{
-    ArenaBytesSpan, ArenaCheckpoint, ArenaChildIter, ArenaElementState, ArenaNode, ArenaNodeId,
-    ArenaValue, InfosetArena, ARENA_NONE,
+    ArenaBytesSpan, ArenaCheckpoint, ArenaChildIter, ArenaElementState, ArenaNameId, ArenaNode,
+    ArenaNodeId, ArenaValue, InfosetArena, InfosetArenaSource, ARENA_NONE,
 };
 pub use calendar::{
     BinaryDate, BinaryDateTime, BinaryTime, CalendarDate, CalendarDateTime, CalendarTime,
@@ -15,6 +17,9 @@ pub use calendar::{
 };
 pub use events::{InfosetEvent, InfosetEventSink, InfosetSource};
 pub use pua::{remap_pua_to_raw_chars, remap_pua_to_raw_chars_legacy, remap_raw_chars_to_pua};
+pub use sink::{
+    LastChildSummary, NullInfosetSink, NullSinkCheckpoint, ParseInfosetSink, SinkCheckpoint,
+};
 pub use state::ElementState;
 pub use tree::{
     InfosetBuilder, InfosetBuilderQueryExt, InfosetCheckpoint, InfosetDocument,

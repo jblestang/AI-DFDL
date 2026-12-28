@@ -985,7 +985,6 @@ pub fn match_quarter_wide(s: &str) -> Option<(u32, usize)> {
 
 /// Unit tests for BCP-47 tag normalization, CLDR formatting, and longest-match parsing.
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

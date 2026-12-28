@@ -10,19 +10,18 @@ pub use dfdl_sir::semantic::static_rules::{
 };
 
 #[cfg(test)]
-use dfdl_core::error::DFDLErrorKind;
+use dfdl_core::error::{DFDLErrorKind, DFDLResult};
 #[cfg(test)]
 use dfdl_core::infoset::DfdlSimpleType;
 #[cfg(test)]
 use dfdl_sir::types::{BinaryCalendarRep, LengthKind, LengthUnits};
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_validate_binary_calendar_framing_rules() {
+    fn test_validate_binary_calendar_framing_rules() -> DFDLResult<()> {
         let base = BinaryCalendarFramingInput {
             cal_opt: None,
             cal_rep: BinaryCalendarRep::BinarySeconds,
@@ -52,8 +51,7 @@ mod tests {
                 eff_len_kind: LengthKind::Explicit,
                 explicit_len_opt: Some(8),
                 ..base
-            })
-            .unwrap(),
+            })?,
             None
         );
 
@@ -67,5 +65,6 @@ mod tests {
             })
             .is_err()
         );
+        Ok(())
     }
 }

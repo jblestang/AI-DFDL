@@ -30,7 +30,9 @@ extern crate alloc;
 use alloc::string::String;
 
 use dfdl_core::error::DFDLResult;
-use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetBuilderQueryExt};
+#[cfg(test)]
+use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::{DfdlValue, ParseInfosetSink};
 
 use super::ParserEngine;
 /// Re-exports direction-agnostic delimiter tokenization, character-entity matching,
@@ -60,7 +62,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn evaluate_delimiter_str(
         &mut self,
         delim_str: &str,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<String> {
         self.evaluate_property_str_at_with_namespaces(delim_str, builder, None, None)
     }
@@ -103,7 +105,7 @@ impl<'a> ParserEngine<'a> {
         term: &dfdl_sir::semantic::SemanticTerm,
         prop_name: &'static str,
         static_raw: Option<&'p str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<alloc::borrow::Cow<'p, str>> {
         let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
         // Resolve precompiled runtime expression AST or surface deferred lowering-time SDE (`SIR-01`).
@@ -157,7 +159,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn evaluate_ast_at(
         &mut self,
         ast: &dfdl_core::expr::ast::ExprAst,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
         namespaces: Option<&[(alloc::string::String, alloc::string::String)]>,
     ) -> DFDLResult<String> {
@@ -209,7 +211,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn evaluate_property_str_at_with_namespaces(
         &mut self,
         delim_str: &str,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
         namespaces: Option<&[(alloc::string::String, alloc::string::String)]>,
     ) -> DFDLResult<String> {

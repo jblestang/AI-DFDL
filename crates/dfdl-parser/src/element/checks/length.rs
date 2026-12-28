@@ -46,8 +46,7 @@ use alloc::vec::Vec;
 
 use super::super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::infoset::InfosetBuilder;
-use dfdl_core::infoset::InfosetBuilderQueryExt;
+use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_core::util::try_push;
 use dfdl_sir::semantic::{ExprOrigin, SemanticTerm};
 use dfdl_sir::types::{LengthKind, LengthUnits, Representation, Utf16Width};
@@ -88,7 +87,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         elem_name: Option<&str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<Option<usize>> {
         // Forward directly to the representation-parameterized dispatcher using the term's own representation.
         self.evaluate_length_property_for_term_rep(
@@ -133,7 +132,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         elem_name: Option<&str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         rep: Representation,
     ) -> DFDLResult<Option<usize>> {
         match term.framing.length_kind {
@@ -206,7 +205,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         elem_name: Option<&str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         rep: Representation,
     ) -> DFDLResult<Option<usize>> {
         // Extended framing holds cold-path fields (`prefixLengthType`, `lengthPattern`, regex cache)

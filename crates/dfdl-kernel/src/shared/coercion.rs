@@ -166,30 +166,23 @@ pub fn coerce_length_expr_value(val: &DfdlValue) -> DFDLResult<usize> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod rt04_tests {
-    use super::coerce_length_expr_value;
+    use super::{coerce_length_expr_value, DFDLResult};
     use dfdl_infoset::DfdlValue;
 
     /// Verifies checked `dfdl:length` expression coercion across valid widths, negative inputs,
     /// and overflowing `Decimal` integers.
     #[test]
-    fn test_rt04_coerce_length_expr_checked_conversions() {
-        assert_eq!(coerce_length_expr_value(&DfdlValue::Byte(7)).unwrap(), 7);
+    fn test_rt04_coerce_length_expr_checked_conversions() -> DFDLResult<()> {
+        assert_eq!(coerce_length_expr_value(&DfdlValue::Byte(7))?, 7);
+        assert_eq!(coerce_length_expr_value(&DfdlValue::Short(512))?, 512);
+        assert_eq!(coerce_length_expr_value(&DfdlValue::Int(4096))?, 4096);
         assert_eq!(
-            coerce_length_expr_value(&DfdlValue::Short(512)).unwrap(),
-            512
-        );
-        assert_eq!(
-            coerce_length_expr_value(&DfdlValue::Int(4096)).unwrap(),
-            4096
-        );
-        assert_eq!(
-            coerce_length_expr_value(&DfdlValue::UnsignedByte(255)).unwrap(),
+            coerce_length_expr_value(&DfdlValue::UnsignedByte(255))?,
             255
         );
         assert_eq!(
-            coerce_length_expr_value(&DfdlValue::UnsignedShort(65535)).unwrap(),
+            coerce_length_expr_value(&DfdlValue::UnsignedShort(65535))?,
             65535
         );
         assert!(coerce_length_expr_value(&DfdlValue::Byte(-1)).is_err());
@@ -198,6 +191,7 @@ mod rt04_tests {
             "999999999999999999999999999999999999999".into()
         ))
         .is_err());
+        Ok(())
     }
 }
 

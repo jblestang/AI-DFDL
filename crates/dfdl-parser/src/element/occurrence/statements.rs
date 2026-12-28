@@ -39,7 +39,7 @@ extern crate alloc;
 use super::OccurrenceFrameState;
 use crate::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::Representation;
 
@@ -77,7 +77,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn evaluate_element_pattern_statements(
         &mut self,
         term: &SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
     ) -> DFDLResult<()> {
         // Fast path: skip override/delimiter state save when no pattern statements exist.
         let has_pattern_stmt = self
@@ -184,7 +184,7 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         elem_name: Option<&str>,
         orig_err: &DFDLError,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<()> {
         // Skip on fatal errors or when no expression discriminator is attached; ignore non-fatal
         // discriminator failures so the original error `orig_err` stays intact.
@@ -231,7 +231,7 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn run_post_occurrence_statements(
         &mut self,
         term: &SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         state: &mut OccurrenceFrameState,
     ) -> DFDLResult<()> {
         let matched_stop_value = &mut state.matched_stop_value;
@@ -243,9 +243,18 @@ impl<'a> ParserEngine<'a> {
                 .extended_framing(self.core.schema)
                 .and_then(|fe| fe.occurs_stop_value_plan.as_deref())
             {
-                if builder.last_child_element().is_some_and(|last| {
-                    crate::element::stop_value_matches(stop_plan, last, term.simple_type(), term)
-                }) {
+                if builder
+                    .as_tree_builder()
+                    .and_then(|b| b.last_child_element())
+                    .is_some_and(|last| {
+                        crate::element::stop_value_matches(
+                            stop_plan,
+                            last,
+                            term.simple_type(),
+                            term,
+                        )
+                    })
+                {
                     *matched_stop_value = true;
                     return Ok(());
                 }

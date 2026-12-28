@@ -65,7 +65,7 @@ pub use error::{MatchError, RegexError, RegexErrorKind, RegexWarning};
 use compiler::{compile_ast, validate_xsd_pattern, Program};
 use parser::parse;
 use vm::{
-    vm_match_anchored, vm_match_anchored_with_scratch,
+    vm_is_match_anchored_with_scratch, vm_match_anchored,
     vm_match_anchored_with_scratch_and_eof_probe, vm_search_from, vm_search_from_with_scratch,
     VmScratch, VmSlots,
 };
@@ -795,15 +795,14 @@ impl DfdlRegex {
         text: &str,
         scratch: &mut RegexScratch,
     ) -> Result<bool, MatchError> {
-        Ok(vm_match_anchored_with_scratch(
+        vm_is_match_anchored_with_scratch(
             &self.program,
             text,
             0,
             Some(text.len()),
             self.options.max_steps,
             &mut scratch.0,
-        )?
-        .is_some())
+        )
     }
 
     /// Convenience wrapper for [`Self::try_is_full_match_with_scratch`] returning `false` on VM errors.

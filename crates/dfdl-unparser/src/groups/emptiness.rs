@@ -403,8 +403,8 @@ impl<'a> UnparserEngine<'a> {
         }
         self.core.current_term_id = Some(member_id);
         // Activate `dfdl:newVariableInstance` scope unless suppressed during stop-value probing.
-        let has_nvi =
-            !self.suppress_stop_value_side_effects && term.stmt_flags.has_new_variable_instances();
+        let has_nvi = !self.control.suppress_stop_value_side_effects
+            && term.stmt_flags.has_new_variable_instances();
         if has_nvi {
             if let Err(e) = self.execute_new_variable_instances(term) {
                 // Restore enclosing namespace and term ID before propagating NVI failure.
@@ -467,7 +467,7 @@ impl<'a> UnparserEngine<'a> {
                 .analysis
                 .local_effects
                 .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
-                && !self.suppress_stop_value_side_effects
+                && !self.control.suppress_stop_value_side_effects
             {
                 self.execute_set_variables(term)?;
             }

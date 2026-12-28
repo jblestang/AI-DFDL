@@ -133,7 +133,7 @@ pub(super) fn trim_incomplete_trailing_char(
 
 use super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
+use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, ParseInfosetSink};
 use dfdl_core::io::traits::ByteOrder;
 use dfdl_sir::semantic::{ExprOrigin, SemanticTerm};
 use dfdl_sir::types::{BinaryCalendarRep, LengthKind, LengthUnits, Representation, TextNumberRep};
@@ -181,7 +181,7 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         simple_type: DfdlSimpleType,
         elem_name: Option<&str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<(DfdlValue, usize)> {
         // Every lowered simple element must carry a compiled `PhysicalCodecPlan` in the schema.
         let Some(codec) = self.core.schema.codec_plan(term.id) else {
@@ -251,7 +251,7 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         simple_type: DfdlSimpleType,
         elem_name: Option<&str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<(DfdlValue, usize)> {
         // Ensure `wire_plan` points to the physical wire codec even if the caller passed `RepType`.
         let wire_plan = match plan {
@@ -423,7 +423,7 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         simple_type: DfdlSimpleType,
         elem_name: Option<&str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<super::super::DynamicPropOverrides> {
         // Carry forward any `byte_order` and `encoding` already established by outer framing checks;
         // simple-element-specific slots start empty so they are freshly scoped to this term.

@@ -230,24 +230,54 @@ impl<'a> UnparserEngine<'a> {
         simple_type: Option<dfdl_core::infoset::DfdlSimpleType>,
         allow_truncate: bool,
     ) -> DFDLResult<()> {
-        // Resolve static schema plans and effective length kind up front to guide formatting.
-        let tf_opt = term.text_format(self.core.schema);
-        let cal_opt = term.calendar_plan(self.core.schema);
-        // Default base is 10 and default representation is Standard when no `TextFormatPlan` exists.
-        let text_standard_base = tf_opt.map_or(10, |t| t.text_standard_base);
-        let text_number_rep = tf_opt.map_or(TextNumberRep::Standard, |t| t.text_number_rep);
-        // Effective length kind may reflect dynamic overrides or default rules on `SemanticTerm`.
         let eff_len_kind = self.eff_length_kind(term);
 
         // Phase 1: Convert `val` into its unpadded, unescaped lexical text representation.
-        let mut s: alloc::borrow::Cow<'_, str> = match val {
-            // Fast borrow for `DfdlValue::String` whenever non-base-10 numeric radix conversion
-            // does not apply: non-numeric types, base-10, zoned numbers, or float/double/decimal
-            // whose lexical strings are not subject to integer radix 2/8/16 conversion here.
+        let mut s = self.format_lexical_text_for_type(val, term, simple_type)?;
+        let eff_encoding = self.eff_encoding(term);
+        // Enforce `textNumberRoundingMode="roundUnnecessary"` before length/truncation checks.
+        validate_text_number_rounding_sir(self.core.schema, term, val)?;
+
+        // Phase 2: Apply pre-encode truncation (when permitted) and DFDL escape-scheme expansion.
+        let sub_byte_cb = self.eff_encoding_char_bits(term);
+        self.apply_text_pre_truncation_and_escaping(
+            &mut s,
+            val,
+            term,
+            TextEscapeOpts {
+                eff_encoding: &eff_encoding,
+                eff_len_kind,
+                sub_byte_cb,
+                allow_truncate,
+            },
+        )?;
+
+        // Phase 3: Dispatch to sub-byte packed writer if the encoding width is < 8 bits/char.
+        if let Some(cb) = sub_byte_cb {
+            return self.unparse_sub_byte_text(&s, val, term, cb, allow_truncate);
+        }
+
+        // DFDL §11.2 / T2-P0-2: Validate unmappable characters after escape scheme expansion.
+        check_unmappable_text(&s, &eff_encoding, term.framing.encoding_error_policy_error)?;
+
+        // Phase 4: Align, pad/justify/truncate to length constraints, and write encoded bytes.
+        self.write_padded_text_with_trunc(s, val, term, true, allow_truncate)
+    }
+
+    /// Phase 1: Converts `val` into its unpadded, unescaped lexical text representation.
+    fn format_lexical_text_for_type<'v>(
+        &mut self,
+        val: &'v DfdlValue,
+        term: &SemanticTerm,
+        simple_type: Option<dfdl_core::infoset::DfdlSimpleType>,
+    ) -> DFDLResult<alloc::borrow::Cow<'v, str>> {
+        let tf_opt = term.text_format(self.core.schema);
+        let cal_opt = term.calendar_plan(self.core.schema);
+        let text_standard_base = tf_opt.map_or(10, |t| t.text_standard_base);
+        let text_number_rep = tf_opt.map_or(TextNumberRep::Standard, |t| t.text_number_rep);
+
+        match val {
             DfdlValue::String(ref s_val)
-                // Negated guard: skip fast borrow only when an integer-typed string needs
-                // radix 2/8/16 conversion (non-zoned, `text_standard_base != 10`, and an integral
-                // `simple_type` rather than `Float`, `Double`, or `Decimal`).
                 if !(text_standard_base != 10
                     && text_number_rep != TextNumberRep::Zoned
                     && simple_type.is_some_and(|st| {
@@ -260,17 +290,11 @@ impl<'a> UnparserEngine<'a> {
                             )
                     })) =>
             {
-                // Zero-copy borrow; converted to `Cow::Owned` later only if escaped or padded.
-                alloc::borrow::Cow::Borrowed(s_val.as_str())
+                Ok(alloc::borrow::Cow::Borrowed(s_val.as_str()))
             }
-            // DFDL §13.9: Evaluate dynamic/static boolean rep tokens, validate case/length rules,
-            // and emit the first token of the matching polarity (`true` vs `false`).
             DfdlValue::Boolean(b) => {
-                // Static string literals serve as fallbacks when no SIR expression exists.
                 let static_true = tf_opt.and_then(|t| t.text_boolean_true_rep.as_deref());
                 let static_false = tf_opt.and_then(|t| t.text_boolean_false_rep.as_deref());
-                // Evaluate DFDL expression-valued boolean reps if present in the SIR; both may
-                // return `None` if neither static nor dynamic properties were set.
                 let true_raw = self
                     .eval_sir_string_prop_opt(term, "textBooleanTrueRep", static_true)?
                     .map(alloc::borrow::Cow::into_owned);
@@ -278,9 +302,6 @@ impl<'a> UnparserEngine<'a> {
                     .eval_sir_string_prop_opt(term, "textBooleanFalseRep", static_false)?
                     .map(alloc::borrow::Cow::into_owned);
                 let enc = self.eff_encoding(term);
-                // Decode DFDL entity lists (e.g. `%SP;`, `%NL;`) and validate boolean tokens.
-                // Equal-length enforcement triggers when fixed-length/unpadded framing requires
-                // `true` and `false` representations to share identical widths in `lengthUnits`.
                 let (true_tokens, false_tokens) =
                     dfdl_core::properties::entities::validate_and_decode_text_boolean_reps(
                         true_raw.as_deref(),
@@ -292,32 +313,24 @@ impl<'a> UnparserEngine<'a> {
                         term.framing.length_units == LengthUnits::Characters,
                         &enc,
                     )?;
-                // Per DFDL §13.9, unparsing selects the first token in the whitespace-separated rep list;
-                // `unwrap_or_default` guards against an empty decoded vector.
                 let chosen = if *b {
                     true_tokens.into_iter().next().unwrap_or_default()
                 } else {
                     false_tokens.into_iter().next().unwrap_or_default()
                 };
-                alloc::borrow::Cow::Owned(chosen)
+                Ok(alloc::borrow::Cow::Owned(chosen))
             }
-            // DFDL §13.6: Non-decimal `textStandardBase` (2, 8, 16) is restricted to integer types
-            // (and integral decimals); floating-point types are a Schema Definition Error.
             DfdlValue::Float(_) | DfdlValue::Double(_)
-                if text_standard_base != 10
-                    && text_number_rep != TextNumberRep::Zoned =>
+                if text_standard_base != 10 && text_number_rep != TextNumberRep::Zoned =>
             {
-                // Report schema definition error when binary float/double encounters non-decimal base.
-                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidZonedConfig,
+                Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidZonedConfig,
                     &alloc::format!(
                         "Schema Definition Error: dfdl:textStandardBase=\"{}\" is not allowed for floating-point values",
                         text_standard_base
                     ),
-                ));
+                ))
             }
-            // Non-decimal integer radix conversion (base 2, 8, or 16) when `textNumberRep != "zoned"`.
-            // Handles typed integers, `Decimal` (which may hold large integers or `.0*` suffixes),
-            // and integer-typed `DfdlValue::String` values carrying base-10 digit strings.
             DfdlValue::Decimal(_)
             | DfdlValue::String(_)
             | DfdlValue::Int(_)
@@ -328,7 +341,6 @@ impl<'a> UnparserEngine<'a> {
             | DfdlValue::UnsignedLong(_)
             | DfdlValue::UnsignedShort(_)
             | DfdlValue::UnsignedByte(_)
-                // Guard: `String` values enter only when `simple_type` is an integral numeric type.
                 if text_standard_base != 10
                     && text_number_rep != TextNumberRep::Zoned
                     && (!matches!(val, DfdlValue::String(_))
@@ -342,87 +354,11 @@ impl<'a> UnparserEngine<'a> {
                                 )
                         })) =>
             {
-                // Fast integer path for values fitting in `i128` (all fixed-width signed/unsigned ints).
-                if let Some(n) = val.as_i128() {
-                    // DFDL §13.6: Non-base-10 text representations do not permit negative values.
-                    if n < 0 {
-                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::ValueOutOfRange,
-                            &alloc::format!(
-                                "Unparse Error: Unable to unparse negative value {} when textStandardBase=\"{}\"",
-                                n,
-                                text_standard_base
-                            ),
-                        ));
-                    }
-                    // Format in binary (`2`), lowercase octal (`8`), or lowercase hex (`16`), falling back
-                    // to standard decimal stringification for any other base.
-                    match text_standard_base {
-                        2 => alloc::borrow::Cow::Owned(alloc::format!("{:b}", n)),
-                        8 => alloc::borrow::Cow::Owned(alloc::format!("{:o}", n)),
-                        16 => alloc::borrow::Cow::Owned(alloc::format!("{:x}", n)),
-                        _ => alloc::borrow::Cow::Owned(alloc::string::ToString::to_string(val)),
-                    }
-                } else if let DfdlValue::Decimal(dec_str) | DfdlValue::String(dec_str) = val {
-                    // Arbitrary-precision `Decimal` or numeric-typed `String` path: trim surrounding
-                    // XML whitespace, normalize sign, and validate integral digits before converting
-                    // via `convert_big_dec_to_radix`.
-                    let trimmed = dec_str.trim();
-                    let unsigned = if let Some(neg_body) = trimmed.strip_prefix('-') {
-                        // Allow `-0` / `-0.0` (value zero) while rejecting any non-zero negative magnitude.
-                        // `ni` holds the integer digits before `.` and `nf` holds optional fractional digits;
-                        // both must consist exclusively of `'0'` (and `ni` must be non-empty).
-                        let (ni, nf) = neg_body.split_once('.').unwrap_or((neg_body, ""));
-                        if ni.is_empty()
-                            || !ni.bytes().all(|b| b == b'0')
-                            || !nf.bytes().all(|b| b == b'0')
-                        {
-                            return Err(DFDLError::unparse(dfdl_core::UnparseKind::ConversionFailed,
-                                &alloc::format!(
-                                    "Unparse Error: Unable to unparse negative value {} when textStandardBase=\"{}\"",
-                                    trimmed,
-                                    text_standard_base
-                                ),
-                            ));
-                        }
-                        // Retain `neg_body` (`0` / `0.0`) so fractional validation still runs below.
-                        neg_body
-                    } else {
-                        // Strip an optional leading '+' sign so only unsigned digits remain.
-                        trimmed.strip_prefix('+').unwrap_or(trimmed)
-                    };
-                    // Reject any non-zero fractional digits since non-base-10 radix formatting is integer-only.
-                    let int_digits = if let Some((i, f)) = unsigned.split_once('.') {
-                        // All fractional digits after `.` must be `'0'` (e.g. `42.00` is accepted as `42`).
-                        if !f.bytes().all(|b| b == b'0') {
-                            return Err(DFDLError::unparse(dfdl_core::UnparseKind::ConversionFailed,
-                                &alloc::format!(
-                                    "Unparse Error: dfdl:textStandardBase=\"{}\" cannot unparse fractional value {}",
-                                    text_standard_base, dec_str
-                                ),
-                            ));
-                        }
-                        i
-                    } else {
-                        unsigned
-                    };
-                    // Check if any character in `int_digits` is non-ASCII-digit (or if empty, e.g. `".0"`),
-                    // rejecting malformed numeric strings before base conversion.
-                    if int_digits.is_empty() || !int_digits.bytes().all(|b| b.is_ascii_digit()) {
-                        return Err(DFDLError::unparse(dfdl_core::UnparseKind::EncodingError,
-                            &alloc::format!(
-                                "Unparse Error: Value {} is not a valid integer for textStandardBase=\"{}\"",
-                                dec_str, text_standard_base
-                            ),
-                        ));
-                    }
-                    // Convert arbitrarily large base-10 integer string into target radix without `i128` overflow.
-                    alloc::borrow::Cow::Owned(convert_big_dec_to_radix(int_digits, text_standard_base))
-                } else {
-                    // Defensive fallback for any remaining numeric variant without `as_i128()`.
-                    alloc::borrow::Cow::Owned(alloc::string::ToString::to_string(val))
-                }
+                Ok(alloc::borrow::Cow::Owned(format_non_decimal_integer_text(
+                    val,
+                    text_standard_base,
+                )?))
             }
-            // Base-10 standard text numbers and all zoned numeric representations.
             DfdlValue::Float(_)
             | DfdlValue::Double(_)
             | DfdlValue::Decimal(_)
@@ -433,388 +369,392 @@ impl<'a> UnparserEngine<'a> {
             | DfdlValue::UnsignedInt(_)
             | DfdlValue::UnsignedLong(_)
             | DfdlValue::UnsignedShort(_)
-            | DfdlValue::UnsignedByte(_) => {
-                // DFDL §13.6.1: When `textStandardZeroRep` is specified on a non-zoned number and the
-                // infoset value equals zero, unparse using the first whitespace-separated token.
-                let zero_rep_opt = if text_number_rep != TextNumberRep::Zoned
-                    && dfdl_kernel::shared::numbers::is_numeric_zero(val)
-                {
-                    // Take only the first non-empty token from `textStandardZeroRep` (DFDL §13.6.1).
-                    let zero_tok_opt = if let Some(first) = tf_opt
-                        .and_then(|t| t.text_standard_zero_rep.as_deref())
-                        .and_then(|raw_zero| raw_zero.split_whitespace().next())
-                        .filter(|s| !s.is_empty())
-                    {
-                        // Expand DFDL character/newline entities (e.g. `%NL;`, `%SP;`) using `outputNewLine`.
-                        let nl = self.resolve_output_new_line(term)?;
-                        Some(
-                            crate::framing::decode_unparse_delimiter(first, &nl)
-                                .into_owned(),
-                        )
-                    } else {
-                        None
-                    };
-                    zero_tok_opt
-                } else {
-                    None
-                };
-                if let Some(z) = zero_rep_opt {
-                    // Emit decoded `textStandardZeroRep` token verbatim, bypassing pattern formatting.
-                    alloc::borrow::Cow::Owned(z)
-                } else if text_number_rep == TextNumberRep::Zoned {
-                    // P5: Surface any lazily deferred static zoned SDE in O(1)/O(log k).
-                    self.core.schema.check_deferred_sde(term.id, false)?;
-                    // DFDL §13.7: Zoned decimal text representation (overpunched sign nibble).
-                    // Prefer the schema-declared `simple_type` over the runtime `DfdlValue` variant.
-                    let eff_st = simple_type.unwrap_or_else(|| val.simple_type());
-                    // Zoned representation is invalid for IEEE binary floating-point types.
-                    if matches!(
-                        eff_st,
-                        dfdl_core::infoset::DfdlSimpleType::Float | dfdl_core::infoset::DfdlSimpleType::Double
-                    ) {
-                        return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidZonedConfig,
-                            &alloc::format!(
-                                "Schema Definition Error: textNumberRep=\"zoned\" is not allowed for {:?}",
-                                eff_st
-                            ),
+            | DfdlValue::UnsignedByte(_) => Ok(alloc::borrow::Cow::Owned(
+                self.format_decimal_or_zoned_number_text(val, term, simple_type, tf_opt)?,
+            )),
+            DfdlValue::DateTime(_) | DfdlValue::Date(_) | DfdlValue::Time(_) => Ok(
+                alloc::borrow::Cow::Owned(self.format_calendar_text(val, term, cal_opt)?),
+            ),
+            _ => Ok(alloc::borrow::Cow::Owned(alloc::string::ToString::to_string(
+                val,
+            ))),
+        }
+    }
+
+    /// Formats base-10 standard, special IEEE, or zoned decimal numbers to lexical text.
+    fn format_decimal_or_zoned_number_text(
+        &mut self,
+        val: &DfdlValue,
+        term: &SemanticTerm,
+        simple_type: Option<dfdl_core::infoset::DfdlSimpleType>,
+        tf_opt: Option<&dfdl_sir::semantic::TextFormatPlan>,
+    ) -> DFDLResult<String> {
+        let text_number_rep = tf_opt.map_or(TextNumberRep::Standard, |t| t.text_number_rep);
+        if text_number_rep != TextNumberRep::Zoned
+            && dfdl_kernel::shared::numbers::is_numeric_zero(val)
+        {
+            if let Some(first) = tf_opt
+                .and_then(|t| t.text_standard_zero_rep.as_deref())
+                .and_then(|raw_zero| raw_zero.split_whitespace().next())
+                .filter(|s| !s.is_empty())
+            {
+                let nl = self.resolve_output_new_line(term)?;
+                return Ok(crate::framing::decode_unparse_delimiter(first, &nl).into_owned());
+            }
+        }
+        if text_number_rep == TextNumberRep::Zoned {
+            self.core.schema.check_deferred_sde(term.id, false)?;
+            let eff_st = simple_type.unwrap_or_else(|| val.simple_type());
+            if matches!(
+                eff_st,
+                dfdl_core::infoset::DfdlSimpleType::Float
+                    | dfdl_core::infoset::DfdlSimpleType::Double
+            ) {
+                return Err(DFDLError::sde(
+                    dfdl_core::SdeKind::InvalidZonedConfig,
+                    &alloc::format!(
+                        "Schema Definition Error: textNumberRep=\"zoned\" is not allowed for {:?}",
+                        eff_st
+                    ),
+                ));
+            }
+            let decimal_signed = tf_opt.is_none_or(|t| t.decimal_signed);
+            let eff_signed = dfdl_core::util::effective_binary_signed(eff_st, decimal_signed);
+            let eff_enc = self.eff_encoding(term);
+            let zoned_style = tf_opt.map(|t| t.text_zoned_sign_style).unwrap_or_default();
+            let check_policy =
+                tf_opt.map_or(TextNumberCheckPolicy::Lax, |t| t.text_number_check_policy);
+            let num_pat_opt = tf_opt.and_then(|t| t.text_number_pattern.as_deref());
+            let compiled_pat_opt = tf_opt.and_then(|t| t.compiled_number_pattern.as_deref());
+            dfdl_kernel::shared::numbers::validate_zoned_encoding(&eff_enc, zoned_style)?;
+            if !eff_signed && check_policy == TextNumberCheckPolicy::Lax {
+                if let Some(pat) = num_pat_opt {
+                    if !pat.starts_with('+') && !pat.ends_with('+') {
+                        return Err(DFDLError::sde_static(
+                            dfdl_core::SdeKind::InvalidNumberPattern,
+                            "Schema Definition Error: textNumberPattern must have '+' at the beginning or end for unsigned numbers with textNumberRep='zoned' when textNumberCheckPolicy='lax'",
                         ));
                     }
-                    // Resolve effective signedness (`decimalSigned` governs `xs:decimal`; unsigned ints are always unsigned).
-                    // `simple_type` takes precedence over `val.simple_type()` because an infoset value
-                    // (e.g. `Decimal` or `Long`) may represent a more specific schema type.
-                    let decimal_signed = tf_opt.is_none_or(|t| t.decimal_signed);
-                    let eff_signed = dfdl_core::util::effective_binary_signed(eff_st, decimal_signed);
-                    let eff_enc = self.eff_encoding(term);
-                    // Zoned sign style determines overpunch convention (e.g., ASCII vs EBCDIC modified).
-                    let zoned_style = tf_opt
-                        .map(|t| t.text_zoned_sign_style)
-                        .unwrap_or_default();
-                    let check_policy = tf_opt
-                        .map_or(TextNumberCheckPolicy::Lax, |t| t.text_number_check_policy);
-                    // Prefer precompiled number pattern when available, passing raw pattern for diagnostics/fallback.
-                    let num_pat_opt = tf_opt.and_then(|t| t.text_number_pattern.as_deref());
-                    let compiled_pat_opt = tf_opt.and_then(|t| t.compiled_number_pattern.as_deref());
-                    // Validate that the effective encoding (ASCII vs EBCDIC) supports the chosen sign style.
-                    dfdl_kernel::shared::numbers::validate_zoned_encoding(
-                        &eff_enc,
-                        zoned_style,
-                    )?;
-                    // Under `textNumberCheckPolicy="lax"`, an unsigned zoned number still requires
-                    // an explicit leading or trailing '+' in `textNumberPattern` to mark the sign
-                    // nibble position (leading vs trailing overpunch).
-                    if !eff_signed && check_policy == TextNumberCheckPolicy::Lax {
-                        if let Some(pat) = num_pat_opt {
-                            if !pat.starts_with('+') && !pat.ends_with('+') {
-                                return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidNumberPattern,
-                                    "Schema Definition Error: textNumberPattern must have '+' at the beginning or end for unsigned numbers with textNumberRep='zoned' when textNumberCheckPolicy='lax'",
-                                ));
-                            }
-                        }
-                    }
-                    // Select EBCDIC vs ASCII overpunch table and encode zoned digits + rounding.
-                    let is_ebcdic = eff_enc == dfdl_core::encoding::EncodingKind::Ebcdic;
-                    // Zoned encoding applies `NumberRounding` and places the overpunched sign nibble
-                    // per `zoned_style` (e.g. modified vs standard) and effective signedness `eff_signed`.
-                    alloc::borrow::Cow::Owned(
-                        dfdl_kernel::shared::numbers::encode_zoned_number_with_compiled(
-                            val,
-                            compiled_pat_opt,
-                            num_pat_opt,
-                            zoned_style,
-                            is_ebcdic,
-                            eff_signed,
-                            dfdl_kernel::shared::rounding::NumberRounding::from_text_format(tf_opt),
-                        )?,
-                    )
-                } else if let Some(special_str) = match val {
-                    // DFDL §13.6.1: Handle IEEE 754 `NaN` and `+/-Infinity` before pattern formatting.
-                    // Note: `NaN` is emitted verbatim without positive/negative pattern affixes.
-                    DfdlValue::Float(f) if f.is_nan() => Some(alloc::string::String::from(
-                        tf_opt
-                            .and_then(|t| t.text_standard_nan_rep.as_deref())
-                            .unwrap_or("NaN"),
-                    )),
-                    // `f64` NaN mirrors `f32` NaN using `textStandardNaNRep` (default `"NaN"`).
-                    DfdlValue::Double(d) if d.is_nan() => Some(alloc::string::String::from(
-                        tf_opt
-                            .and_then(|t| t.text_standard_nan_rep.as_deref())
-                            .unwrap_or("NaN"),
-                    )),
-                    // `Infinity` / `-Infinity` receive prefix/suffix/padding affixes from `textNumberPattern`
-                    // selected according to `f.is_sign_negative()`.
-                    DfdlValue::Float(f) if f.is_infinite() => {
-                        let rep = tf_opt
-                            .and_then(|t| t.text_standard_infinity_rep.as_deref())
-                            .unwrap_or("Inf");
-                        Some(format_infinity_with_pattern_affixes(
-                            rep,
-                            f.is_sign_negative(),
-                            tf_opt.and_then(|t| t.text_number_pattern.as_deref()),
-                            tf_opt.and_then(|t| t.compiled_number_pattern.as_deref()),
-                        ))
-                    }
-                    // `f64` +/-Infinity mirrors `f32` +/-Infinity with `textStandardInfinityRep` (default `"Inf"`).
-                    DfdlValue::Double(d) if d.is_infinite() => {
-                        let rep = tf_opt
-                            .and_then(|t| t.text_standard_infinity_rep.as_deref())
-                            .unwrap_or("Inf");
-                        Some(format_infinity_with_pattern_affixes(
-                            rep,
-                            d.is_sign_negative(),
-                            tf_opt.and_then(|t| t.text_number_pattern.as_deref()),
-                            tf_opt.and_then(|t| t.compiled_number_pattern.as_deref()),
-                        ))
-                    }
-                    // Finite numeric values fall through to standard decimal pattern formatting.
-                    _ => None,
-                } {
-                    alloc::borrow::Cow::Owned(special_str)
-                } else {
-                    // Standard finite decimal number path: check whether decimal/grouping/exponent
-                    // properties are driven by runtime DFDL expressions in the SIR so static terms
-                    // avoid expression-lookup overhead.
-                    let dec_is_dyn = self
-                        .core.schema
-                        .term_expr_ast(term.id, ExprOrigin::DynamicProperty("textStandardDecimalSeparator"))
-                        .is_some();
-                    let grp_is_dyn = self
-                        .core.schema
-                        .term_expr_ast(term.id, ExprOrigin::DynamicProperty("textStandardGroupingSeparator"))
-                        .is_some();
-                    let exp_is_dyn = self
-                        .core.schema
-                        .term_expr_ast(term.id, ExprOrigin::DynamicProperty("textStandardExponentRep"))
-                        .is_some();
+                }
+            }
+            let is_ebcdic = eff_enc == dfdl_core::encoding::EncodingKind::Ebcdic;
+            return dfdl_kernel::shared::numbers::encode_zoned_number_with_compiled(
+                val,
+                compiled_pat_opt,
+                num_pat_opt,
+                zoned_style,
+                is_ebcdic,
+                eff_signed,
+                dfdl_kernel::shared::rounding::NumberRounding::from_text_format(tf_opt),
+            );
+        }
+        if let Some(special_str) = match val {
+            DfdlValue::Float(f) if f.is_nan() => Some(String::from(
+                tf_opt
+                    .and_then(|t| t.text_standard_nan_rep.as_deref())
+                    .unwrap_or("NaN"),
+            )),
+            DfdlValue::Double(d) if d.is_nan() => Some(String::from(
+                tf_opt
+                    .and_then(|t| t.text_standard_nan_rep.as_deref())
+                    .unwrap_or("NaN"),
+            )),
+            DfdlValue::Float(f) if f.is_infinite() => {
+                let rep = tf_opt
+                    .and_then(|t| t.text_standard_infinity_rep.as_deref())
+                    .unwrap_or("Inf");
+                Some(format_infinity_with_pattern_affixes(
+                    rep,
+                    f.is_sign_negative(),
+                    tf_opt.and_then(|t| t.text_number_pattern.as_deref()),
+                    tf_opt.and_then(|t| t.compiled_number_pattern.as_deref()),
+                ))
+            }
+            DfdlValue::Double(d) if d.is_infinite() => {
+                let rep = tf_opt
+                    .and_then(|t| t.text_standard_infinity_rep.as_deref())
+                    .unwrap_or("Inf");
+                Some(format_infinity_with_pattern_affixes(
+                    rep,
+                    d.is_sign_negative(),
+                    tf_opt.and_then(|t| t.text_number_pattern.as_deref()),
+                    tf_opt.and_then(|t| t.compiled_number_pattern.as_deref()),
+                ))
+            }
+            _ => None,
+        } {
+            return Ok(special_str);
+        }
 
-                    // Evaluate dynamic `textStandardDecimalSeparator`, `textStandardGroupingSeparator`,
-                    // and `textStandardExponentRep` expressions in the SIR when present, otherwise
-                    // pull static plan defaults.
-                    // `is_char_list = true` validates single-char lists for decimal/grouping separators,
-                    // while `false` allows multi-character strings for `textStandardExponentRep`.
-                    let dec = if dec_is_dyn {
-                        // Evaluate dynamic `textStandardDecimalSeparator` expression and decode entities.
-                        let raw = self
-                            .eval_sir_string_prop_opt(term, "textStandardDecimalSeparator", None)?
-                            .map(alloc::borrow::Cow::into_owned)
-                            .unwrap_or_default();
-                        // Decode DFDL entities and verify each whitespace-separated entry is 1 char.
-                        dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
-                            "textStandardDecimalSeparator",
-                            &raw,
-                            true,
-                        )?
-                    } else {
-                        // Static fallback defaults to `.` when no `TextFormatPlan` is attached.
-                        String::from(
-                            tf_opt.map_or(".", |t| t.text_standard_decimal_separator.as_str()),
-                        )
-                    };
-                    let grp = if grp_is_dyn {
-                        // Evaluate dynamic `textStandardGroupingSeparator` expression and decode entities.
-                        let raw = self
-                            .eval_sir_string_prop_opt(term, "textStandardGroupingSeparator", None)?
-                            .map(alloc::borrow::Cow::into_owned)
-                            .unwrap_or_default();
-                        // Decode DFDL entities and verify single-character grouping separator syntax.
-                        dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
-                            "textStandardGroupingSeparator",
-                            &raw,
-                            true,
-                        )?
-                    } else {
-                        // Static fallback defaults to `,` when no `TextFormatPlan` is attached.
-                        String::from(
-                            tf_opt.map_or(",", |t| t.text_standard_grouping_separator.as_str()),
-                        )
-                    };
-                    let exp = if exp_is_dyn {
-                        // Evaluate dynamic `textStandardExponentRep` expression (may be multi-character).
-                        let raw = self
-                            .eval_sir_string_prop_opt(term, "textStandardExponentRep", None)?
-                            .map(alloc::borrow::Cow::into_owned)
-                            .unwrap_or_default();
-                        // Decode DFDL entities; exponent rep allows multi-character strings (`is_char_list = false`).
-                        Some(
-                            dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
-                                "textStandardExponentRep",
-                                &raw,
-                                false,
-                            )?,
-                        )
-                    } else {
-                        // Static fallback preserves `None` when `textStandardExponentRep` was unset.
-                        tf_opt
-                            .and_then(|t| t.text_standard_exponent_rep.as_deref())
-                            .map(String::from)
-                    };
-                    // DFDL §13.6.1: Enforce mutual distinctness among runtime-resolved decimal,
-                    // grouping, and exponent separators. The `*_explicit` flags ensure inherited
-                    // defaults do not spuriously conflict unless explicitly set on the term.
-                    dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term(
-                        self.core.schema,
-                        term,
-                        (!dec.is_empty()).then_some((
-                            dec.as_str(),
-                            tf_opt.is_some_and(|t| t.text_standard_decimal_separator_explicit),
-                        )),
-                        (!grp.is_empty()).then_some((
-                            grp.as_str(),
-                            tf_opt.is_some_and(|t| t.text_standard_grouping_separator_explicit),
-                        )),
-                        exp.as_deref(),
-                    )?;
-                    // Unparsing emits only the first candidate character of `textStandardDecimalSeparator`.
-                    let dec_first = dfdl_kernel::shared::numbers::first_decimal_sep(&dec);
-                    // Apply `textNumberPattern` (or precompiled plan) with rounding and separators.
-                    alloc::borrow::Cow::Owned(dfdl_kernel::shared::numbers::format_text_number_with_compiled(
-                        val,
-                        tf_opt.and_then(|t| t.text_number_pattern.as_deref()),
-                        tf_opt.and_then(|t| t.compiled_number_pattern.as_deref()),
-                        &dec_first,
-                        &grp,
-                        exp.as_deref(),
-                        dfdl_kernel::shared::rounding::NumberRounding::from_text_format(tf_opt),
-                    ))
-                }
-            }
-            // DFDL §13.12: Format xs:dateTime, xs:date, and xs:time using an explicit
-            // `calendarPattern` if present, or fall back to implicit ISO-8601/XSD serialization.
-            DfdlValue::DateTime(_) | DfdlValue::Date(_) | DfdlValue::Time(_) => {
-                // Serialize canonical ISO lexical value into a stack buffer to avoid heap allocation
-                // for common fixed-format ISO timestamps.
-                let mut cal_buf = dfdl_core::infoset::IsoStackBuf::new();
-                let s_val = match val {
-                    DfdlValue::DateTime(dt) => dt.as_str_in(&mut cal_buf),
-                    DfdlValue::Date(d) => d.as_str_in(&mut cal_buf),
-                    DfdlValue::Time(t) => t.as_str_in(&mut cal_buf),
-                    _ => "",
-                };
-                // `calendarPatternKind="explicit"` requires a non-empty `calendarPattern`; report
-                // a Schema Definition Error if the schema omitted or emptied the pattern.
-                if cal_opt.is_some_and(|c| {
-                    c.pattern_kind_explicit && c.pattern_raw.as_deref().is_none_or(str::is_empty)
-                }) {
-                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidCalendarConfig,
-                        "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
-                    ));
-                }
-                if let Some(pat) = cal_opt.and_then(|c| c.pattern_raw.as_deref()).filter(|p| !p.is_empty()) {
-                    // Resolve and validate optional dynamic `calendarLanguage` (BCP-47 tag);
-                    // falls back to static `CalendarPlan::language` if no SIR expression exists.
-                    let lang = match self
-                        .eval_sir_string_prop_opt(
-                            term,
-                            "calendarLanguage",
-                            cal_opt.and_then(|c| c.language.as_deref()),
-                        )?
-                        .map(alloc::borrow::Cow::into_owned)
-                    {
-                        Some(s) => {
-                            let prevalidated = cal_opt.is_some_and(|c| {
-                                c.static_locale_tz_validated
-                                    && c.language.as_deref() == Some(s.as_str())
-                            });
-                            if !prevalidated {
-                                // Reject malformed BCP-47 language tags before formatting month/day names.
-                                dfdl_kernel::shared::calendar::validate_calendar_language_syntax(&s)?;
-                            }
-                            Some(s)
-                        }
-                        None => None,
-                    };
-                    // Resolve optional dynamic `calendarTimeZone` (`time_zone_raw` preserves unparsed
-                    // schema text so expression overrides and static zone strings use one path).
-                    let tz_owned = self
-                        .eval_sir_string_prop_opt(
-                            term,
-                            "calendarTimeZone",
-                            cal_opt.and_then(|c| c.time_zone_raw.as_deref()),
-                        )?
-                        .map(alloc::borrow::Cow::into_owned);
-                    let tz_ref = tz_owned.as_deref();
-                    // Format calendar fields using precompiled pattern when available, else parse `pat`.
-                    // Week-numbering and DST options default to ISO/Gregorian conventions when `cal_opt` is `None`.
-                    alloc::borrow::Cow::Owned(dfdl_kernel::shared::calendar::format_calendar_with_compiled_opts(
-                        s_val,
-                        pat,
-                        &dfdl_kernel::shared::calendar::CalendarFormatOpts {
-                            compiled_pattern_opt: cal_opt.and_then(|c| c.compiled_pattern.as_ref()),
-                            lang_opt: lang.as_deref(),
-                            tz_override_opt: tz_ref,
-                            first_day_of_week: cal_opt.map(|c| c.first_day_of_week).unwrap_or_default(),
-                            days_in_first_week: cal_opt.map_or(1, |c| c.days_in_first_week),
-                            observe_dst: cal_opt.is_none_or(|c| c.observe_dst),
-                        },
-                    )?)
-                } else {
-                    // Implicit calendar mode: emit ISO-8601 form, stripping redundant default TZ.
-                    alloc::borrow::Cow::Owned(implicit_calendar_string(s_val, val, cal_opt)?)
-                }
-            }
-            // Fallback for remaining simple types (e.g. `xs:hexBinary`, `xs:anyURI`).
-            _ => alloc::borrow::Cow::Owned(alloc::string::ToString::to_string(val)),
+        let dec_is_dyn = self
+            .core
+            .schema
+            .term_expr_ast(
+                term.id,
+                ExprOrigin::DynamicProperty("textStandardDecimalSeparator"),
+            )
+            .is_some();
+        let grp_is_dyn = self
+            .core
+            .schema
+            .term_expr_ast(
+                term.id,
+                ExprOrigin::DynamicProperty("textStandardGroupingSeparator"),
+            )
+            .is_some();
+        let exp_is_dyn = self
+            .core
+            .schema
+            .term_expr_ast(
+                term.id,
+                ExprOrigin::DynamicProperty("textStandardExponentRep"),
+            )
+            .is_some();
+        let dec = if dec_is_dyn {
+            let raw = self
+                .eval_sir_string_prop_opt(term, "textStandardDecimalSeparator", None)?
+                .map(alloc::borrow::Cow::into_owned)
+                .unwrap_or_default();
+            dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
+                "textStandardDecimalSeparator",
+                &raw,
+                true,
+            )?
+        } else {
+            String::from(tf_opt.map_or(".", |t| t.text_standard_decimal_separator.as_str()))
         };
-        let eff_encoding = self.eff_encoding(term);
-        // Enforce `textNumberRoundingMode="roundUnnecessary"` after lexical formatting and before
-        // length/truncation checks so inexact numeric values fail regardless of target width.
-        validate_text_number_rounding_sir(self.core.schema, term, val)?;
+        let grp = if grp_is_dyn {
+            let raw = self
+                .eval_sir_string_prop_opt(term, "textStandardGroupingSeparator", None)?
+                .map(alloc::borrow::Cow::into_owned)
+                .unwrap_or_default();
+            dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
+                "textStandardGroupingSeparator",
+                &raw,
+                true,
+            )?
+        } else {
+            String::from(tf_opt.map_or(",", |t| t.text_standard_grouping_separator.as_str()))
+        };
+        let exp = if exp_is_dyn {
+            let raw = self
+                .eval_sir_string_prop_opt(term, "textStandardExponentRep", None)?
+                .map(alloc::borrow::Cow::into_owned)
+                .unwrap_or_default();
+            Some(
+                dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
+                    "textStandardExponentRep",
+                    &raw,
+                    false,
+                )?,
+            )
+        } else {
+            tf_opt
+                .and_then(|t| t.text_standard_exponent_rep.as_deref())
+                .map(String::from)
+        };
+        dfdl_sir::semantic::validate_runtime_text_standard_distinctness_for_term(
+            self.core.schema,
+            term,
+            (!dec.is_empty()).then_some((
+                dec.as_str(),
+                tf_opt.is_some_and(|t| t.text_standard_decimal_separator_explicit),
+            )),
+            (!grp.is_empty()).then_some((
+                grp.as_str(),
+                tf_opt.is_some_and(|t| t.text_standard_grouping_separator_explicit),
+            )),
+            exp.as_deref(),
+        )?;
+        let dec_first = dfdl_kernel::shared::numbers::first_decimal_sep(&dec);
+        Ok(
+            dfdl_kernel::shared::numbers::format_text_number_with_compiled(
+                val,
+                tf_opt.and_then(|t| t.text_number_pattern.as_deref()),
+                tf_opt.and_then(|t| t.compiled_number_pattern.as_deref()),
+                &dec_first,
+                &grp,
+                exp.as_deref(),
+                dfdl_kernel::shared::rounding::NumberRounding::from_text_format(tf_opt),
+            ),
+        )
+    }
 
-        // Phase 2: Apply pre-encode truncation (when permitted) and DFDL escape-scheme expansion.
-        // `sub_byte_cb` is `Some(cb)` when the encoding uses `< 8` bits per character.
-        let sub_byte_cb = self.eff_encoding_char_bits(term);
-        if allow_truncate {
-            // `truncate_specified_string_before_encode` handles both escape-scheme expansion and
-            // truncation together when `truncateSpecifiedLengthString="yes"` applies; if it returns
-            // `None` (no truncation needed or not applicable), escape the full string below.
+    /// Formats `xs:dateTime`, `xs:date`, and `xs:time` using explicit `calendarPattern` or implicit ISO.
+    fn format_calendar_text(
+        &mut self,
+        val: &DfdlValue,
+        term: &SemanticTerm,
+        cal_opt: Option<&dfdl_sir::semantic::CalendarPlan>,
+    ) -> DFDLResult<String> {
+        let mut cal_buf = dfdl_core::infoset::IsoStackBuf::new();
+        let s_val = match val {
+            DfdlValue::DateTime(dt) => dt.as_str_in(&mut cal_buf),
+            DfdlValue::Date(d) => d.as_str_in(&mut cal_buf),
+            DfdlValue::Time(t) => t.as_str_in(&mut cal_buf),
+            _ => "",
+        };
+        if cal_opt.is_some_and(|c| {
+            c.pattern_kind_explicit && c.pattern_raw.as_deref().is_none_or(str::is_empty)
+        }) {
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::InvalidCalendarConfig,
+                "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
+            ));
+        }
+        if let Some(pat) = cal_opt
+            .and_then(|c| c.pattern_raw.as_deref())
+            .filter(|p| !p.is_empty())
+        {
+            let lang = match self
+                .eval_sir_string_prop_opt(
+                    term,
+                    "calendarLanguage",
+                    cal_opt.and_then(|c| c.language.as_deref()),
+                )?
+                .map(alloc::borrow::Cow::into_owned)
+            {
+                Some(s) => {
+                    let prevalidated = cal_opt.is_some_and(|c| {
+                        c.static_locale_tz_validated && c.language.as_deref() == Some(s.as_str())
+                    });
+                    if !prevalidated {
+                        dfdl_kernel::shared::calendar::validate_calendar_language_syntax(&s)?;
+                    }
+                    Some(s)
+                }
+                None => None,
+            };
+            let tz_owned = self
+                .eval_sir_string_prop_opt(
+                    term,
+                    "calendarTimeZone",
+                    cal_opt.and_then(|c| c.time_zone_raw.as_deref()),
+                )?
+                .map(alloc::borrow::Cow::into_owned);
+            dfdl_kernel::shared::calendar::format_calendar_with_compiled_opts(
+                s_val,
+                pat,
+                &dfdl_kernel::shared::calendar::CalendarFormatOpts {
+                    compiled_pattern_opt: cal_opt.and_then(|c| c.compiled_pattern.as_ref()),
+                    lang_opt: lang.as_deref(),
+                    tz_override_opt: tz_owned.as_deref(),
+                    first_day_of_week: cal_opt.map(|c| c.first_day_of_week).unwrap_or_default(),
+                    days_in_first_week: cal_opt.map_or(1, |c| c.days_in_first_week),
+                    observe_dst: cal_opt.is_none_or(|c| c.observe_dst),
+                },
+            )
+        } else {
+            implicit_calendar_string(s_val, val, cal_opt)
+        }
+    }
+
+    /// Phase 2: Applies pre-encode string truncation (when enabled) and DFDL escape-scheme expansion.
+    fn apply_text_pre_truncation_and_escaping(
+        &mut self,
+        s: &mut alloc::borrow::Cow<'_, str>,
+        val: &DfdlValue,
+        term: &SemanticTerm,
+        opts: TextEscapeOpts<'_>,
+    ) -> DFDLResult<()> {
+        if opts.allow_truncate {
             if let Some(pre_trunc) = self.truncate_specified_string_before_encode(
-                &s,
+                s,
                 val,
                 term,
-                &eff_encoding,
-                sub_byte_cb,
+                opts.eff_encoding,
+                opts.sub_byte_cb,
             )? {
-                s = alloc::borrow::Cow::Owned(pre_trunc);
-            } else if matches!(val, DfdlValue::String(_)) {
-                // Only `xs:string` elements participate in `dfdl:escapeScheme` escaping.
-                if let Some(scheme) = term.escape_scheme(self.core.schema) {
-                    // Active surrounding delimiters only trigger `WhenNeeded` escaping for `Delimited` elements.
-                    let use_active_delims = eff_len_kind == LengthKind::Delimited;
-                    s = alloc::borrow::Cow::Owned(self.apply_escape_scheme_with_delims(
-                        &s,
-                        scheme,
-                        use_active_delims,
-                        Some(&eff_encoding),
-                    )?);
-                }
+                *s = alloc::borrow::Cow::Owned(pre_trunc);
+                return Ok(());
             }
-        } else if matches!(val, DfdlValue::String(_)) {
-            // Nil values (`allow_truncate = false`) bypass truncation but still apply escape schemes.
+        }
+        if matches!(val, DfdlValue::String(_)) {
             if let Some(scheme) = term.escape_scheme(self.core.schema) {
-                // Preserve active-delimiter escaping for delimited nil representations as well.
-                let use_active_delims = eff_len_kind == LengthKind::Delimited;
-                s = alloc::borrow::Cow::Owned(self.apply_escape_scheme_with_delims(
-                    &s,
+                let use_active_delims = opts.eff_len_kind == LengthKind::Delimited;
+                *s = alloc::borrow::Cow::Owned(self.apply_escape_scheme_with_delims(
+                    s,
                     scheme,
                     use_active_delims,
-                    Some(&eff_encoding),
+                    Some(opts.eff_encoding),
                 )?);
             }
         }
-
-        // Phase 3: Dispatch to sub-byte packed writer if the encoding width is < 8 bits/char.
-        // Sub-byte transcoding validates `encodingErrorPolicy` per scalar code word internally.
-        if let Some(cb) = sub_byte_cb {
-            return self.unparse_sub_byte_text(&s, val, term, cb, allow_truncate);
-        }
-
-        // DFDL §11.2 / T2-P0-2: Validate unmappable characters after escape scheme expansion
-        // so escape characters and block delimiters introduced by escaping are checked too.
-        check_unmappable_text(&s, &eff_encoding, term.framing.encoding_error_policy_error)?;
-
-        // Phase 4: Align, pad/justify/truncate to length constraints, and write encoded bytes.
-        // `emit_facet_warnings = true` enables non-fatal length facet diagnostics for non-nil values.
-        self.write_padded_text_with_trunc(s, val, term, true, allow_truncate)
+        Ok(())
     }
+}
+
+/// Bundled framing and truncation parameters for [`UnparserEngine::apply_text_pre_truncation_and_escaping`].
+struct TextEscapeOpts<'e> {
+    eff_encoding: &'e dfdl_core::encoding::EncodingKind,
+    eff_len_kind: LengthKind,
+    sub_byte_cb: Option<usize>,
+    allow_truncate: bool,
+}
+
+/// Formats an integer, decimal, or numeric string value in non-decimal radix (2, 8, or 16).
+fn format_non_decimal_integer_text(val: &DfdlValue, text_standard_base: u32) -> DFDLResult<String> {
+    if let Some(n) = val.as_i128() {
+        if n < 0 {
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::ValueOutOfRange,
+                &alloc::format!(
+                    "Unparse Error: Unable to unparse negative value {} when textStandardBase=\"{}\"",
+                    n, text_standard_base
+                ),
+            ));
+        }
+        return Ok(match text_standard_base {
+            2 => alloc::format!("{:b}", n),
+            8 => alloc::format!("{:o}", n),
+            16 => alloc::format!("{:x}", n),
+            _ => alloc::string::ToString::to_string(val),
+        });
+    }
+    if let DfdlValue::Decimal(dec_str) | DfdlValue::String(dec_str) = val {
+        let trimmed = dec_str.trim();
+        let unsigned = if let Some(neg_body) = trimmed.strip_prefix('-') {
+            let (ni, nf) = neg_body.split_once('.').unwrap_or((neg_body, ""));
+            if ni.is_empty() || !ni.bytes().all(|b| b == b'0') || !nf.bytes().all(|b| b == b'0') {
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::ConversionFailed,
+                    &alloc::format!(
+                        "Unparse Error: Unable to unparse negative value {} when textStandardBase=\"{}\"",
+                        trimmed, text_standard_base
+                    ),
+                ));
+            }
+            neg_body
+        } else {
+            trimmed.strip_prefix('+').unwrap_or(trimmed)
+        };
+        let int_digits = if let Some((i, f)) = unsigned.split_once('.') {
+            if !f.bytes().all(|b| b == b'0') {
+                return Err(DFDLError::unparse(
+                    dfdl_core::UnparseKind::ConversionFailed,
+                    &alloc::format!(
+                        "Unparse Error: dfdl:textStandardBase=\"{}\" cannot unparse fractional value {}",
+                        text_standard_base, dec_str
+                    ),
+                ));
+            }
+            i
+        } else {
+            unsigned
+        };
+        if int_digits.is_empty() || !int_digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(DFDLError::unparse(
+                dfdl_core::UnparseKind::EncodingError,
+                &alloc::format!(
+                    "Unparse Error: Value {} is not a valid integer for textStandardBase=\"{}\"",
+                    dec_str,
+                    text_standard_base
+                ),
+            ));
+        }
+        return Ok(convert_big_dec_to_radix(int_digits, text_standard_base));
+    }
+    Ok(alloc::string::ToString::to_string(val))
 }
 
 /// Formats a calendar value using its implicit XSD/DFDL representation when no

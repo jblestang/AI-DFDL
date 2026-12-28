@@ -9926,9 +9926,9 @@ fn test_p1_to_p5_sir_lowering_invariants() {
     assert!(sem.term_can_match_qname(NodeId(1), &QName::local("a")));
     assert!(!sem.term_can_match_qname(NodeId(1), &QName::local("missing")));
 
-    // P3: Non-arena schema has empty `direct_arena_plan`.
+    // Non-arena schema has no compiled `DirectFramePlan`.
     assert!(!sem.capabilities().supports_direct_arena_parse());
-    assert!(sem.direct_arena_plan(NodeId(2)).is_none());
+    assert!(sem.direct_frame_plan().is_none());
 
     // P4: `StaticTextFormatExtras` and `CalendarPlan` precompiled fields populated.
     let tf = sem.term_text_format(NodeId(2)).expect("text format");
@@ -10054,7 +10054,7 @@ fn test_p1_to_p5_sir_lowering_invariants() {
     assert!(sem2.check_deferred_sde(NodeId(3), true).is_err());
     assert!(sem2.check_deferred_sde(NodeId(4), true).is_ok());
 
-    // --- P3: Direct-arena eligible schema populates `direct_arena_plan` ---
+    // --- Direct-arena eligible schema compiles a `DirectFramePlan` ---
     let mut b = crate::SchemaBuilder::new();
     let f = b
         .add_term_with_props(
@@ -10079,5 +10079,8 @@ fn test_p1_to_p5_sir_lowering_invariants() {
     b.set_root(f);
     let arena_sem = b.build_semantic().expect("arena semantic schema");
     assert!(arena_sem.capabilities().supports_direct_arena_parse());
-    assert!(arena_sem.direct_arena_plan(f).is_some());
+    assert!(arena_sem.capabilities().supports_direct_arena_unparse());
+    // Bare simple root stays eligible for direct arena capability bits; `DirectFramePlan`
+    // targets complex frames.
+    assert!(arena_sem.direct_frame_plan().is_none());
 }

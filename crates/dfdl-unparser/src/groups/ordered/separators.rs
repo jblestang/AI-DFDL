@@ -223,8 +223,8 @@ impl<'a> UnparserEngine<'a> {
         out_segments: &mut Vec<suspensions::DeferredSegment>,
     ) -> DFDLResult<bool> {
         // Consume one-shot skip flag set when a previously suspended leading separator starts a tail.
-        let skipped = if self.skip_next_leading_sep {
-            self.skip_next_leading_sep = false;
+        let skipped = if self.control.skip_next_leading_sep {
+            self.control.skip_next_leading_sep = false;
             None
         } else {
             self.write_sequence_separator(ctx.eval_ctx, sep).err()

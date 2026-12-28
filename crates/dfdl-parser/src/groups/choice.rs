@@ -108,7 +108,7 @@ use alloc::vec::Vec;
 use super::super::{ParserEngine, PouKind};
 use crate::element;
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetBuilderQueryExt};
+use dfdl_core::infoset::{DfdlValue, ParseInfosetSink};
 use dfdl_sir::semantic::{ChoicePlan, EffectFlags, SemanticTerm};
 use dfdl_sir::types::LengthKind;
 
@@ -194,12 +194,11 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &'a SemanticTerm,
         choice: &ChoicePlan,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
-        // Capture choice-level layout and initiatedContent flags up front for inner closures.
+        // Capture choice-level layout flag up front for inner closures.
         let choice_length_kind = choice.choice_length_kind;
-        let choice_initiated_content = choice.initiated_content;
         // Wrap framing, branch execution, and trailing skip in a closure so post-choice
         // discriminators/asserts always inspect the finalized `choice_res`.
         let choice_res: DFDLResult<()> = (|| -> DFDLResult<()> {
@@ -343,508 +342,35 @@ impl<'a> ParserEngine<'a> {
                     None
                 };
 
-                // Look up any precompiled `dfdl:choiceDispatchKey` AST before branching on dispatch mode.
-                let dispatch_ast = self
-                    .core
-                    .schema
-                    .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey);
                 if matches!(
                     choice.parse_dispatch,
                     dfdl_sir::semantic::ChoiceParseDispatch::Direct { .. }
                 ) {
-                    // Direct dispatch mode (`dfdl:choiceDispatchKey`): select exactly one branch without
-                    // pushing a `PouKind::Choice` frame or backtracking across alternatives.
-                    // Fast path: precompiled SIR `CompiledLookAheadDispatch` (`dfdlx:lookAhead(offset, bits)`).
-                    let mut direct_branch_id: Option<dfdl_sir::NodeId> = None;
-                    // Skip specialized lookahead shortcut when diagnostic/parity flags force the general
-                    // XPath expression evaluator.
-                    if !self.core.fused_telemetry.force_general_exec
-                        && !self.is_general_expr_eval_forced()
-                    {
-                        if let dfdl_sir::semantic::ChoiceParseDispatch::Direct {
-                            key_ranges,
-                            lookahead: Some(la),
-                            ..
-                        } = &choice.parse_dispatch
-                        {
-                            // `dfdlx:lookAhead` produces an unsigned integer; when strict result coercion
-                            // is disabled (`allow_expression_result_coercion == false`) and the schema did
-                            // not wrap it in `xs:string`/`fn:string`, reject the implicit uint->string cast.
-                            if !la.cast_to_string && !self.allow_expression_result_coercion {
-                                element::validate_expression_result_coercion(
-                                    &DfdlValue::UnsignedLong(0),
-                                    &dfdl_core::infoset::DfdlSimpleType::String,
-                                )?;
-                            }
-                            // Sample `bit_count` bits at `offset_bits` ahead of the current stream cursor
-                            // without advancing the reader position.
-                            let raw_u128 = self
-                                .reader
-                                .lookahead_bits(la.offset_bits, usize::from(la.bit_count))?;
-                            // Compiler invariants guarantee `1 <= la.bit_count <= 64`, so `raw_u128` must
-                            // always fit in `u64`.
-                            let raw = u64::try_from(raw_u128).map_err(|_| {
-                                DFDLError::internal_invariant_static(
-                                    "Look-ahead dispatch width exceeded 64 bits",
-                                )
-                            })?;
-                            // Match the sampled integer against the precompiled LUT/binary-search table
-                            // and `dfdl:choiceBranchKeyRanges`.
-                            if let Some(id) = la.lookup_u64(raw, key_ranges) {
-                                direct_branch_id = Some(id);
-                            } else {
-                                return Err(DFDLError::parse(dfdl_core::ParseKind::ChoiceExhausted,
-                            &alloc::format!(
-                                "Parse Error: Choice dispatch key ({}) failed to match any of the branch keys",
-                                raw
-                            ),
-                        ));
-                            }
-                        }
-                    }
-
-                    // Use the lookahead branch ID if resolved; otherwise evaluate `choiceDispatchKey`
-                    // via the scalar-slot fast path or full XPath 2.0 interpreter (`SIR-01`/`SIR-04`).
-                    let branch_id = if let Some(id) = direct_branch_id {
-                        id
-                    } else {
-                        // Resolve precompiled AST or surface deferred lowering-time SDE (zero runtime
-                        // `parse_expr` or `term_property_introspection` reads).
-                        let Some(ast) = dispatch_ast.or(self
-                            .core
-                            .schema
-                            .resolve_term_expr(
-                                term.id,
-                                dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey,
-                            )?
-                            .and_then(|e| e.ast.as_ref()))
-                        else {
-                            return Err(DFDLError::sde_static(
-                                dfdl_core::SdeKind::ExpressionSyntax,
-                                "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
-                            ));
-                        };
-                        // Only construct the current infoset path when the AST actually navigates relative
-                        // or root infoset nodes; pure constant/lookahead expressions use root cheaply.
-                        let current_path = if ast.needs_infoset_doc() {
-                            builder.try_current_path()?
-                        } else {
-                            dfdl_core::types::InfosetPath::root()
-                        };
-
-                        // Second-tier fast path: read integer scalar dispatch keys directly through
-                        // `InfosetBuilderView` without instantiating an XPath evaluation context.
-                        let shared_dispatch_key = if self.is_general_expr_eval_forced() {
-                            None
-                        } else {
-                            // Resolve namespace bindings and active function registry (engine override or
-                            // global) so UDF overrides on `string` are respected.
-                            let cdk_ns = self.core.schema.term_origin_namespaces(
-                                term.id,
-                                dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey,
-                            );
-                            let global_reg = if self.core.function_registry.is_none() {
-                                dfdl_expression::get_global_function_registry()
-                            } else {
-                                None
-                            };
-                            let active_reg = self.core.function_registry.or(global_reg.as_deref());
-                            if let Some(path) = extract_simple_scalar_dispatch_path(
-                                ast,
-                                self.allow_expression_result_coercion,
-                                cdk_ns,
-                                active_reg,
-                            ) {
-                                // Bind slot 0 to the predicate-free infoset path using the choice's
-                                // namespace environment and unqualified step policy.
-                                let binding = [dfdl_core::kernel::state::SlotBinding {
-                                    path,
-                                    current_path: &current_path,
-                                    namespaces: cdk_ns,
-                                    policy: self.core.schema.unqualified_path_step_policy(),
-                                }];
-                                let view =
-                                    dfdl_core::kernel::state::InfosetBuilderView::with_bindings(
-                                        builder,
-                                        &binding,
-                                        self.core.current_occurs_index,
-                                        self.reader.position().0,
-                                    );
-                                // Non-integer or unavailable slots return `None`, falling through to the
-                                // general XPath evaluator so canonical formatting and error handling stay exact.
-                                dfdl_core::kernel::state::read_dispatch_int_key(
-                                    &view,
-                                    dfdl_core::kernel::state::ValueSlotId(0),
-                                )
-                                .ok()
-                                .flatten()
-                                .map(|n| alloc::format!("{n}"))
-                            } else {
-                                None
-                            }
-                        };
-
-                        // General fallback: evaluate the compiled/parsed XPath expression in full context
-                        // and coerce the result to a string key.
-                        let key_str = if let Some(fast_key) = shared_dispatch_key {
-                            fast_key
-                        } else {
-                            // Combine engine-level and global flags before evaluating compiled/parsed AST.
-                            let force_general = self.core.fused_telemetry.force_general_exec
-                                || self.is_general_expr_eval_forced();
-                            let dispatch_entry = self.core.schema.term_expr_entry(
-                                term.id,
-                                dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey,
-                            );
-                            // Bind the expression context to `term.id` and its compiled namespace map;
-                            // prefer `eval_compiled_expr` when SIR compiled metadata is available.
-                            let val = self.with_expr_context(
-                                builder,
-                                &current_path,
-                                Some(term.id),
-                                dispatch_entry.and_then(|e| e.ns_env.as_deref()),
-                                |ctx| match dispatch_entry {
-                                    Some(entry) => dfdl_expression::eval_compiled_expr(
-                                        entry,
-                                        ctx,
-                                        force_general,
-                                    ),
-                                    None => dfdl_expression::eval_expr(ast, ctx),
-                                },
-                            )?;
-                            // Enforce strict DFDL expression coercion rules when implicit conversion to
-                            // `xs:string` is disabled.
-                            if !self.allow_expression_result_coercion {
-                                element::validate_expression_result_coercion(
-                                    &val,
-                                    &dfdl_core::infoset::DfdlSimpleType::String,
-                                )?;
-                            }
-                            // Format integral and string values canonically for branch-key lookup; other
-                            // DfdlValue variants delegate to their XPath lexical `Display` representation.
-                            // Integral types cover both signed (`Int`/`Long`/`Short`/`Byte`) and unsigned
-                            // (`UnsignedInt`/`UnsignedLong`/`UnsignedShort`/`UnsignedByte`) widths so
-                            // base-10 keys match `choiceBranchKey` tokens and `choiceBranchKeyRanges`.
-                            match val {
-                                DfdlValue::String(s) => s,
-                                DfdlValue::Int(n) => alloc::format!("{}", n),
-                                DfdlValue::Long(n) => alloc::format!("{}", n),
-                                DfdlValue::Short(n) => alloc::format!("{}", n),
-                                DfdlValue::Byte(n) => alloc::format!("{}", n),
-                                DfdlValue::UnsignedInt(n) => alloc::format!("{}", n),
-                                DfdlValue::UnsignedLong(n) => alloc::format!("{}", n),
-                                DfdlValue::UnsignedShort(n) => alloc::format!("{}", n),
-                                DfdlValue::UnsignedByte(n) => alloc::format!("{}", n),
-                                _ => alloc::format!("{}", val),
-                            }
-                        };
-                        // DFDL §15.1.2: `choiceDispatchKey` must evaluate to a non-empty string at runtime.
-                        if key_str.is_empty() {
-                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::RuntimeSde,
-                        "Runtime Schema Definition Error: Non-empty string required for choiceDispatchKey",
-                    ));
-                        }
-
-                        // Resolve `key_str` against the choice's exact `choiceBranchKey` map and
-                        // `choiceBranchKeyRanges` in schema declaration order.
-                        let matched_branch_id =
-                            if let Some(choice_plan) = self.core.schema.choice_plan(term.id) {
-                                choice_plan.lookup_dispatch_key(&key_str)
-                            } else {
-                                None
-                            };
-
-                        // Reject unmatched dispatch keys as a Parse Error (not recoverable via PoU).
-                        match matched_branch_id {
-                            Some(id) => id,
-                            None => {
-                                return Err(DFDLError::parse(dfdl_core::ParseKind::ChoiceExhausted,
-                            &alloc::format!(
-                                "Parse Error: Choice dispatch key ({}) failed to match any of the branch keys",
-                                key_str
-                            ),
-                        ));
-                            }
-                        }
-                    };
-
-                    // Record the branch start bit offset, compute any explicit-length bit bound, and
-                    // reserve one infoset child slot before parsing the dispatched branch.
-                    let branch_start_pos = self.reader.position().0;
-                    // Saturating addition prevents arithmetic overflow on large explicit lengths near `usize::MAX`.
-                    let limit_bit = explicit_choice_bits
-                        .map(|choice_bits| branch_start_pos.saturating_add(choice_bits));
-                    builder.reserve_current_children(1);
-                    // Shield outer delimiters and clamp reader `bit_limit` when `choiceLengthKind="explicit"`.
-                    // Passing `eval_term.is_some()` increments `outer_bounded_terminators` inside the
-                    // bounded scope so nested elements do not erroneously omit their EOF terminators.
-                    let dispatch_res = self.with_bounded_scope(
-                        builder,
-                        limit_bit,
+                    return self.parse_choice_direct_dispatch(
+                        term,
+                        choice,
+                        explicit_choice_bits,
                         eval_term.is_some(),
-                        |this, builder| this.parse_term(branch_id, builder),
+                        builder,
                     );
-                    match dispatch_res {
-                        Ok(()) => {
-                            // For explicit-length choices, verify the branch did not overrun `choiceLength`
-                            // and skip any `ChoiceUnused` padding bits under the choice's `bitOrder`.
-                            if let Some(choice_bits) = explicit_choice_bits {
-                                let consumed =
-                                    self.reader.position().0.saturating_sub(branch_start_pos);
-                                if consumed > choice_bits {
-                                    return Err(DFDLError::parse_static(dfdl_core::ParseKind::ChoiceExhausted,
-                                "Parse Error: Branch consumed data exceeding explicit choiceLength",
-                            ));
-                                }
-                                if consumed < choice_bits {
-                                    // Ensure the choice's `bitOrder` is active (must be byte-aligned if
-                                    // switching) before skipping unused trailing bits in the choice box.
-                                    self.ensure_bit_order(term.framing.bit_order)?;
-                                    let pad_bits = choice_bits.saturating_sub(consumed);
-                                    self.reader.skip_bits(pad_bits)?;
-                                }
-                            }
-                            return Ok(());
-                        }
-                        Err(e) => {
-                            // Propagate fatal errors verbatim; wrap recoverable branch errors with choice
-                            // dispatch context.
-                            if e.is_fatal() {
-                                return Err(e);
-                            }
-                            return Err(DFDLError::parse(
-                                dfdl_core::ParseKind::ChoiceExhausted,
-                                &alloc::format!(
-                                    "Parse Error: Choice dispatch branch failed: {}",
-                                    e
-                                ),
-                            ));
-                        }
-                    }
                 }
 
-                // Sequential PoU branch exploration: try each branch in schema declaration order until
-                // one succeeds or a discriminator resolves the choice Point of Uncertainty.
-                let mut choice_succeeded = false;
-                // Cap collected branch failure messages at 16 to bound diagnostic memory on large choices.
-                let mut branch_errors: Vec<dfdl_core::error::ErrorMessage> = Vec::new();
-                // Helper closure appending recoverable branch failure messages until the cap is reached.
-                let push_branch_err =
-                    |errors: &mut Vec<dfdl_core::error::ErrorMessage>,
-                     msg: dfdl_core::error::ErrorMessage| {
-                        // Silently drop excess error messages beyond 16 while preserving earlier branch context.
-                        if errors.len() < 16 {
-                            errors.push(msg);
-                        }
-                    };
-                // Push the `PouKind::Choice` frame onto `pou_stack`; paired with `end_pou` below.
-                let pou = self.begin_pou(PouKind::Choice {
-                    initiated_content: choice_initiated_content,
-                });
-
-                let loop_res: DFDLResult<()> = (|| {
-                    for b in &choice.branches {
-                        let branch_id = b.branch_id;
-                        // Snapshot both reader cursor/bit-order and infoset builder state for backtracking.
-                        let cp = self.checkpoint_state(builder);
-
-                        // Skip stale/unresolvable branch IDs defensively if absent from semantic table.
-                        let branch_term = match self.core.schema.semantic_term(branch_id) {
-                            Some(t) => t,
-                            None => continue,
-                        };
-                        // DFDL §14.3: An element branch with `dfdl:inputValueCalc` consumes no input and
-                        // has no initiator, so it is forbidden inside `dfdl:initiatedContent="yes"`.
-                        if choice_initiated_content
-                            && branch_term.is_element()
-                            && branch_term
-                                .analysis
-                                .local_effects
-                                .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
-                        {
-                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
-                        "Schema Definition Error: Choice branch with dfdl:inputValueCalc cannot be used inside dfdl:initiatedContent='yes'",
-                    ));
-                        }
-
-                        // Anchor the explicit-length upper bit bound at the branch's pre-parse bit offset
-                        // (`cp.reader_cp.bit_position.0`) and reserve one child slot in the infoset.
-                        let limit_bit = explicit_choice_bits.map(|choice_bits| {
-                            cp.reader_cp.bit_position.0.saturating_add(choice_bits)
-                        });
-                        builder.reserve_current_children(1);
-                        // Pass `choice_initiated_content` so matching a direct branch's initiator marks
-                        // `pou` discriminated before parsing the branch's body; `eval_term.is_some()`
-                        // ensures outer-terminator EOF tracking remains accurate inside bounded scopes.
-                        let branch_res = self.with_bounded_scope(
-                            builder,
-                            limit_bit,
-                            eval_term.is_some(),
-                            |this, builder| {
-                                this.parse_term_with_initiated_parent(
-                                    branch_id,
-                                    builder,
-                                    choice_initiated_content,
-                                )
-                            },
-                        );
-                        match branch_res {
-                            Ok(()) => {
-                                // Validate explicit `choiceLength` bounds and skip any `ChoiceUnused` tail.
-                                if let Some(choice_bits) = explicit_choice_bits {
-                                    let start_pos = cp.reader_cp.bit_position.0;
-                                    let consumed =
-                                        self.reader.position().0.saturating_sub(start_pos);
-                                    if consumed > choice_bits {
-                                        // Over-consumption fails the branch; if already discriminated, preserve
-                                        // diagnostics without failing on `max_backtrack_bytes` (`AUD-07`).
-                                        if self.is_pou_discriminated(pou) {
-                                            let _ = self.rollback_checkpoint(
-                                                builder,
-                                                &cp,
-                                                crate::checkpoint::RollbackMode::FatalPreserveDiagnostics,
-                                            );
-                                            return Err(DFDLError::parse(dfdl_core::ParseKind::ChoiceExhausted,
-                                                "Parse Error: All Choice Alternatives Failed: Branch consumed data exceeding explicit choiceLength",
-                                            ));
-                                        }
-                                        self.rollback_state(builder, &cp)?;
-                                        push_branch_err(
-                                    &mut branch_errors,
-                                    dfdl_core::error::ErrorMessage::Static(
-                                        "Parse Error: Branch consumed data exceeding explicit choiceLength",
-                                    ),
-                                );
-                                        continue;
-                                    }
-                                    if consumed < choice_bits {
-                                        // Align bit-order semantics to the choice before skipping trailing
-                                        // `ChoiceUnused` bits.
-                                        self.ensure_bit_order(term.framing.bit_order)?;
-                                        let pad_bits = choice_bits.saturating_sub(consumed);
-                                        // DFDL §15.1.2: ChoiceUnused region must exist in the input stream.
-                                        // If skipping padding bits fails (e.g. truncated input), propagate error
-                                        // with proper discriminator and backtracking semantics.
-                                        if let Err(e) = self.reader.skip_bits(pad_bits) {
-                                            // Fatal errors (e.g. `ImplementationLimit`) must never be swallowed
-                                            // or downgraded to a backtrackable choice-branch failure.
-                                            if e.is_fatal() {
-                                                let _ = self.rollback_state(builder, &cp);
-                                                return Err(e);
-                                            }
-                                            // Preserve diagnostics without hitting `max_backtrack_bytes`
-                                            // on an already-discriminated PoU failure (`AUD-07`).
-                                            if self.is_pou_discriminated(pou) {
-                                                let _ = self.rollback_checkpoint(
-                                                    builder,
-                                                    &cp,
-                                                    crate::checkpoint::RollbackMode::FatalPreserveDiagnostics,
-                                                );
-                                                let msg = alloc::format!(
-                                                    "Parse Error: All Choice Alternatives Failed: {}",
-                                                    e
-                                                );
-                                                return Err(DFDLError::parse(
-                                                    dfdl_core::ParseKind::ChoiceExhausted,
-                                                    &msg,
-                                                ));
-                                            }
-                                            push_branch_err(
-                                                &mut branch_errors,
-                                                dfdl_core::error::ErrorMessage::Allocated(
-                                                    alloc::format!(
-                                            "Parse Error: All Choice Alternatives Failed: {}",
-                                            e
-                                        ),
-                                                ),
-                                            );
-                                            self.rollback_state(builder, &cp)?;
-                                            continue;
-                                        }
-                                    }
-                                }
-                                // First winning alternative commits the choice; skip remaining branches.
-                                choice_succeeded = true;
-                                break;
-                            }
-                            Err(e) => {
-                                // Fatal errors bypass PoU backtracking completely.
-                                if e.is_fatal() {
-                                    return Err(e);
-                                }
-                                // If a discriminator or `initiatedContent` resolved this choice PoU before
-                                // the branch failed, preserve diagnostics without full rollback (`AUD-07`).
-                                if self.is_pou_discriminated(pou) {
-                                    let _ = self.rollback_checkpoint(
-                                        builder,
-                                        &cp,
-                                        crate::checkpoint::RollbackMode::FatalPreserveDiagnostics,
-                                    );
-                                    let msg = alloc::format!(
-                                        "Parse Error: All Choice Alternatives Failed: {}",
-                                        e
-                                    );
-                                    return Err(DFDLError::parse(
-                                        dfdl_core::ParseKind::ChoiceExhausted,
-                                        &msg,
-                                    ));
-                                }
-                                // Otherwise record the diagnostic, restore state, and try the next branch.
-                                push_branch_err(&mut branch_errors, e.message);
-                                self.rollback_state(builder, &cp)?;
-                            }
-                        }
-                    }
-                    Ok(())
-                })();
-
-                // Always pop the `PouKind::Choice` frame before propagating `loop_res?` errors so
-                // `pou_stack` remains balanced on SDE or fatal error returns.
-                let _ = self.end_pou(pou);
-                loop_res?;
-
-                // If every branch failed without discriminating, emit an aggregated choice failure error
-                // preserving up to 16 branch reasons for diagnostics.
-                if !choice_succeeded {
-                    let err_detail = if !branch_errors.is_empty() {
-                        let formatted: Vec<String> = branch_errors
-                            .iter()
-                            .map(|m| {
-                                alloc::format!(
-                                    "Alternative failed. Reason(s): List({})",
-                                    m.as_str()
-                                )
-                            })
-                            .collect();
-                        alloc::format!(
-                    "Parse Error: All Choice Alternatives Failed (All choice branches failed to parse or satisfy discriminators; All choice alternatives failed). Branch failures: {}",
-                    formatted.join("; ")
+                self.parse_choice_speculative_branches(
+                    term,
+                    choice,
+                    explicit_choice_bits,
+                    eval_term.is_some(),
+                    builder,
                 )
-                    } else {
-                        // Empty `<xs:choice/>` or all branches skipped: emit the canonical generic message.
-                        alloc::string::String::from(
-                    "Parse Error: All Choice Alternatives Failed (All choice branches failed to parse or satisfy discriminators; All choice alternatives failed)",
-                )
-                    };
-                    return Err(DFDLError::parse(
-                        dfdl_core::ParseKind::ChoiceExhausted,
-                        &err_detail,
-                    ));
-                }
-
-                Ok(())
             })();
 
             // Clean up any terminator/delimiter pushed onto the in-scope stacks and match the choice's
             // own `dfdl:terminator` if branch resolution succeeded and EOF omission does not apply.
             if let Some(ref t) = eval_term {
                 if pushed_choice_term {
-                    // Unwind both delimiter stacks symmetrically even when `inner_choice_res` is `Err`.
                     let _ = self.delim_scope.in_scope_terminators.pop();
                     let _ = self.delim_scope.in_scope_delimiters.pop();
                 }
-                // Only match the choice's own terminator when branch parsing succeeded and document-final
-                // EOF omission (`dfdl:documentFinalTerminatorCanBeMissing`) does not exempt it.
                 if inner_choice_res.is_ok() && !self.can_omit_document_final_terminator_sir(term) {
                     if let Err(e) = self.match_group_terminator_with_mta(term, t) {
                         inner_choice_res = Err(e);
@@ -852,18 +378,22 @@ impl<'a> ParserEngine<'a> {
                 }
             }
             inner_choice_res?;
-            // Apply any `dfdl:trailingSkip` defined on the choice group after its terminator.
             self.apply_term_trailing_skip(term)
         })();
-        // Inspect the choice's compiled statement plan for `<dfdl:discriminator>` and `<dfdl:assert>`.
-        // Statements are evaluated after the choice terminator and trailing skip so the stream cursor
-        // and infoset reflect the complete choice term.
+        self.evaluate_choice_statements(term, choice_res, builder)
+    }
+
+    /// Evaluates post-choice `<dfdl:discriminator>` and `<dfdl:assert>` statements (DFDL §9.5).
+    fn evaluate_choice_statements(
+        &mut self,
+        term: &'a SemanticTerm,
+        choice_res: DFDLResult<()>,
+        builder: &mut dyn ParseInfosetSink,
+    ) -> DFDLResult<()> {
         let stmt_plan = self.core.schema.statement_plan(term.id);
         let has_expr_disc = stmt_plan.is_some_and(|sp| sp.has_expr_discriminator);
         let has_asserts = stmt_plan.is_some_and(|sp| sp.has_pattern_asserts || sp.has_expr_asserts);
         if choice_res.is_ok() {
-            // DFDL §9.5.1: Evaluate expression discriminator first so PoU resolution occurs before
-            // running choice-level pattern/expression `<dfdl:assert>` checks.
             if has_expr_disc {
                 self.evaluate_discriminator(term, None, builder)?;
             }
@@ -871,9 +401,6 @@ impl<'a> ParserEngine<'a> {
                 self.evaluate_asserts(term, None, builder)?;
             }
         } else if let Err(ref orig_err) = choice_res {
-            // DFDL §9.5: When the choice fails non-fatally, still evaluate an expression
-            // discriminator so a `true` condition can resolve an enclosing PoU; ignore non-fatal
-            // discriminator errors in favor of `orig_err`, but propagate fatal discriminator errors.
             if !orig_err.is_fatal() && has_expr_disc {
                 if let Err(disc_err) = self.evaluate_discriminator(term, None, builder) {
                     if disc_err.is_fatal() {
@@ -882,8 +409,409 @@ impl<'a> ParserEngine<'a> {
                 }
             }
         }
-
         choice_res
+    }
+
+    /// Executes `ChoiceParseDispatch::Direct` (`dfdlx:lookAhead` fast path or `choiceDispatchKey`).
+    fn parse_choice_direct_dispatch(
+        &mut self,
+        term: &'a SemanticTerm,
+        choice: &ChoicePlan,
+        explicit_choice_bits: Option<usize>,
+        has_choice_terminator: bool,
+        builder: &mut dyn ParseInfosetSink,
+    ) -> DFDLResult<()> {
+        let dispatch_ast = self
+            .core
+            .schema
+            .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey);
+        let mut direct_branch_id: Option<dfdl_sir::NodeId> = None;
+        if !self.core.fused_telemetry.force_general_exec && !self.is_general_expr_eval_forced() {
+            if let dfdl_sir::semantic::ChoiceParseDispatch::Direct {
+                key_ranges,
+                lookahead: Some(la),
+                ..
+            } = &choice.parse_dispatch
+            {
+                if !la.cast_to_string && !self.options.allow_expression_result_coercion {
+                    element::validate_expression_result_coercion(
+                        &DfdlValue::UnsignedLong(0),
+                        &dfdl_core::infoset::DfdlSimpleType::String,
+                    )?;
+                }
+                let raw_u128 = self
+                    .reader
+                    .lookahead_bits(la.offset_bits, usize::from(la.bit_count))?;
+                let raw = u64::try_from(raw_u128).map_err(|_| {
+                    DFDLError::internal_invariant_static(
+                        "Look-ahead dispatch width exceeded 64 bits",
+                    )
+                })?;
+                if let Some(id) = la.lookup_u64(raw, key_ranges) {
+                    direct_branch_id = Some(id);
+                } else {
+                    return Err(DFDLError::parse(
+                        dfdl_core::ParseKind::ChoiceExhausted,
+                        &alloc::format!(
+                            "Parse Error: Choice dispatch key ({}) failed to match any of the branch keys",
+                            raw
+                        ),
+                    ));
+                }
+            }
+        }
+
+        let branch_id = if let Some(id) = direct_branch_id {
+            id
+        } else {
+            self.resolve_choice_dispatch_key_branch(term, dispatch_ast, builder)?
+        };
+
+        let branch_start_pos = self.reader.position().0;
+        let limit_bit =
+            explicit_choice_bits.map(|choice_bits| branch_start_pos.saturating_add(choice_bits));
+        builder.reserve_current_children(1);
+        let dispatch_res = self.with_bounded_scope(
+            builder,
+            limit_bit,
+            has_choice_terminator,
+            |this, builder| this.parse_term_into_sink(branch_id, builder),
+        );
+        match dispatch_res {
+            Ok(()) => {
+                if let Some(choice_bits) = explicit_choice_bits {
+                    let consumed = self.reader.position().0.saturating_sub(branch_start_pos);
+                    if consumed > choice_bits {
+                        return Err(DFDLError::parse_static(
+                            dfdl_core::ParseKind::ChoiceExhausted,
+                            "Parse Error: Branch consumed data exceeding explicit choiceLength",
+                        ));
+                    }
+                    if consumed < choice_bits {
+                        self.ensure_bit_order(term.framing.bit_order)?;
+                        let pad_bits = choice_bits.saturating_sub(consumed);
+                        self.reader.skip_bits(pad_bits)?;
+                    }
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if e.is_fatal() {
+                    return Err(e);
+                }
+                Err(DFDLError::parse(
+                    dfdl_core::ParseKind::ChoiceExhausted,
+                    &alloc::format!("Parse Error: Choice dispatch branch failed: {}", e),
+                ))
+            }
+        }
+    }
+
+    /// Evaluates `dfdl:choiceDispatchKey` (via scalar-slot fast path or general XPath) and looks
+    /// up the matching branch ID.
+    fn resolve_choice_dispatch_key_branch(
+        &mut self,
+        term: &'a SemanticTerm,
+        dispatch_ast: Option<&'a dfdl_core::expr::ast::ExprAst>,
+        builder: &mut dyn ParseInfosetSink,
+    ) -> DFDLResult<dfdl_sir::NodeId> {
+        let Some(ast) = dispatch_ast.or(self
+            .core
+            .schema
+            .resolve_term_expr(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey)?
+            .and_then(|e| e.ast.as_ref()))
+        else {
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::ExpressionSyntax,
+                "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
+            ));
+        };
+        let current_path = if ast.needs_infoset_doc() {
+            builder.try_current_path()?
+        } else {
+            dfdl_core::types::InfosetPath::root()
+        };
+
+        let shared_dispatch_key = if self.is_general_expr_eval_forced() {
+            None
+        } else {
+            let cdk_ns = self
+                .core
+                .schema
+                .term_origin_namespaces(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey);
+            let global_reg = if self.core.function_registry.is_none() {
+                dfdl_expression::get_global_function_registry()
+            } else {
+                None
+            };
+            let active_reg = self.core.function_registry.or(global_reg.as_deref());
+            if let Some(path) = extract_simple_scalar_dispatch_path(
+                ast,
+                self.options.allow_expression_result_coercion,
+                cdk_ns,
+                active_reg,
+            ) {
+                let binding = [dfdl_core::kernel::state::SlotBinding {
+                    path,
+                    current_path: &current_path,
+                    namespaces: cdk_ns,
+                    policy: self.core.schema.unqualified_path_step_policy(),
+                }];
+                if let Some(tree_builder) = builder.as_tree_builder() {
+                    let view = dfdl_core::kernel::state::InfosetBuilderView::with_bindings(
+                        tree_builder,
+                        &binding,
+                        self.core.current_occurs_index,
+                        self.reader.position().0,
+                    );
+                    dfdl_core::kernel::state::read_dispatch_int_key(
+                        &view,
+                        dfdl_core::kernel::state::ValueSlotId(0),
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|n| alloc::format!("{n}"))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        let key_str = if let Some(fast_key) = shared_dispatch_key {
+            fast_key
+        } else {
+            let force_general =
+                self.core.fused_telemetry.force_general_exec || self.is_general_expr_eval_forced();
+            let dispatch_entry = self
+                .core
+                .schema
+                .term_expr_entry(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey);
+            let val = self.with_expr_context(
+                builder,
+                &current_path,
+                Some(term.id),
+                dispatch_entry.and_then(|e| e.ns_env.as_deref()),
+                |ctx| match dispatch_entry {
+                    Some(entry) => dfdl_expression::eval_compiled_expr(entry, ctx, force_general),
+                    None => dfdl_expression::eval_expr(ast, ctx),
+                },
+            )?;
+            if !self.options.allow_expression_result_coercion {
+                element::validate_expression_result_coercion(
+                    &val,
+                    &dfdl_core::infoset::DfdlSimpleType::String,
+                )?;
+            }
+            match val {
+                DfdlValue::String(s) => s,
+                DfdlValue::Int(n) => alloc::format!("{}", n),
+                DfdlValue::Long(n) => alloc::format!("{}", n),
+                DfdlValue::Short(n) => alloc::format!("{}", n),
+                DfdlValue::Byte(n) => alloc::format!("{}", n),
+                DfdlValue::UnsignedInt(n) => alloc::format!("{}", n),
+                DfdlValue::UnsignedLong(n) => alloc::format!("{}", n),
+                DfdlValue::UnsignedShort(n) => alloc::format!("{}", n),
+                DfdlValue::UnsignedByte(n) => alloc::format!("{}", n),
+                _ => alloc::format!("{}", val),
+            }
+        };
+        if key_str.is_empty() {
+            return Err(DFDLError::sde_static(
+                dfdl_core::SdeKind::RuntimeSde,
+                "Runtime Schema Definition Error: Non-empty string required for choiceDispatchKey",
+            ));
+        }
+        let matched_branch_id = self
+            .core
+            .schema
+            .choice_plan(term.id)
+            .and_then(|choice_plan| choice_plan.lookup_dispatch_key(&key_str));
+        matched_branch_id.ok_or_else(|| {
+            DFDLError::parse(
+                dfdl_core::ParseKind::ChoiceExhausted,
+                &alloc::format!(
+                    "Parse Error: Choice dispatch key ({}) failed to match any of the branch keys",
+                    key_str
+                ),
+            )
+        })
+    }
+
+    /// Explores choice branches sequentially under a `PouKind::Choice` Point of Uncertainty.
+    fn parse_choice_speculative_branches(
+        &mut self,
+        term: &'a SemanticTerm,
+        choice: &ChoicePlan,
+        explicit_choice_bits: Option<usize>,
+        has_choice_terminator: bool,
+        builder: &mut dyn ParseInfosetSink,
+    ) -> DFDLResult<()> {
+        let choice_initiated_content = choice.initiated_content;
+        let mut choice_succeeded = false;
+        let mut branch_errors: Vec<dfdl_core::error::ErrorMessage> = Vec::new();
+        let push_branch_err = |errors: &mut Vec<dfdl_core::error::ErrorMessage>,
+                               msg: dfdl_core::error::ErrorMessage| {
+            if errors.len() < 16 {
+                errors.push(msg);
+            }
+        };
+        let pou = self.begin_pou(PouKind::Choice {
+            initiated_content: choice_initiated_content,
+        });
+
+        let loop_res: DFDLResult<()> = (|| {
+            for b in &choice.branches {
+                let branch_id = b.branch_id;
+                let cp = self.checkpoint_state(builder);
+                let Some(branch_term) = self.core.schema.semantic_term(branch_id) else {
+                    continue;
+                };
+                if choice_initiated_content
+                    && branch_term.is_element()
+                    && branch_term
+                        .analysis
+                        .local_effects
+                        .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
+                {
+                    return Err(DFDLError::sde_static(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
+                        "Schema Definition Error: Choice branch with dfdl:inputValueCalc cannot be used inside dfdl:initiatedContent='yes'",
+                    ));
+                }
+
+                let limit_bit = explicit_choice_bits
+                    .map(|choice_bits| cp.reader_cp.bit_position.0.saturating_add(choice_bits));
+                builder.reserve_current_children(1);
+                let branch_res = self.with_bounded_scope(
+                    builder,
+                    limit_bit,
+                    has_choice_terminator,
+                    |this, builder| {
+                        this.parse_term_with_initiated_parent(
+                            branch_id,
+                            builder,
+                            choice_initiated_content,
+                        )
+                    },
+                );
+                match branch_res {
+                    Ok(()) => {
+                        if let Some(choice_bits) = explicit_choice_bits {
+                            let start_pos = cp.reader_cp.bit_position.0;
+                            let consumed = self.reader.position().0.saturating_sub(start_pos);
+                            if consumed > choice_bits {
+                                if self.is_pou_discriminated(pou) {
+                                    let _ = self.rollback_checkpoint(
+                                        builder,
+                                        &cp,
+                                        crate::checkpoint::RollbackMode::FatalPreserveDiagnostics,
+                                    );
+                                    return Err(DFDLError::parse(
+                                        dfdl_core::ParseKind::ChoiceExhausted,
+                                        "Parse Error: All Choice Alternatives Failed: Branch consumed data exceeding explicit choiceLength",
+                                    ));
+                                }
+                                self.rollback_state(builder, &cp)?;
+                                push_branch_err(
+                                    &mut branch_errors,
+                                    dfdl_core::error::ErrorMessage::Static(
+                                        "Parse Error: Branch consumed data exceeding explicit choiceLength",
+                                    ),
+                                );
+                                continue;
+                            }
+                            if consumed < choice_bits {
+                                self.ensure_bit_order(term.framing.bit_order)?;
+                                let pad_bits = choice_bits.saturating_sub(consumed);
+                                if let Err(e) = self.reader.skip_bits(pad_bits) {
+                                    if e.is_fatal() {
+                                        let _ = self.rollback_state(builder, &cp);
+                                        return Err(e);
+                                    }
+                                    if self.is_pou_discriminated(pou) {
+                                        let _ = self.rollback_checkpoint(
+                                            builder,
+                                            &cp,
+                                            crate::checkpoint::RollbackMode::FatalPreserveDiagnostics,
+                                        );
+                                        let msg = alloc::format!(
+                                            "Parse Error: All Choice Alternatives Failed: {}",
+                                            e
+                                        );
+                                        return Err(DFDLError::parse(
+                                            dfdl_core::ParseKind::ChoiceExhausted,
+                                            &msg,
+                                        ));
+                                    }
+                                    push_branch_err(
+                                        &mut branch_errors,
+                                        dfdl_core::error::ErrorMessage::Allocated(alloc::format!(
+                                            "Parse Error: All Choice Alternatives Failed: {}",
+                                            e
+                                        )),
+                                    );
+                                    self.rollback_state(builder, &cp)?;
+                                    continue;
+                                }
+                            }
+                        }
+                        choice_succeeded = true;
+                        break;
+                    }
+                    Err(e) => {
+                        if e.is_fatal() {
+                            return Err(e);
+                        }
+                        if self.is_pou_discriminated(pou) {
+                            let _ = self.rollback_checkpoint(
+                                builder,
+                                &cp,
+                                crate::checkpoint::RollbackMode::FatalPreserveDiagnostics,
+                            );
+                            let msg = alloc::format!(
+                                "Parse Error: All Choice Alternatives Failed: {}",
+                                e
+                            );
+                            return Err(DFDLError::parse(
+                                dfdl_core::ParseKind::ChoiceExhausted,
+                                &msg,
+                            ));
+                        }
+                        push_branch_err(&mut branch_errors, e.message);
+                        self.rollback_state(builder, &cp)?;
+                    }
+                }
+            }
+            Ok(())
+        })();
+
+        let _ = self.end_pou(pou);
+        loop_res?;
+
+        if !choice_succeeded {
+            let err_detail = if !branch_errors.is_empty() {
+                let formatted: Vec<String> = branch_errors
+                    .iter()
+                    .map(|m| alloc::format!("Alternative failed. Reason(s): List({})", m.as_str()))
+                    .collect();
+                alloc::format!(
+                    "Parse Error: All Choice Alternatives Failed (All choice branches failed to parse or satisfy discriminators; All choice alternatives failed). Branch failures: {}",
+                    formatted.join("; ")
+                )
+            } else {
+                alloc::string::String::from(
+                    "Parse Error: All Choice Alternatives Failed (All choice branches failed to parse or satisfy discriminators; All choice alternatives failed)",
+                )
+            };
+            return Err(DFDLError::parse(
+                dfdl_core::ParseKind::ChoiceExhausted,
+                &err_detail,
+            ));
+        }
+
+        Ok(())
     }
 }
 

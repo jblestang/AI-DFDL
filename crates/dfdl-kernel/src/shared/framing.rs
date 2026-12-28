@@ -246,13 +246,12 @@ pub fn restore_bit_order_if_byte_aligned<C: dfdl_io::BitCursor + ?Sized>(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use dfdl_io::{BitOrder, BitReader, BitWriter, ByteOrder, SliceByteSource, VecByteSink};
 
     #[test]
-    fn test_left_framing_aligns_before_bit_order_switch() {
+    fn test_left_framing_aligns_before_bit_order_switch() -> DFDLResult<()> {
         // Start mid-byte (bit 3) in MSBF; left framing with 8-bit alignment and LSBF target
         // must align to bit 8 first and then switch bitOrder without NotByteAligned.
         let bytes = [0x00u8; 4];
@@ -261,7 +260,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        reader.skip_bits(3).unwrap();
+        reader.skip_bits(3)?;
         let rpos = reader.position().0;
         apply_left_framing_at(
             &mut reader,
@@ -270,8 +269,7 @@ mod tests {
             8,
             BitOrder::LeastSignificantBitFirst,
             0x00,
-        )
-        .unwrap();
+        )?;
         assert_eq!(reader.position().0, 8);
         assert_eq!(reader.bit_order(), BitOrder::LeastSignificantBitFirst);
 
@@ -281,7 +279,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        writer.write_bits(0b101, 3).unwrap();
+        writer.write_bits(0b101, 3)?;
         let wpos = writer.position().0;
         apply_left_framing_at(
             &mut writer,
@@ -290,8 +288,7 @@ mod tests {
             8,
             BitOrder::LeastSignificantBitFirst,
             0x00,
-        )
-        .unwrap();
+        )?;
         assert_eq!(writer.position().0, 8);
         assert_eq!(writer.bit_order(), BitOrder::LeastSignificantBitFirst);
 
@@ -303,8 +300,7 @@ mod tests {
             8,
             BitOrder::LeastSignificantBitFirst,
             0xAA,
-        )
-        .unwrap();
+        )?;
         assert_eq!(writer.position().0, 16);
         let wpos = writer.position().0;
         restore_bit_order_if_byte_aligned(&mut writer, wpos, BitOrder::MostSignificantBitFirst);
@@ -313,5 +309,6 @@ mod tests {
             writer.into_sink().into_vec(),
             alloc::vec![0b1010_0000, 0xAA]
         );
+        Ok(())
     }
 }

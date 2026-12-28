@@ -409,6 +409,22 @@ impl ChoicePlan {
         self.unparse_first_elements.get(idx).map(|e| e.target)
     }
 
+    /// Fast-path lookup matching a schema-bound `term_id` directly against unambiguous
+    /// `ChoiceUnparseMatch::Unique(term_id)` entries (`O1`).
+    ///
+    /// Returns `None` for ambiguous, group-wrapped, or non-matching term IDs so callers can
+    /// fall back to [`Self::select_unparse_branch`] using the full `QName`.
+    #[inline]
+    #[must_use]
+    pub fn select_unparse_branch_by_term_id(&self, term_id: NodeId) -> Option<ChoiceUnparseMatch> {
+        for entry in &self.unparse_first_elements {
+            if entry.target == ChoiceUnparseMatch::Unique(term_id) {
+                return Some(entry.target);
+            }
+        }
+        None
+    }
+
     /// Returns `true` when `dfdl:choiceDispatchKey` is a constant literal expression.
     ///
     /// Used by the unparser to decide whether to emit a Schema Definition Warning (SDW) when

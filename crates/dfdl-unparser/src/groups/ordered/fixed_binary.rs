@@ -8,7 +8,7 @@ use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_kernel::shared::binary_scalar::extract_binary_int_raw_u64;
 use dfdl_kernel::shared::fixed_binary::{
     exec_fixed_binary_unparse, signed_int_fits_bits, unsigned_int_fits_bits,
-    FixedBinaryUnparseCursor, FixedBinaryUnparseMode, FixedUnparseValue,
+    FixedBinaryUnparseCursor, FixedUnparseValue,
 };
 use dfdl_sir::semantic::{FixedBinaryFieldStep, FixedBinaryScalarCodec};
 use dfdl_sir::types::TextJustification;
@@ -95,14 +95,7 @@ impl<'a> UnparserEngine<'a> {
             return Ok(false);
         };
         let mut cursor = TreeUnparseCursor { children };
-        match exec_fixed_binary_unparse(
-            self.core.schema,
-            self.writer,
-            fb,
-            FixedBinaryUnparseMode::Fallback,
-            false,
-            &mut cursor,
-        )? {
+        match exec_fixed_binary_unparse(self.core.schema, self.writer, fb, &mut cursor)? {
             Some(written) => {
                 self.core.fused_telemetry.record_hit();
                 self.child_cursor = self.child_cursor.saturating_add(written);

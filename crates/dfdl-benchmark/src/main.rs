@@ -447,6 +447,95 @@ fn run() -> Result<(), String> {
             "PortableValidator failed to reject invalid pointType byte",
         ));
     }
+    // Compile and verify IPS v2 Protocol Inspector directly on the REAL upstream `fakeTDL` (64B)
+    // and `fakeTDLFile` (192B multi-message with track + identity + dynamic ack/ackID/count) schemas.
+    let ips_msg_plan = ValidatorPlan::compile_protocol_inspector(&msg_schema)
+        .map_err(|rep| format!("IPS v2 rejected upstream fakeTDL: {:?}", rep.first_reason()))?;
+    let ips_file_plan = ValidatorPlan::compile_protocol_inspector(&file_schema).map_err(|rep| {
+        format!(
+            "IPS v2 rejected upstream fakeTDLFile: {:?}",
+            rep.first_reason()
+        )
+    })?;
+    let mut ips_msg = PortableValidator::new(ips_msg_plan, ValidatorConfig::default());
+    let mut ips_file = PortableValidator::new(ips_file_plan, ValidatorConfig::default());
+    // Warm up regex scratch buffers once before checking zero-alloc steady-state behavior.
+    let ips_msg_ok = ips_msg.validate(data::TEST_MSG_01_DAT);
+    if !ips_msg_ok.is_valid || ips_msg_ok.consumed_bits != 512 || ips_msg_ok.issues_count != 0 {
+        return Err(format!(
+            "IPS v2 fakeTDL validation mismatch: valid={}, consumed={}, issues={}, err={:?}",
+            ips_msg_ok.is_valid,
+            ips_msg_ok.consumed_bits,
+            ips_msg_ok.issues_count,
+            ips_msg_ok.processing_error
+        ));
+    }
+    let ips_file_ok = ips_file.validate(data::TEST_FILE_01_DAT);
+    if !ips_file_ok.is_valid || ips_file_ok.consumed_bits != 1536 || ips_file_ok.issues_count != 0 {
+        return Err(format!(
+            "IPS v2 fakeTDLFile validation mismatch: valid={}, consumed={}, issues={}, err={:?}",
+            ips_file_ok.is_valid,
+            ips_file_ok.consumed_bits,
+            ips_file_ok.issues_count,
+            ips_file_ok.processing_error
+        ));
+    }
+    // Verify 0 heap allocations / 0 bytes in steady state on both upstream schemas.
+    let (msg_steady, msg_allocs, msg_bytes) =
+        workloads::with_alloc_tracking(|| ips_msg.validate(data::TEST_MSG_01_DAT));
+    let (file_steady, file_allocs, file_bytes) =
+        workloads::with_alloc_tracking(|| ips_file.validate(data::TEST_FILE_01_DAT));
+    if !msg_steady.is_valid || msg_allocs != 0 || msg_bytes != 0 {
+        return Err(format!(
+            "IPS v2 fakeTDL steady-state alloc regression: valid={}, allocs={msg_allocs}, bytes={msg_bytes}",
+            msg_steady.is_valid
+        ));
+    }
+    if !file_steady.is_valid || file_allocs != 0 || file_bytes != 0 {
+        return Err(format!(
+            "IPS v2 fakeTDLFile steady-state alloc regression: valid={}, allocs={file_allocs}, bytes={file_bytes}",
+            file_steady.is_valid
+        ));
+    }
+    // Negative checks on upstream fakeTDL (bad initiator, bad pointType, bad BCD sendTime, bad ack count).
+    let mut bad_init = [0u8; 64];
+    bad_init.copy_from_slice(data::TEST_MSG_01_DAT);
+    bad_init[0] = b'Z';
+    if ips_msg.validate(&bad_init).processing_error.map(|e| e.kind)
+        != Some(dfdl_validator::ProcessingFailureKind::NoMatchingChoiceBranch)
+    {
+        return Err(String::from(
+            "IPS v2 fakeTDL failed to reject bad initiator byte",
+        ));
+    }
+    if ips_msg.validate(&bad_track).is_valid {
+        return Err(String::from(
+            "IPS v2 fakeTDL failed to reject invalid pointType byte",
+        ));
+    }
+    let mut bad_bcd = [0u8; 64];
+    bad_bcd.copy_from_slice(data::TEST_MSG_01_DAT);
+    bad_bcd[7] = 0x69; // invalid BCD minute
+    if ips_msg.validate(&bad_bcd).processing_error.map(|e| e.kind)
+        != Some(dfdl_validator::ProcessingFailureKind::InvalidBcdCalendar)
+    {
+        return Err(String::from(
+            "IPS v2 fakeTDL failed to reject invalid BCD minute",
+        ));
+    }
+    // Corrupt ack count in message 3 (offset 128 + 14 = 142, u16 BE = 1 -> 13 > maxOccurs=12).
+    let mut bad_ack = data::TEST_FILE_01_DAT.to_vec();
+    if let Some(slot) = bad_ack.get_mut(143) {
+        *slot = 13;
+    }
+    if ips_file.validate(&bad_ack).is_valid {
+        return Err(String::from(
+            "IPS v2 fakeTDLFile failed to reject ack count=13 (> maxOccurs=12)",
+        ));
+    }
+    println!(
+        "  [PASS] Protocol Inspector v2: upstream fakeTDL (64B) & fakeTDLFile (192B) verified (0 alloc)"
+    );
     println!(
         "  [PASS] Portable Validator: 64B Track verified ({val_checked} checked, {val_skipped} skip-checked fields)"
     );
@@ -604,6 +693,31 @@ fn run() -> Result<(), String> {
         },
     )?;
 
+    // IPS v2 on real upstream `fakeTDL` (64B Track) and `fakeTDLFile` (192B Multi-msg).
+    let b_ips_msg =
+        benchmark_fallible_op("IPS v2 fakeTDL (64B Track)", 64, warmup, iterations, || {
+            let outcome = ips_msg.validate(data::TEST_MSG_01_DAT);
+            if outcome.is_valid {
+                Ok(outcome)
+            } else {
+                Err("IPS v2 fakeTDL returned invalid on TEST_MSG_01_DAT")
+            }
+        })?;
+    let b_ips_file = benchmark_fallible_op(
+        "IPS v2 fakeTDLFile (192B Multi)",
+        192,
+        warmup,
+        iterations,
+        || {
+            let outcome = ips_file.validate(data::TEST_FILE_01_DAT);
+            if outcome.is_valid {
+                Ok(outcome)
+            } else {
+                Err("IPS v2 fakeTDLFile returned invalid on TEST_FILE_01_DAT")
+            }
+        },
+    )?;
+
     // 64B Track: hand-written native Rust struct decoding.
     let b_native_msg_decode =
         benchmark_fallible_op("Native decode (64B Track)", 64, warmup, iterations, || {
@@ -679,12 +793,10 @@ fn run() -> Result<(), String> {
     ];
     print!("{}", format_benchmark_table(&arena_results));
 
-    // Table 2: Gate 7A Portable Binary Validator single-slice metrics.
-    println!("\n--- Portable Binary Validator Performance (Zero Infoset Tree) ---");
-    print!(
-        "{}",
-        format_benchmark_table(std::slice::from_ref(&b_val_msg))
-    );
+    // Table 2: Gate 7A Portable Binary Validator & IPS v2 metrics.
+    println!("\n--- Portable Binary Validator & IPS v2 Performance (Zero Infoset Tree) ---");
+    let val_results = [b_val_msg.clone(), b_ips_msg.clone(), b_ips_file.clone()];
+    print!("{}", format_benchmark_table(&val_results));
 
     // Table 3: Hand-written Native Rust codec baseline metrics.
     println!("\n--- Native Rust Codec Performance ---");

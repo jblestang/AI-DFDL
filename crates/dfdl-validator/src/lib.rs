@@ -43,6 +43,12 @@
 extern crate alloc;
 /// Runtime execution engine (`PortableValidator`), failure types, outcomes, and configuration.
 pub mod engine;
+/// Zero-allocation stack bytecode mini-VM for IPS v2 dynamic bounds and predicates.
+pub mod expr;
+/// Unified 100%-DFDL protocol-inspection facade combining IPS v2 compiled plans with `ParserEngine` fallbacks.
+pub mod inspector;
+/// Cursor-relative IPS v2 protocol-inspector plan compiler (`ValidatorPlan::compile_protocol_inspector`).
+mod inspector_plan;
 /// Compile-time `ValidatorPlan` builder lowering `SemanticSchema` into `ValidatorOp` sequences.
 pub mod plan;
 
@@ -59,10 +65,15 @@ mod tests;
 
 // Re-export runtime execution types at the `validator` module root for downstream callers.
 pub use engine::{
-    PortableValidator, ProcessingFailure, ProcessingFailureKind, ValidationOutcome, ValidatorConfig,
+    PortableValidator, ProcessingFailure, ProcessingFailureKind, ValidationOutcome,
+    ValidatorConfig, DEFAULT_MAX_DYNAMIC_BITS, DEFAULT_MAX_DYNAMIC_OCCURS,
 };
+// Re-export mini-VM expression IR for IPS v2 plans.
+pub use expr::{SlotExpr, SlotExprOp, MAX_EXPR_STACK};
+// Re-export unified 100%-DFDL IPS facade.
+pub use inspector::{InspectorBackend, ProtocolInspector};
 // Re-export plan compilation IR types at the `validator` module root.
 pub use plan::{
-    ChoiceBranchOps, ChoiceTagSource, ScalarCheckOp, ScalarConst, ScalarRange, ValidatorOp,
-    ValidatorPlan, WireKind,
+    AsciiFacetSpec, ChoiceBranchOps, ChoiceTagSource, CursorChoiceBranch, ScalarCheckOp,
+    ScalarConst, ScalarRange, ValidatorOp, ValidatorPlan, WireKind,
 };

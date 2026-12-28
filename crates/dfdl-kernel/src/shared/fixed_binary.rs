@@ -1,8 +1,7 @@
-//! Inverted-control executors for [`FixedBinarySequencePlan`] across tree and arena engines.
+//! Inverted-control executors for [`FixedBinarySequencePlan`] across `ParserEngine` and `UnparserEngine`.
 //!
 //! # Architecture Role
-//! Collapses all 4 fixed-binary sequence engines (`ParserEngine`, `DirectArenaParser`,
-//! `UnparserEngine`, `DirectArenaUnparser`) onto 2 monomorphized generic executors:
+//! Provides 2 monomorphized generic executors shared by the general engines:
 //! - [`exec_fixed_binary_parse`] over [`FixedBinaryParseSink`] (1 `emit` method)
 //! - [`exec_fixed_binary_unparse`] over [`FixedBinaryUnparseCursor`] (read-only value access)
 //!
@@ -26,9 +25,7 @@
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::arena::ArenaValue;
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
-use dfdl_core::types::QName;
 use dfdl_io::{BitOrder, BitReader, BitWriter, ByteOrder, ByteSink, ByteSource};
 use dfdl_sir::semantic::{
     CalendarPlanId, FixedBinaryFieldStep, FixedBinaryScalarCodec, FixedBinarySequencePlan,
@@ -38,10 +35,10 @@ use dfdl_sir::types::TextJustification;
 
 use crate::shared::binary_scalar::{
     decode_aligned_raw_u64, decode_binary_boolean_bits, effective_int_byte_order_parse,
-    encode_aligned_int_slice, encode_bcd_layout, encode_bcd_layout_arena,
-    encode_binary_boolean_bits, encode_fixed_ascii_padded_with_policy, encode_ieee_float32_bits,
-    encode_ieee_float64_bits, needs_byte_swap_unparse, reorder_float32_bits_parse,
-    reorder_float64_bits_parse, trim_fixed_ascii_slice, write_ordered_binary_int,
+    encode_aligned_int_slice, encode_bcd_layout, encode_binary_boolean_bits,
+    encode_fixed_ascii_padded_with_policy, encode_ieee_float32_bits, encode_ieee_float64_bits,
+    needs_byte_swap_unparse, reorder_float32_bits_parse, reorder_float64_bits_parse,
+    trim_fixed_ascii_slice, write_ordered_binary_int,
 };
 
 /// Error wrapper signaling whether the failing occurrence's byte span must be committed to
@@ -198,6 +195,12 @@ fn read_staged_bytes<'s, B: ByteSource + ?Sized>(
     }
 }
 
+#[cold]
+#[inline(never)]
+fn err_emit_fatal_static(msg: &'static str) -> StepEmitError {
+    StepEmitError::fatal(DFDLError::internal_invariant_static(msg))
+}
+
 /// Executes a [`FixedBinarySequencePlan`] into any [`FixedBinaryParseSink`].
 ///
 /// Returns `Ok(true)` when committed, or `Ok(false)` before mutating state if preconditions fail.
@@ -283,9 +286,9 @@ pub fn exec_fixed_binary_parse<B: ByteSource + ?Sized, S: FixedBinaryParseSink>(
                                         })
                                     })
                                     .map_err(|_| {
-                                        StepEmitError::fatal(DFDLError::internal_invariant_static(
+                                        err_emit_fatal_static(
                                             "Fixed-binary aligned Float32 slice width mismatch",
-                                        ))
+                                        )
                                     })
                             }
                             FixedBinaryScalarCodec::Float64 { byte_order } => {
@@ -297,9 +300,9 @@ pub fn exec_fixed_binary_parse<B: ByteSource + ?Sized, S: FixedBinaryParseSink>(
                                         })
                                     })
                                     .map_err(|_| {
-                                        StepEmitError::fatal(DFDLError::internal_invariant_static(
+                                        err_emit_fatal_static(
                                             "Fixed-binary aligned Float64 slice width mismatch",
-                                        ))
+                                        )
                                     })
                             }
                             FixedBinaryScalarCodec::Bool {
@@ -317,11 +320,9 @@ pub fn exec_fixed_binary_parse<B: ByteSource + ?Sized, S: FixedBinaryParseSink>(
                                 )
                                 .map(FixedWireValue::Bool)
                                 .map_err(StepEmitError::decode),
-                                None => {
-                                    Err(StepEmitError::fatal(DFDLError::internal_invariant_static(
-                                        "Fixed-binary aligned boolean slice width mismatch",
-                                    )))
-                                }
+                                None => Err(err_emit_fatal_static(
+                                    "Fixed-binary aligned boolean slice width mismatch",
+                                )),
                             },
                             FixedBinaryScalarCodec::FixedAsciiString {
                                 replace_invalid,
@@ -567,63 +568,20 @@ pub enum FixedUnparseValue<'a> {
     Str(&'a str),
     /// Tree-infoset calendar value (`Date`, `Time`, or `DateTime`).
     TreeCalendar(&'a DfdlValue),
-    /// Arena-infoset calendar value paired with the arena's byte slab.
-    ArenaCalendar {
-        /// Calendar value (`Date`/`Time`/`DateTime` or raw variant).
-        value: ArenaValue,
-        /// Arena string/byte slab slice.
-        slab: &'a [u8],
-    },
 }
 
-/// Read-only cursor bridged over `InfosetElement::children` (Fallback) and `InfosetArena` (Strict).
+/// Read-only cursor over `InfosetElement::children` for zero-mutation fallback unparsing.
 pub trait FixedBinaryUnparseCursor {
-    /// Fallback mode: validates child at `offset` against `step` and returns its scalar value.
+    /// Validates child at `offset` against `step` and returns its borrowed scalar value.
     fn read_fallback_at(
         &self,
-        _offset: usize,
-        _step: &FixedBinaryFieldStep,
-    ) -> Option<FixedUnparseValue<'_>> {
-        None
-    }
-
-    /// Strict mode: advances cursor by 1 child, verifying `expected_name` and `codec`.
-    fn take_strict_next(
-        &mut self,
-        _expected_name: &QName,
-        _codec: &FixedBinaryScalarCodec,
-    ) -> DFDLResult<()> {
-        Err(DFDLError::internal_invariant_static(
-            "take_strict_next called on Fallback cursor",
-        ))
-    }
-
-    /// Strict mode: returns the scalar value captured by the most recent `take_strict_next`.
-    fn current_strict(&self) -> Option<FixedUnparseValue<'_>> {
-        None
-    }
-
-    /// Strict mode: validates the current child when `validate && step.has_facets`.
-    #[inline]
-    fn validate_current(
-        &mut self,
-        _schema: &SemanticSchema,
-        _step_term: Option<&SemanticTerm>,
-    ) -> DFDLResult<()> {
-        Ok(())
-    }
-}
-
-/// Controls mismatch handling inside [`exec_fixed_binary_unparse`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FixedBinaryUnparseMode {
-    /// Zero-mutation fallback (`Ok(None)`) for `UnparserEngine`.
-    Fallback,
-    /// Strict error reporting with 256-byte chunked streaming for `DirectArenaUnparser`.
-    Strict,
+        offset: usize,
+        step: &FixedBinaryFieldStep,
+    ) -> Option<FixedUnparseValue<'_>>;
 }
 
 /// Encodes one [`FixedUnparseValue`] into an aligned byte slice `dst`.
+#[inline]
 fn encode_aligned_value(
     schema: &SemanticSchema,
     bit_order: BitOrder,
@@ -682,13 +640,6 @@ fn encode_aligned_value(
             .calendar(calendar_id)
             .and_then(|c| c.bcd_layout.as_ref())
             .is_some_and(|layout| encode_bcd_layout(layout, dv, dst)),
-        (
-            FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. },
-            FixedUnparseValue::ArenaCalendar { value, slab },
-        ) => schema
-            .calendar(calendar_id)
-            .and_then(|c| c.bcd_layout.as_ref())
-            .is_some_and(|layout| encode_bcd_layout_arena(layout, &value, slab, dst)),
         _ => false,
     }
 }
@@ -805,9 +756,6 @@ fn write_unbuffered_value<BS: ByteSink + ?Sized>(
             };
             let ok = match cal_val {
                 FixedUnparseValue::TreeCalendar(dv) => encode_bcd_layout(layout, dv, dst),
-                FixedUnparseValue::ArenaCalendar { value, slab } => {
-                    encode_bcd_layout_arena(layout, &value, slab, dst)
-                }
                 _ => false,
             };
             if !ok {
@@ -825,198 +773,83 @@ fn write_unbuffered_value<BS: ByteSink + ?Sized>(
     }
 }
 
-/// Executes a [`FixedBinarySequencePlan`] from any [`FixedBinaryUnparseCursor`].
+/// Executes a [`FixedBinarySequencePlan`] from a [`FixedBinaryUnparseCursor`].
 ///
-/// Returns `Ok(Some(count))` when committed, or `Ok(None)` in `Fallback` mode before mutating `writer`.
+/// Returns `Ok(Some(count))` when committed, or `Ok(None)` cleanly before mutating `writer`.
 pub fn exec_fixed_binary_unparse<BS: ByteSink + ?Sized, C: FixedBinaryUnparseCursor>(
     schema: &SemanticSchema,
     writer: &mut BitWriter<BS>,
     fb: &FixedBinarySequencePlan,
-    mode: FixedBinaryUnparseMode,
-    validate: bool,
     cursor: &mut C,
 ) -> DFDLResult<Option<usize>> {
-    match mode {
-        FixedBinaryUnparseMode::Fallback => {
-            if writer.bit_order() != fb.bit_order
-                || !writer
-                    .position()
-                    .0
-                    .is_multiple_of(fb.required_alignment_bits)
-            {
-                return Ok(None);
-            }
-            let total_bytes = fb.total_bits / 8;
-            if fb.all_byte_aligned
-                && writer.is_byte_aligned()
-                && total_bytes > 0
-                && total_bytes <= 256
-            {
-                let mut stack_buf = [0u8; 256];
-                let mut off: usize = 0;
-                let mut idx: usize = 0;
-                for step in &fb.steps {
-                    let occ_bytes = step.bits_per_occ / 8;
-                    for _occ in 0..step.repeat_count {
-                        let Some(val) = cursor.read_fallback_at(idx, step) else {
-                            return Ok(None);
-                        };
-                        let Some(dst) = stack_buf.get_mut(off..off.saturating_add(occ_bytes))
-                        else {
-                            return Ok(None);
-                        };
-                        if !encode_aligned_value(
-                            schema,
-                            fb.bit_order,
-                            step.bits_per_occ,
-                            &step.codec,
-                            val,
-                            dst,
-                        ) {
-                            return Ok(None);
-                        }
-                        off = off.saturating_add(occ_bytes);
-                        idx = idx.saturating_add(1);
-                    }
-                }
-                if off == total_bytes {
-                    writer.write_bytes(stack_buf.get(..total_bytes).unwrap_or(&[]))?;
-                    return Ok(Some(idx));
-                }
-            }
-
-            // Two-pass zero-mutation fallback for unaligned or >256-byte sequences.
-            let mut scan_idx: usize = 0;
-            for step in &fb.steps {
-                for _occ in 0..step.repeat_count {
-                    if cursor.read_fallback_at(scan_idx, step).is_none() {
-                        return Ok(None);
-                    }
-                    scan_idx = scan_idx.saturating_add(1);
-                }
-            }
-            let mut write_idx: usize = 0;
-            for step in &fb.steps {
-                for _occ in 0..step.repeat_count {
-                    let Some(val) = cursor.read_fallback_at(write_idx, step) else {
-                        return Err(DFDLError::internal_invariant_static(
-                            "Fixed-binary sequence child disappeared after pre-scan",
-                        ));
-                    };
-                    write_unbuffered_value(schema, fb.bit_order, &step.codec, val, writer)?;
-                    write_idx = write_idx.saturating_add(1);
-                }
-            }
-            Ok(Some(scan_idx))
-        }
-        FixedBinaryUnparseMode::Strict => {
-            if !writer
-                .position()
-                .0
-                .is_multiple_of(fb.required_alignment_bits)
-            {
-                return Err(DFDLError::internal_invariant_static(
-                    "Fused fixed-binary sequence unparser entered at misaligned bit position",
-                ));
-            }
-            if writer.bit_order() != fb.bit_order {
-                let pos = writer.position().0;
-                crate::shared::framing::ensure_bit_order_at(writer, pos, fb.bit_order)?;
-            }
-            let mut count: usize = 0;
-            if fb.all_byte_aligned && writer.is_byte_aligned() && !validate {
-                let mut stack_buf = [0u8; 256];
-                let mut off: usize = 0;
-                for step in &fb.steps {
-                    let occ_bytes = step.bits_per_occ / 8;
-                    if occ_bytes > stack_buf.len() {
-                        if off > 0 {
-                            writer.write_bytes(stack_buf.get(..off).unwrap_or(&[]))?;
-                            off = 0;
-                        }
-                        for _occ in 0..step.repeat_count {
-                            cursor.take_strict_next(&step.name, &step.codec)?;
-                            let val = cursor.current_strict().ok_or_else(|| {
-                                DFDLError::unparse_static(
-                                    dfdl_types::UnparseKind::ConversionFailed,
-                                    "Unparse Error: Missing fixed-binary scalar value",
-                                )
-                            })?;
-                            write_unbuffered_value(schema, fb.bit_order, &step.codec, val, writer)?;
-                            count = count.saturating_add(1);
-                        }
-                        continue;
-                    }
-                    for _occ in 0..step.repeat_count {
-                        cursor.take_strict_next(&step.name, &step.codec)?;
-                        let val = cursor.current_strict().ok_or_else(|| {
-                            DFDLError::unparse_static(
-                                dfdl_types::UnparseKind::ConversionFailed,
-                                "Unparse Error: Missing fixed-binary scalar value",
-                            )
-                        })?;
-                        if off.saturating_add(occ_bytes) > stack_buf.len() {
-                            writer.write_bytes(stack_buf.get(..off).unwrap_or(&[]))?;
-                            off = 0;
-                        }
-                        let Some(dst) = stack_buf.get_mut(off..off.saturating_add(occ_bytes))
-                        else {
-                            return Err(DFDLError::internal_invariant_static(
-                                "Stack staging slice overflow",
-                            ));
-                        };
-                        if !encode_aligned_value(
-                            schema,
-                            fb.bit_order,
-                            step.bits_per_occ,
-                            &step.codec,
-                            val,
-                            dst,
-                        ) {
-                            return Err(DFDLError::unparse(
-                                dfdl_types::UnparseKind::General,
-                                &alloc::format!(
-                                    "Unparse Error: Failed to encode fixed-binary field '{}'",
-                                    step.name.local_name
-                                ),
-                            ));
-                        }
-                        off = off.saturating_add(occ_bytes);
-                        count = count.saturating_add(1);
-                    }
-                }
-                if off > 0 {
-                    writer.write_bytes(stack_buf.get(..off).unwrap_or(&[]))?;
-                }
-                return Ok(Some(count));
-            }
-
-            for step in &fb.steps {
-                let step_term = if validate && step.has_facets {
-                    schema.semantic_term(step.term_id)
-                } else {
-                    None
+    if writer.bit_order() != fb.bit_order
+        || !writer
+            .position()
+            .0
+            .is_multiple_of(fb.required_alignment_bits)
+    {
+        return Ok(None);
+    }
+    let total_bytes = fb.total_bits / 8;
+    if fb.all_byte_aligned && writer.is_byte_aligned() && total_bytes > 0 && total_bytes <= 256 {
+        let mut stack_buf = [0u8; 256];
+        let mut off: usize = 0;
+        let mut idx: usize = 0;
+        for step in &fb.steps {
+            let occ_bytes = step.bits_per_occ / 8;
+            for _occ in 0..step.repeat_count {
+                let Some(val) = cursor.read_fallback_at(idx, step) else {
+                    return Ok(None);
                 };
-                for _occ in 0..step.repeat_count {
-                    cursor.take_strict_next(&step.name, &step.codec)?;
-                    cursor.validate_current(schema, step_term)?;
-                    let val = cursor.current_strict().ok_or_else(|| {
-                        DFDLError::unparse_static(
-                            dfdl_types::UnparseKind::ConversionFailed,
-                            "Unparse Error: Missing fixed-binary scalar value",
-                        )
-                    })?;
-                    write_unbuffered_value(schema, fb.bit_order, &step.codec, val, writer)?;
-                    count = count.saturating_add(1);
+                let Some(dst) = stack_buf.get_mut(off..off.saturating_add(occ_bytes)) else {
+                    return Ok(None);
+                };
+                if !encode_aligned_value(
+                    schema,
+                    fb.bit_order,
+                    step.bits_per_occ,
+                    &step.codec,
+                    val,
+                    dst,
+                ) {
+                    return Ok(None);
                 }
+                off = off.saturating_add(occ_bytes);
+                idx = idx.saturating_add(1);
             }
-            Ok(Some(count))
+        }
+        if off == total_bytes {
+            writer.write_bytes(stack_buf.get(..total_bytes).unwrap_or(&[]))?;
+            return Ok(Some(idx));
         }
     }
+
+    // Two-pass zero-mutation fallback for unaligned or >256-byte sequences.
+    let mut scan_idx: usize = 0;
+    for step in &fb.steps {
+        for _occ in 0..step.repeat_count {
+            if cursor.read_fallback_at(scan_idx, step).is_none() {
+                return Ok(None);
+            }
+            scan_idx = scan_idx.saturating_add(1);
+        }
+    }
+    let mut write_idx: usize = 0;
+    for step in &fb.steps {
+        for _occ in 0..step.repeat_count {
+            let Some(val) = cursor.read_fallback_at(write_idx, step) else {
+                return Err(DFDLError::internal_invariant_static(
+                    "Fixed-binary sequence child disappeared after pre-scan",
+                ));
+            };
+            write_unbuffered_value(schema, fb.bit_order, &step.codec, val, writer)?;
+            write_idx = write_idx.saturating_add(1);
+        }
+    }
+    Ok(Some(scan_idx))
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -1036,7 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn test_write_fixed_ascii_padded_to_writer() {
+    fn test_write_fixed_ascii_padded_to_writer() -> DFDLResult<()> {
         let mut w = BitWriter::new(
             dfdl_io::VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -1049,8 +882,8 @@ mod tests {
             Some(b' '),
             TextJustification::Left,
             false,
-        )
-        .unwrap();
+        )?;
         assert_eq!(w.into_sink().into_vec(), b"AB  ");
+        Ok(())
     }
 }

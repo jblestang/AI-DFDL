@@ -151,6 +151,34 @@ struct PreparedTailCapture {
     write_leading_postfix: bool,
 }
 
+/// Accumulated Phase 1 resolution outputs passed to Phase 2/3 of `resolve_suspensions`.
+struct ResolvedSegmentsState {
+    /// Per-segment serialized bit chunk once resolved.
+    resolved: Vec<Option<super::SuspendedChunk>>,
+    /// Per-segment captured validation errors and warnings.
+    resolved_diags: Vec<Option<super::SuspendedDiagnostics>>,
+    /// Variable transitions recorded when `seg0` evaluated.
+    seg0_var_updates: Vec<suspensions::ResolvedVarUpdate>,
+    /// OVC value deltas recorded when `seg0` evaluated.
+    seg0_ovc_updates: Vec<(alloc::string::String, DfdlValue)>,
+    /// Start-bit offset deltas recorded when `seg0` evaluated.
+    seg0_start_bits: Vec<(alloc::string::String, usize)>,
+    /// Advanced parent child cursor when `seg0` was an ordered nested model group.
+    resolved_seg0_group_cursor: Option<usize>,
+    /// `true` if any segment after `seg0` modified a variable also touched by the captured tail.
+    any_later_seg_var_conflict: bool,
+}
+
+/// Recursion and iteration bounds for `replay_fixed_point_from_seg0`.
+struct ReplayBudget {
+    /// Current recursion depth across nested fixed-point replays (0-based).
+    replay_depth: usize,
+    /// Upper bound on replay passes and recursion depth.
+    max_replays: usize,
+    /// Whether an omitted/synthesized term may fall back to an empty synthetic parent (`Ordered`).
+    allow_empty_parent_fallback: bool,
+}
+
 /// Upserts key-value delta pairs from `deltas` into `base`, returning `true` if `base` changed.
 ///
 /// Preserves existing keys in `base` by updating their value in place when the new value differs,
@@ -648,12 +676,9 @@ impl<'a> UnparserEngine<'a> {
             sub.ovc_values = core::mem::take(&mut self.ovc_values);
             sub.unparsed_start_bits = self.unparsed_start_bits.clone();
             sub.active_delimiters = core::mem::take(&mut self.active_delimiters);
-            sub.skip_next_leading_sep = write_leading_prefix_infix;
+            self.copy_control_to(&mut sub, false);
+            sub.control.skip_next_leading_sep = write_leading_prefix_infix;
             sub.child_cursor = self.child_cursor;
-            sub.sequence_depth = self.sequence_depth;
-            sub.suspension_replay_budget = self.suspension_replay_budget;
-            sub.current_nesting_depth = self.current_nesting_depth;
-            sub.start_bit_base_offset = self.start_bit_base_offset;
             // Transfer content-length cache ownership into `sub` so inner `contentLength` queries
             // hit warm entries and new entries flow back to `self`.
             *sub.content_length_cache.borrow_mut() =
@@ -735,7 +760,7 @@ impl<'a> UnparserEngine<'a> {
             }
             self.active_delimiters = sub.active_delimiters;
             self.child_cursor = sub.child_cursor;
-            self.suspension_replay_budget = sub.suspension_replay_budget;
+            self.control.suspension_replay_budget = sub.control.suspension_replay_budget;
             *self.content_length_cache.borrow_mut() = sub.content_length_cache.into_inner();
             (r, skipped_leading_postfix)
         };
@@ -1064,12 +1089,9 @@ impl<'a> UnparserEngine<'a> {
             sub.ovc_values = core::mem::take(&mut self.ovc_values);
             sub.unparsed_start_bits = self.unparsed_start_bits.clone();
             sub.active_delimiters = core::mem::take(&mut self.active_delimiters);
-            sub.skip_next_leading_sep = skip_next_leading_sep;
+            self.copy_control_to(&mut sub, false);
+            sub.control.skip_next_leading_sep = skip_next_leading_sep;
             sub.child_cursor = self.child_cursor;
-            sub.sequence_depth = self.sequence_depth;
-            sub.suspension_replay_budget = self.suspension_replay_budget;
-            sub.current_nesting_depth = self.current_nesting_depth;
-            sub.start_bit_base_offset = self.start_bit_base_offset;
             // Transfer content-length cache ownership into `sub` and return it after capture.
             *sub.content_length_cache.borrow_mut() =
                 core::mem::take(&mut *self.content_length_cache.borrow_mut());
@@ -1181,7 +1203,7 @@ impl<'a> UnparserEngine<'a> {
             }
             self.active_delimiters = sub.active_delimiters;
             self.child_cursor = sub.child_cursor;
-            self.suspension_replay_budget = sub.suspension_replay_budget;
+            self.control.suspension_replay_budget = sub.control.suspension_replay_budget;
             *self.content_length_cache.borrow_mut() = sub.content_length_cache.into_inner();
             (run_res, skipped_leading_postfix)
         };
@@ -1625,10 +1647,7 @@ impl<'a> UnparserEngine<'a> {
         }
         // Temporarily move delimiter stack into `sub`; restored unconditionally below.
         sub.active_delimiters = core::mem::take(shared_delims);
-        sub.sequence_depth = self.sequence_depth;
-        sub.suspension_replay_budget = self.suspension_replay_budget;
-        sub.current_nesting_depth = self.current_nesting_depth;
-        sub.start_bit_base_offset = self.start_bit_base_offset;
+        self.copy_control_to(&mut sub, true);
         // Reuse cached content-length measurements when supplied (omitted during fixed-point
         // re-evaluation so shifted lengths recompute).
         if let Some(cache) = clen_cache {
@@ -1734,7 +1753,7 @@ impl<'a> UnparserEngine<'a> {
         // Extract diagnostics, updated length cache, and exact net bit length written past `start_bit_pos`.
         let diags = (sub.core.diagnostics.errors, sub.core.diagnostics.warnings);
         let post_clen_cache = sub.content_length_cache.into_inner();
-        let remaining_replay_budget = sub.suspension_replay_budget;
+        let remaining_replay_budget = sub.control.suspension_replay_budget;
         let bits = seg_writer.position().0.saturating_sub(ovc.start_bit_pos);
         let src_bit_order = seg_writer.bit_order();
         // Flush partial byte only when bits were written; zero-bit segments leave `vec![]`.
@@ -1835,22 +1854,73 @@ impl<'a> UnparserEngine<'a> {
         replay_depth: usize,
         initial_max_replays: usize,
     ) -> DFDLResult<()> {
-        // Charge one step directly against the live engine-global suspension replay budget (`AUD-16`).
-        if self.suspension_replay_budget == 0 {
+        if self.control.suspension_replay_budget == 0 {
             return Err(DFDLError::limit_static(
                 dfdl_core::LimitKind::NestingDepth,
                 "Implementation Limit: unparser suspension replay budget exceeded",
             ));
         }
-        self.suspension_replay_budget = self.suspension_replay_budget.saturating_sub(1);
-        // Only ordered sequences synthesize an empty parent fallback for omitted members.
+        self.control.suspension_replay_budget =
+            self.control.suspension_replay_budget.saturating_sub(1);
         let allow_empty_parent_fallback = mode == ReplayMode::Ordered;
-        // Per-segment output chunks and diagnostics, indexed identically to `segments`.
+
+        // Phase 1: Iteratively resolve all deferred segments in static readiness order.
+        let mut state =
+            self.resolve_segments_pass_loop(mode, seq_args, segments, allow_empty_parent_fallback)?;
+
+        // Phase 2: Determine whether captured trailing bytes remain valid or require tail replay.
+        let max_replays = initial_max_replays
+            .max(segments.len())
+            .max(suspensions::MAX_SUSPENSION_PASSES);
+        if self.needs_tail_replay(mode, seq_args, segments, &state) {
+            if replay_depth >= max_replays {
+                return Err(DFDLError::unparse_static(
+                    dfdl_core::UnparseKind::DeadlockedSuspension,
+                    match mode {
+                        ReplayMode::Unordered => {
+                            "Unparse Error: Exceeded maximum suspension replay passes in unordered sequence"
+                        }
+                        ReplayMode::Ordered => {
+                            "Unparse Error: Exceeded maximum suspension replay passes while resolving variable-width outputValueCalc"
+                        }
+                    },
+                ));
+            }
+            if let (Some(seg0), Some(cur_chunk)) = (
+                segments.first(),
+                state.resolved.first().and_then(|r| r.clone()),
+            ) {
+                return self.replay_fixed_point_from_seg0(
+                    mode,
+                    seq_args,
+                    seg0,
+                    cur_chunk,
+                    &mut state,
+                    ReplayBudget {
+                        replay_depth,
+                        max_replays,
+                        allow_empty_parent_fallback,
+                    },
+                );
+            }
+        }
+
+        // Phase 3b: Fast splice path when all assumed widths and separator predictions matched.
+        self.splice_resolved_segments(segments, state.resolved, state.resolved_diags)
+    }
+
+    /// Phase 1: Iteratively resolves deferred segments in static readiness order, returning
+    /// per-segment chunks, diagnostics, and `seg0` deltas.
+    fn resolve_segments_pass_loop(
+        &mut self,
+        mode: ReplayMode,
+        seq_args: &SequenceUnparseArgs<'_>,
+        segments: &[suspensions::DeferredSegment],
+        allow_empty_parent_fallback: bool,
+    ) -> DFDLResult<ResolvedSegmentsState> {
         let mut resolved: Vec<Option<super::SuspendedChunk>> = alloc::vec![None; segments.len()];
         let mut resolved_diags: Vec<Option<super::SuspendedDiagnostics>> =
             alloc::vec![None; segments.len()];
-        // Track `segments[0]` (`seg0`) deltas separately so fixed-point tail replay can re-seed
-        // exact post-`seg0` state on every iteration.
         let mut seg0_var_updates: Vec<suspensions::ResolvedVarUpdate> = Vec::new();
         let mut seg0_ovc_updates: Vec<(alloc::string::String, DfdlValue)> = Vec::new();
         let mut seg0_start_bits: Vec<(alloc::string::String, usize)> = Vec::new();
@@ -1858,28 +1928,22 @@ impl<'a> UnparserEngine<'a> {
         let mut any_later_seg_var_conflict = false;
         let mut remaining = segments.len();
         let mut resolved_flags = alloc::vec![false; segments.len()];
-        // Thread enclosing delimiter stack across segment evaluations in pass order.
         let mut shared_delims = core::mem::take(&mut self.active_delimiters);
         let mut last_err: Option<DFDLError> = None;
 
-        // Phase 1: Iteratively resolve all deferred segments in static readiness order.
         for _pass in 0..segments.len().max(suspensions::MAX_SUSPENSION_PASSES) {
-            // Exit early once every deferred segment in `segments` has evaluated cleanly.
             if remaining == 0 {
                 break;
             }
             let mut made_progress = false;
-            // Prioritize segments with no statically known unresolved producers ahead of others.
             let order = order_ready_segments(self.core.schema, segments, &resolved_flags);
             for idx in order {
                 let Some(seg) = segments.get(idx) else {
                     continue;
                 };
-                // Guard defensively in case `order` contains an already-resolved slot.
                 if resolved_flags.get(idx).copied().unwrap_or(false) {
                     continue;
                 }
-                // Pass a cloned content-length cache only when non-empty to avoid empty map allocs.
                 let clen_snapshot = (!self.content_length_cache.borrow().is_empty())
                     .then(|| self.content_length_cache.borrow().clone());
                 let eval_res = self.eval_suspended_segment(
@@ -1897,8 +1961,6 @@ impl<'a> UnparserEngine<'a> {
                 );
                 match eval_res {
                     Ok(ev) => {
-                        // Commit OVC and start-bit updates globally and retain `seg0`'s deltas
-                        // separately so fixed-point tail replays can re-apply them cleanly.
                         for (k, v) in ev.ovc_updates {
                             if idx == 0 {
                                 seg0_ovc_updates.push((k.clone(), v.clone()));
@@ -1911,8 +1973,6 @@ impl<'a> UnparserEngine<'a> {
                             }
                             self.unparsed_start_bits.insert(k, v);
                         }
-                        // Capture `seg0`'s variable mutations and ordered group cursor; for later
-                        // segments, record whether a tail-mutated variable conflict occurred.
                         if idx == 0 {
                             seg0_var_updates = ev.var_updates;
                             if mode == ReplayMode::Ordered && ev.replayed_group_cursor.is_some() {
@@ -1921,12 +1981,9 @@ impl<'a> UnparserEngine<'a> {
                         } else if ev.later_var_conflict {
                             any_later_seg_var_conflict = true;
                         }
-                        // Propagate the updated variable map and content-length cache to later
-                        // segments evaluated in this pass and subsequent passes.
                         self.core.active_variable_map = ev.post_vm;
                         *self.content_length_cache.borrow_mut() = ev.post_clen_cache;
-                        self.suspension_replay_budget = ev.remaining_replay_budget;
-                        // Store per-segment diagnostics and bit chunk in `segments` order for splice.
+                        self.control.suspension_replay_budget = ev.remaining_replay_budget;
                         if let Some(slot) = resolved_diags.get_mut(idx) {
                             *slot = Some(ev.diags);
                         }
@@ -1940,8 +1997,6 @@ impl<'a> UnparserEngine<'a> {
                         made_progress = true;
                     }
                     Err(err) => {
-                        // Non-suspendable errors abort immediately; retryable forward-dependency
-                        // errors are recorded for diagnostics and retried after other progress.
                         if !is_suspendable_ovc_error(&err) {
                             self.active_delimiters = shared_delims;
                             return Err(err);
@@ -1950,25 +2005,41 @@ impl<'a> UnparserEngine<'a> {
                     }
                 }
             }
-            // No segment succeeded in this full sweep; remaining dependencies cannot resolve here.
             if !made_progress {
                 break;
             }
         }
-        // Always restore the delimiter stack to `self` before returning or entering replay.
         self.active_delimiters = shared_delims;
-
-        // If any segment could not resolve, escalate either retryably (nested) or as a deadlock.
         if remaining > 0 {
-            return Err(Self::deadlock_error(mode, self.sequence_depth, last_err));
+            return Err(Self::deadlock_error(
+                mode,
+                self.control.sequence_depth,
+                last_err,
+            ));
         }
+        Ok(ResolvedSegmentsState {
+            resolved,
+            resolved_diags,
+            seg0_var_updates,
+            seg0_ovc_updates,
+            seg0_start_bits,
+            resolved_seg0_group_cursor,
+            any_later_seg_var_conflict,
+        })
+    }
 
-        // Phase 2: Determine whether captured trailing bytes remain valid or require tail replay.
-        // Check if `seg0` wrote a leading prefix/infix separator that must now be suppressed
-        // because `seg0` resolved to 0 bits.
+    /// Phase 2: Returns `true` when any width mismatch, separator suppression, variable
+    /// conflict/mutation, or ordered group cursor shift invalidates speculative `trailing_bytes`.
+    fn needs_tail_replay(
+        &self,
+        mode: ReplayMode,
+        seq_args: &SequenceUnparseArgs<'_>,
+        segments: &[suspensions::DeferredSegment],
+        state: &ResolvedSegmentsState,
+    ) -> bool {
         let seg0_suppress_prefix_infix = segments
             .first()
-            .zip(resolved.first().and_then(|r| r.as_ref()))
+            .zip(state.resolved.first().and_then(|r| r.as_ref()))
             .is_some_and(|(seg0, (_, ovc_bits, ..))| {
                 matches!(
                     seq_args.sep_pos,
@@ -1976,18 +2047,16 @@ impl<'a> UnparserEngine<'a> {
                 ) && !seg0.write_leading_prefix_infix
                     && self.should_suppress_seg_separator(seq_args, seg0, *ovc_bits, false)
             });
-        // Check if `seg0`'s deferred postfix separator must be suppressed due to 0-bit output.
         let seg0_suppress_postfix = segments
             .first()
-            .zip(resolved.first().and_then(|r| r.as_ref()))
+            .zip(state.resolved.first().and_then(|r| r.as_ref()))
             .is_some_and(|(seg0, (_, ovc_bits, ..))| {
                 seg0.write_leading_postfix
                     && self.should_suppress_seg_separator(seq_args, seg0, *ovc_bits, true)
             });
-        // Check whether any downstream suspended segment (`idx >= 1`) triggers separator
-        // suppression, invalidating the buffered `trailing_bytes` captured before it.
         let any_later_seg_suppressed = segments.iter().enumerate().skip(1).any(|(i, seg)| {
-            resolved
+            state
+                .resolved
                 .get(i)
                 .and_then(|r| r.as_ref())
                 .is_some_and(|(_, bits, ..)| {
@@ -1999,325 +2068,269 @@ impl<'a> UnparserEngine<'a> {
                     )
                 })
         });
-        // In ordered mode, a nested group that consumed more/fewer infoset children shifts the
-        // `child_cursor` for all subsequent members.
         let cursor_mismatch = mode == ReplayMode::Ordered
             && segments.first().is_some_and(|seg0| {
-                resolved_seg0_group_cursor.is_some_and(|c| c != seg0.tail_start_cursor)
+                state
+                    .resolved_seg0_group_cursor
+                    .is_some_and(|c| c != seg0.tail_start_cursor)
             });
-        // Any width mismatch, separator suppression, variable conflict/mutation, or group cursor
-        // shift invalidates the speculative `trailing_bytes` and requires replaying from `seg0`.
-        let any_width_mismatch = seg0_suppress_prefix_infix
+        seg0_suppress_prefix_infix
             || seg0_suppress_postfix
             || any_later_seg_suppressed
             || cursor_mismatch
-            || any_later_seg_var_conflict
-            || !seg0_var_updates.is_empty()
+            || state.any_later_seg_var_conflict
+            || !state.seg0_var_updates.is_empty()
             || segments.iter().enumerate().any(|(i, seg)| {
-                resolved
+                state
+                    .resolved
                     .get(i)
                     .and_then(|r| r.as_ref())
                     .is_some_and(|(_, bits, ..)| *bits != seg.assumed_ovc_bits)
-            });
-        let max_replays = initial_max_replays
-            .max(segments.len())
-            .max(suspensions::MAX_SUSPENSION_PASSES);
-        if any_width_mismatch {
-            // Guard against unbounded recursive replay across nested dynamic-length chains.
-            if replay_depth >= max_replays {
-                return Err(DFDLError::unparse_static(dfdl_core::UnparseKind::DeadlockedSuspension,
-                    match mode {
-                        ReplayMode::Unordered => {
-                            "Unparse Error: Exceeded maximum suspension replay passes in unordered sequence"
-                        }
-                        ReplayMode::Ordered => {
-                            "Unparse Error: Exceeded maximum suspension replay passes while resolving variable-width outputValueCalc"
-                        }
-                    },
+            })
+    }
+
+    /// Phase 3a: Fixed-point replay loop anchored at `seg0`.
+    fn replay_fixed_point_from_seg0(
+        &mut self,
+        mode: ReplayMode,
+        seq_args: &SequenceUnparseArgs<'_>,
+        seg0: &suspensions::DeferredSegment,
+        mut cur_chunk: super::SuspendedChunk,
+        state: &mut ResolvedSegmentsState,
+        budget: ReplayBudget,
+    ) -> DFDLResult<()> {
+        let mut seg0_diags = state.resolved_diags.first_mut().and_then(Option::take);
+        let pre_seg0_writer_cp = self.writer.checkpoint();
+        let mut rolled_back_pre_sep = false;
+        let track_start_bits = self.core.schema.needs_unparsed_start_bits();
+        let mut last_seg0_start_bits = if track_start_bits {
+            self.unparsed_start_bits.clone()
+        } else {
+            alloc::collections::BTreeMap::new()
+        };
+        let mut last_seg0_ovc_values = self.ovc_values.clone_map();
+        let mut last_seg0_var_snapshot =
+            snapshot_var_values(self.core.active_variable_map.as_ref());
+
+        for _fp_iter in 0..budget.max_replays {
+            if self.control.suspension_replay_budget == 0 {
+                return Err(DFDLError::limit_static(
+                    dfdl_core::LimitKind::SuspensionReplays,
+                    "Implementation Limit: unparser suspension replay budget exceeded",
                 ));
             }
-            if let (Some(seg0), Some(mut cur_chunk)) =
-                (segments.first(), resolved.first().and_then(|r| r.clone()))
-            {
-                // Phase 3a: Fixed-point replay loop anchored at `seg0`.
-                let mut seg0_diags = resolved_diags.first_mut().and_then(Option::take);
-                // Checkpoint right before `seg0`'s own bits (after any already-emitted separator).
-                let pre_seg0_writer_cp = self.writer.checkpoint();
-                let mut rolled_back_pre_sep = false;
-                let track_start_bits = self.core.schema.needs_unparsed_start_bits();
-                // Baseline post-tail state from the initial speculative pass; updated after each
-                // non-converged replay iteration to detect fixed-point stabilization.
-                let mut last_seg0_start_bits = if track_start_bits {
-                    self.unparsed_start_bits.clone()
-                } else {
-                    alloc::collections::BTreeMap::new()
-                };
-                let mut last_seg0_ovc_values = self.ovc_values.clone_map();
-                let mut last_seg0_var_snapshot =
-                    snapshot_var_values(self.core.active_variable_map.as_ref());
-                // Effective replay budget scales with segment count and `MAX_SUSPENSION_PASSES`.
-                for _fp_iter in 0..max_replays {
-                    // Charge every fixed-point iteration directly against the live engine-global budget (`AUD-16`).
-                    if self.suspension_replay_budget == 0 {
-                        return Err(DFDLError::limit_static(
-                            dfdl_core::LimitKind::SuspensionReplays,
-                            "Implementation Limit: unparser suspension replay budget exceeded",
-                        ));
+            self.control.suspension_replay_budget =
+                self.control.suspension_replay_budget.saturating_sub(1);
+            self.core
+                .diagnostics
+                .errors
+                .truncate(seg0.pre_tail_val_err_len);
+            self.core
+                .diagnostics
+                .warnings
+                .truncate(seg0.pre_tail_warn_len);
+            if let Some((ref errs, ref warns)) = seg0_diags {
+                self.core.diagnostics.errors.extend(errs.iter().cloned());
+                self.core.diagnostics.warnings.extend(warns.iter().cloned());
+            }
+            let (ref ovc_bytes, ovc_bits, ovc_pad, ovc_init_bo, ovc_end_bo) = cur_chunk;
+            let suppress_pi = matches!(
+                seq_args.sep_pos,
+                SeparatorPosition::Prefix | SeparatorPosition::Infix
+            ) && !seg0.write_leading_prefix_infix
+                && self.should_suppress_seg_separator(seq_args, seg0, ovc_bits, false);
+            let suppress_post = seg0.write_leading_postfix
+                && self.should_suppress_seg_separator(seq_args, seg0, ovc_bits, true);
+            if suppress_pi {
+                if !rolled_back_pre_sep {
+                    if let Some(pre_sep) = seg0.pre_sep_cp {
+                        self.writer.rollback(pre_sep)?;
+                        rolled_back_pre_sep = true;
                     }
-                    self.suspension_replay_budget = self.suspension_replay_budget.saturating_sub(1);
-                    // Truncate diagnostics back to pre-tail counts before re-applying `seg0` diags
-                    // so failed/superseded replay iterations never duplicate warnings or errors.
-                    self.core
-                        .diagnostics
-                        .errors
-                        .truncate(seg0.pre_tail_val_err_len);
-                    self.core
-                        .diagnostics
-                        .warnings
-                        .truncate(seg0.pre_tail_warn_len);
-                    if let Some((ref errs, ref warns)) = seg0_diags {
-                        self.core.diagnostics.errors.extend(errs.iter().cloned());
-                        self.core.diagnostics.warnings.extend(warns.iter().cloned());
-                    }
-                    let (ref ovc_bytes, ovc_bits, ovc_pad, ovc_init_bo, ovc_end_bo) = cur_chunk;
-                    // Recompute prefix/infix and postfix separator suppression on each pass in case
-                    // `seg0` oscillates between 0 bits and non-zero bits across iterations.
-                    let suppress_pi = matches!(
-                        seq_args.sep_pos,
-                        SeparatorPosition::Prefix | SeparatorPosition::Infix
-                    ) && !seg0.write_leading_prefix_infix
-                        && self.should_suppress_seg_separator(seq_args, seg0, ovc_bits, false);
-                    let suppress_post = seg0.write_leading_postfix
-                        && self.should_suppress_seg_separator(seq_args, seg0, ovc_bits, true);
-                    // Handle prefix/infix separator rollback when `seg0` suppresses to 0 bits, or
-                    // restore the separator if a subsequent fixed-point pass makes `seg0` non-empty.
-                    if suppress_pi {
-                        // Roll back to before the leading separator only once per suppressed span.
-                        if !rolled_back_pre_sep {
-                            if let Some(pre_sep) = seg0.pre_sep_cp {
-                                self.writer.rollback(pre_sep)?;
-                                rolled_back_pre_sep = true;
-                            }
-                        }
-                    } else {
-                        // If a prior iteration suppressed the separator but `seg0` now produces
-                        // non-zero (or non-suppressed) output, re-emit the separator first.
-                        if rolled_back_pre_sep {
-                            if let Some(raw_sep) = seq_args.sep_opt {
-                                if seq_args.sep_pos == SeparatorPosition::Prefix
-                                    || (seq_args.sep_pos == SeparatorPosition::Infix
-                                        && seg0.pre_sep_total_count > 0)
-                                {
-                                    self.write_sequence_separator(seq_args, raw_sep)?;
-                                }
-                            }
-                            rolled_back_pre_sep = false;
-                        }
-                        // Splice `seg0`'s current resolved bit chunk directly into `self.writer`.
-                        suspensions::write_bit_chunk(
-                            self.writer,
-                            ovc_bytes,
-                            ovc_bits,
-                            ovc_pad,
-                            ovc_init_bo,
-                            ovc_end_bo,
-                        )?;
-                    }
-                    // Reset cursor, variable map, start bits, OVC map, and length cache to the
-                    // exact tail-entry state augmented by `seg0`'s resolved deltas.
-                    self.child_cursor = match mode {
-                        ReplayMode::Ordered => {
-                            resolved_seg0_group_cursor.unwrap_or(seg0.tail_start_cursor)
-                        }
-                        ReplayMode::Unordered => seg0.tail_start_cursor,
-                    };
-                    // Restore `seg0`'s pre-tail variable map without undo log and layer `seg0` writes.
-                    self.core.active_variable_map = seg0
-                        .tail_start_vmap
-                        .as_ref()
-                        .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
-                    if let Some(ref mut vm) = self.core.active_variable_map {
-                        Self::apply_seg0_var_updates(vm, &seg0_var_updates);
-                    }
-                    // Restore pre-tail start bits and overlay `seg0`'s recorded start-bit deltas.
-                    if track_start_bits {
-                        self.unparsed_start_bits = seg0.tail_start_unparsed_start_bits.clone();
-                        for (k, v) in &seg0_start_bits {
-                            self.unparsed_start_bits.insert(k.clone(), *v);
-                        }
-                    }
-                    // Restore pre-tail OVC map and overlay `seg0`'s resolved OVC deltas.
-                    self.ovc_values
-                        .replace_map(seg0.tail_start_ovc_values.clone());
-                    for (k, v) in &seg0_ovc_updates {
-                        self.ovc_values.insert(k.clone(), v.clone());
-                    }
-                    // Clear cached content lengths because `seg0`'s shifted offset changes spans.
-                    self.content_length_cache.borrow_mut().clear();
-                    // Adjust separated element count if `seg0`'s separator was suppressed.
-                    let mut replay_total_count = if suppress_pi || suppress_post {
-                        seg0.pre_sep_total_count
-                    } else {
-                        seg0.tail_start_total_count
-                    };
-                    let mut replay_segs = Vec::new();
-                    // Emit `seg0`'s trailing postfix separator if not suppressed.
-                    if seg0.write_leading_postfix && !suppress_post {
-                        if let Some(raw_sep) = seq_args.sep_opt {
+                }
+            } else {
+                if rolled_back_pre_sep {
+                    if let Some(raw_sep) = seq_args.sep_opt {
+                        if seq_args.sep_pos == SeparatorPosition::Prefix
+                            || (seq_args.sep_pos == SeparatorPosition::Infix
+                                && seg0.pre_sep_total_count > 0)
+                        {
                             self.write_sequence_separator(seq_args, raw_sep)?;
                         }
                     }
-                    // Temporarily configure `skip_next_leading_sep` for the replayed continuation
-                    // and always restore the caller's flag even if replay errors out.
-                    let prev_skip_sep = self.skip_next_leading_sep;
-                    self.skip_next_leading_sep =
-                        seg0.write_leading_prefix_infix && seg0.remaining_omitted_slots.is_none();
-                    let replay_res = self.replay_tail_continuation(
-                        mode,
-                        seq_args,
-                        seg0,
-                        &mut replay_total_count,
-                        &mut replay_segs,
-                    );
-                    self.skip_next_leading_sep = prev_skip_sep;
-                    replay_res?;
-                    // Recursively resolve any suspensions triggered within the replayed tail.
-                    if !replay_segs.is_empty() {
-                        self.resolve_suspensions(
-                            mode,
-                            seq_args,
-                            &replay_segs,
-                            replay_depth.saturating_add(1),
-                            max_replays,
-                        )?;
-                    }
-                    // Convergence check 1: if the replayed tail produced identical start bits, OVC
-                    // values, and variable values as the prior iteration, `seg0` cannot change.
-                    if (!track_start_bits || self.unparsed_start_bits == last_seg0_start_bits)
-                        && ovc_map_bitwise_eq(self.ovc_values.as_map(), &last_seg0_ovc_values)
-                        && vars_match_snapshot(
-                            self.core.active_variable_map.as_ref(),
-                            &last_seg0_var_snapshot,
-                        )
-                    {
-                        return Ok(());
-                    }
-                    // Re-evaluate `seg0` against the updated post-tail state; clear `clen_cache`
-                    // so shifted bit widths recompute fresh content/value lengths.
-                    let reset_qnames = seg0_var_updates
-                        .iter()
-                        .map(|u| u.qname.clone())
-                        .collect::<Vec<_>>();
-                    // Evaluate against a clone of `active_delimiters` so `seg0` sees current
-                    // enclosing delimiters without mutating post-tail delimiter state.
-                    let mut fp_delims = self.active_delimiters.clone();
-                    let new_eval = self.eval_suspended_segment(
-                        seq_args,
-                        seg0,
-                        SegmentEvalEnv {
-                            shared_delims: &mut fp_delims,
-                            active_vmap: self.core.active_variable_map.as_ref(),
-                            ovc_values: self.ovc_values.as_map(),
-                            unparsed_start_bits: &self.unparsed_start_bits,
-                            clen_cache: None,
-                            reset_var_qnames: &reset_qnames,
-                            allow_empty_parent_fallback,
-                        },
-                    )?;
-                    self.suspension_replay_budget = new_eval.remaining_replay_budget;
-                    let cursor_unchanged = mode == ReplayMode::Unordered
-                        || new_eval.replayed_group_cursor == resolved_seg0_group_cursor;
-                    // Merge new OVC and start-bit deltas using bit-exact equality (`AUD-F14`).
-                    let mut next_ovc_updates = seg0_ovc_updates.clone();
-                    let ovc_changed = upsert_delta_pairs_eq(
-                        &mut next_ovc_updates,
-                        new_eval.ovc_updates,
-                        DfdlValue::bitwise_eq,
-                    );
-                    let mut next_start_bits = seg0_start_bits.clone();
-                    upsert_delta_pairs(&mut next_start_bits, new_eval.start_bits_updates);
-                    // Convergence check 2: even if tail state shifted slightly, stop once `seg0`'s
-                    // own bit chunk, cursor, variable writes, and OVC deltas are bit-identical.
-                    let var_updates_eq = new_eval.var_updates.len() == seg0_var_updates.len()
-                        && new_eval
-                            .var_updates
-                            .iter()
-                            .zip(seg0_var_updates.iter())
-                            .all(|(a, b)| {
-                                a.qname == b.qname
-                                    && a.state == b.state
-                                    && opt_dfdl_value_bitwise_eq(a.value.as_ref(), b.value.as_ref())
-                            });
-                    if new_eval.chunk == cur_chunk
-                        && cursor_unchanged
-                        && var_updates_eq
-                        && !ovc_changed
-                    {
-                        return Ok(());
-                    }
-                    // Roll back the main writer to before `seg0` (or before its suppressed
-                    // separator) and stage the new `seg0` outputs for the next fixed-point pass.
-                    let rollback_target = if rolled_back_pre_sep {
-                        seg0.pre_sep_cp.unwrap_or(pre_seg0_writer_cp)
-                    } else {
-                        pre_seg0_writer_cp
-                    };
-                    self.writer.rollback(rollback_target)?;
-                    cur_chunk = new_eval.chunk;
-                    seg0_var_updates = new_eval.var_updates;
-                    seg0_ovc_updates = next_ovc_updates;
-                    seg0_start_bits = next_start_bits;
-                    if mode == ReplayMode::Ordered && new_eval.replayed_group_cursor.is_some() {
-                        resolved_seg0_group_cursor = new_eval.replayed_group_cursor;
-                    }
-                    seg0_diags = Some(new_eval.diags);
-                    // Update the baseline post-tail snapshots for Convergence Check 1 next pass.
-                    if track_start_bits {
-                        last_seg0_start_bits = self.unparsed_start_bits.clone();
-                        for (k, v) in &seg0_start_bits {
-                            last_seg0_start_bits.insert(k.clone(), *v);
-                        }
-                    }
-                    last_seg0_ovc_values = self.ovc_values.clone_map();
-                    for (k, v) in &seg0_ovc_updates {
-                        last_seg0_ovc_values.insert(k.clone(), v.clone());
-                    }
-                    // Simulate post-`seg0` variable state for Convergence Check 1 next iteration.
-                    let mut post_vmap = self
-                        .core
-                        .active_variable_map
-                        .as_ref()
-                        .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
-                    if let Some(ref mut vm) = post_vmap {
-                        Self::apply_seg0_var_updates(vm, &seg0_var_updates);
-                    }
-                    last_seg0_var_snapshot = snapshot_var_values(post_vmap.as_ref());
+                    rolled_back_pre_sep = false;
                 }
-                // Exhausted `max_replays` iterations without reaching a fixed point.
-                return Err(DFDLError::unparse_static(dfdl_core::UnparseKind::DeadlockedSuspension,
-                    match mode {
-                        ReplayMode::Unordered => {
-                            "Unparse Error: Variable-width suspended unordered outputValueCalc did not converge to a fixed point"
-                        }
-                        ReplayMode::Ordered => {
-                            "Unparse Error: Variable-width suspended outputValueCalc did not converge to a fixed point"
-                        }
-                    },
-                ));
+                suspensions::write_bit_chunk(
+                    self.writer,
+                    ovc_bytes,
+                    ovc_bits,
+                    ovc_pad,
+                    ovc_init_bo,
+                    ovc_end_bo,
+                )?;
             }
+            self.child_cursor = match mode {
+                ReplayMode::Ordered => state
+                    .resolved_seg0_group_cursor
+                    .unwrap_or(seg0.tail_start_cursor),
+                ReplayMode::Unordered => seg0.tail_start_cursor,
+            };
+            self.core.active_variable_map = seg0
+                .tail_start_vmap
+                .as_ref()
+                .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
+            if let Some(ref mut vm) = self.core.active_variable_map {
+                Self::apply_seg0_var_updates(vm, &state.seg0_var_updates);
+            }
+            if track_start_bits {
+                self.unparsed_start_bits = seg0.tail_start_unparsed_start_bits.clone();
+                for (k, v) in &state.seg0_start_bits {
+                    self.unparsed_start_bits.insert(k.clone(), *v);
+                }
+            }
+            self.ovc_values
+                .replace_map(seg0.tail_start_ovc_values.clone());
+            for (k, v) in &state.seg0_ovc_updates {
+                self.ovc_values.insert(k.clone(), v.clone());
+            }
+            self.content_length_cache.borrow_mut().clear();
+            let mut replay_total_count = if suppress_pi || suppress_post {
+                seg0.pre_sep_total_count
+            } else {
+                seg0.tail_start_total_count
+            };
+            let mut replay_segs = Vec::new();
+            if seg0.write_leading_postfix && !suppress_post {
+                if let Some(raw_sep) = seq_args.sep_opt {
+                    self.write_sequence_separator(seq_args, raw_sep)?;
+                }
+            }
+            let prev_skip_sep = self.control.skip_next_leading_sep;
+            self.control.skip_next_leading_sep =
+                seg0.write_leading_prefix_infix && seg0.remaining_omitted_slots.is_none();
+            let replay_res = self.replay_tail_continuation(
+                mode,
+                seq_args,
+                seg0,
+                &mut replay_total_count,
+                &mut replay_segs,
+            );
+            self.control.skip_next_leading_sep = prev_skip_sep;
+            replay_res?;
+            if !replay_segs.is_empty() {
+                self.resolve_suspensions(
+                    mode,
+                    seq_args,
+                    &replay_segs,
+                    budget.replay_depth.saturating_add(1),
+                    budget.max_replays,
+                )?;
+            }
+            if (!track_start_bits || self.unparsed_start_bits == last_seg0_start_bits)
+                && ovc_map_bitwise_eq(self.ovc_values.as_map(), &last_seg0_ovc_values)
+                && vars_match_snapshot(
+                    self.core.active_variable_map.as_ref(),
+                    &last_seg0_var_snapshot,
+                )
+            {
+                return Ok(());
+            }
+            let reset_qnames = state
+                .seg0_var_updates
+                .iter()
+                .map(|u| u.qname.clone())
+                .collect::<Vec<_>>();
+            let mut fp_delims = self.active_delimiters.clone();
+            let new_eval = self.eval_suspended_segment(
+                seq_args,
+                seg0,
+                SegmentEvalEnv {
+                    shared_delims: &mut fp_delims,
+                    active_vmap: self.core.active_variable_map.as_ref(),
+                    ovc_values: self.ovc_values.as_map(),
+                    unparsed_start_bits: &self.unparsed_start_bits,
+                    clen_cache: None,
+                    reset_var_qnames: &reset_qnames,
+                    allow_empty_parent_fallback: budget.allow_empty_parent_fallback,
+                },
+            )?;
+            self.control.suspension_replay_budget = new_eval.remaining_replay_budget;
+            let cursor_unchanged = mode == ReplayMode::Unordered
+                || new_eval.replayed_group_cursor == state.resolved_seg0_group_cursor;
+            let mut next_ovc_updates = state.seg0_ovc_updates.clone();
+            let ovc_changed = upsert_delta_pairs_eq(
+                &mut next_ovc_updates,
+                new_eval.ovc_updates,
+                DfdlValue::bitwise_eq,
+            );
+            let mut next_start_bits = state.seg0_start_bits.clone();
+            upsert_delta_pairs(&mut next_start_bits, new_eval.start_bits_updates);
+            let var_updates_eq = new_eval.var_updates.len() == state.seg0_var_updates.len()
+                && new_eval
+                    .var_updates
+                    .iter()
+                    .zip(state.seg0_var_updates.iter())
+                    .all(|(a, b)| {
+                        a.qname == b.qname
+                            && a.state == b.state
+                            && opt_dfdl_value_bitwise_eq(a.value.as_ref(), b.value.as_ref())
+                    });
+            if new_eval.chunk == cur_chunk && cursor_unchanged && var_updates_eq && !ovc_changed {
+                return Ok(());
+            }
+            let rollback_target = if rolled_back_pre_sep {
+                seg0.pre_sep_cp.unwrap_or(pre_seg0_writer_cp)
+            } else {
+                pre_seg0_writer_cp
+            };
+            self.writer.rollback(rollback_target)?;
+            cur_chunk = new_eval.chunk;
+            state.seg0_var_updates = new_eval.var_updates;
+            state.seg0_ovc_updates = next_ovc_updates;
+            state.seg0_start_bits = next_start_bits;
+            if mode == ReplayMode::Ordered && new_eval.replayed_group_cursor.is_some() {
+                state.resolved_seg0_group_cursor = new_eval.replayed_group_cursor;
+            }
+            seg0_diags = Some(new_eval.diags);
+            if track_start_bits {
+                last_seg0_start_bits = self.unparsed_start_bits.clone();
+                for (k, v) in &state.seg0_start_bits {
+                    last_seg0_start_bits.insert(k.clone(), *v);
+                }
+            }
+            last_seg0_ovc_values = self.ovc_values.clone_map();
+            for (k, v) in &state.seg0_ovc_updates {
+                last_seg0_ovc_values.insert(k.clone(), v.clone());
+            }
+            let mut post_vmap = self
+                .core
+                .active_variable_map
+                .as_ref()
+                .map(dfdl_core::expr::variables::VariableMap::clone_without_undo_log);
+            if let Some(ref mut vm) = post_vmap {
+                Self::apply_seg0_var_updates(vm, &state.seg0_var_updates);
+            }
+            last_seg0_var_snapshot = snapshot_var_values(post_vmap.as_ref());
         }
+        Err(DFDLError::unparse_static(
+            dfdl_core::UnparseKind::DeadlockedSuspension,
+            "Unparse Error: Variable-width suspended outputValueCalc did not converge to a fixed point",
+        ))
+    }
 
-        // Phase 3b: Fast splice path when all assumed widths and separator predictions matched.
-        // Emit collected per-segment validation errors and warnings in capture order.
+    /// Phase 3b: Emits diagnostics and splices resolved chunks interleaved with `trailing_bytes`.
+    fn splice_resolved_segments(
+        &mut self,
+        segments: &[suspensions::DeferredSegment],
+        resolved: Vec<Option<super::SuspendedChunk>>,
+        resolved_diags: Vec<Option<super::SuspendedDiagnostics>>,
+    ) -> DFDLResult<()> {
         for diag in resolved_diags.into_iter().flatten() {
             self.core.diagnostics.errors.extend(diag.0);
             self.core.diagnostics.warnings.extend(diag.1);
         }
-
-        // Preserve the writer's initial bit order so splicing byte-aligned chunks restores it.
         let saved_splice_bo = self.writer.bit_order();
         for (idx, seg) in segments.iter().enumerate() {
-            // Write the resolved suspended chunk first, followed immediately by its captured tail.
             if let Some(Some((ovc_bytes, ovc_bits, ovc_pad, ovc_init_bo, ovc_end_bo))) =
                 resolved.get(idx)
             {
@@ -2330,7 +2343,6 @@ impl<'a> UnparserEngine<'a> {
                     *ovc_end_bo,
                 )?;
             }
-            // Splice the captured tail bytes emitted immediately after this suspended segment.
             suspensions::write_bit_chunk(
                 self.writer,
                 &seg.trailing_bytes,
@@ -2340,7 +2352,6 @@ impl<'a> UnparserEngine<'a> {
                 seg.trailing_bit_order,
             )?;
         }
-        // Restore the enclosing writer's bit order if splicing left us byte-aligned in another order.
         if self.writer.is_byte_aligned() && self.writer.bit_order() != saved_splice_bo {
             self.writer.set_bit_order(saved_splice_bo);
         }

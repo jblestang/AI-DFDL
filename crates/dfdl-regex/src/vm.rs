@@ -473,6 +473,38 @@ pub(crate) fn vm_match_anchored_with_scratch(
     Ok(slots)
 }
 
+/// Matches `program` anchored at `start`, returning only whether a match succeeded without
+/// cloning capture slots onto the heap.
+pub(crate) fn vm_is_match_anchored_with_scratch(
+    program: &Program,
+    text: &str,
+    start: usize,
+    required_end: Option<usize>,
+    max_steps: usize,
+    scratch: &mut VmScratch,
+) -> Result<bool, MatchError> {
+    let mut steps_remaining = max_steps;
+    let mut touched_end = false;
+    let env = VmRunEnv {
+        program,
+        text,
+        anchor_g_pos: start,
+        step_limit: max_steps,
+        max_backtrack_frames: program.max_backtrack_frames,
+        max_undo_entries: program.max_undo_entries,
+    };
+    scratch.prepare_for(program, None);
+    run_vm_at(
+        &env,
+        start,
+        required_end,
+        0,
+        scratch,
+        &mut steps_remaining,
+        &mut touched_end,
+    )
+}
+
 /// Matches `program` anchored at `start`, returning both capture slots and whether evaluation
 /// observed or reached the end of `text` (`touched_end`).
 ///

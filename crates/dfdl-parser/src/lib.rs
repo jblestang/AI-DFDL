@@ -51,8 +51,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::events::{InfosetEvent, InfosetEventSink};
-use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetBuilderQueryExt, InfosetDocument};
+use dfdl_core::infoset::events::InfosetEvent;
+use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetDocument, ParseInfosetSink};
 use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::traits::ByteSource;
 use dfdl_sir::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
@@ -61,6 +61,48 @@ use dfdl_sir::types::{LengthUnits, NodeId};
 // Direct zero-allocation parsing into flat `InfosetArena`.
 pub(crate) mod arena;
 pub use arena::{parse_into_arena, parse_into_arena_with_reference_year};
+
+/// Returns `true` when `schema` requires a full `InfosetBuilder` tree during general parsing
+/// (XPath expressions in `expr_inventory` or `dfdl:occursStopValue` comparisons).
+///
+/// Schemas returning `false` (including delimited text CSV, escape schemes, unordered sequences,
+/// hidden groups, nils, and calendars) can stream directly into `InfosetArena` (**ArenaSink**)
+/// or `NullInfosetSink` (**NullSink**) with zero `InfosetDocument` allocation.
+#[inline]
+#[must_use]
+pub fn schema_needs_tree_builder_for_sink(schema: &SemanticSchema) -> bool {
+    if !schema.expr_inventory().is_empty() {
+        return true;
+    }
+    schema.terms_iter().any(|t| {
+        t.extended_framing(schema)
+            .is_some_and(|e| e.occurs_stop_value_plan.is_some())
+    })
+}
+
+/// Parses a DFDL document from a [`BitReader<B>`] into an owned [`InfosetDocument`].
+///
+/// Convenience wrapper over [`ParserEngine::new`] and [`ParserEngine::parse_document`].
+/// For zero-allocation, low-latency steady-state parsing on eligible schemas, use
+/// [`parse_into_arena`].
+///
+/// # Arguments
+/// - `schema`: Compiled schema (`&SemanticSchema` or wrapper implementing `AsRef<SemanticSchema>`).
+/// - `reader`: Mutable [`BitReader<B>`] positioned at the start of the input payload.
+///
+/// # Errors
+/// Propagates any parse, schema definition, validation, or implementation-limit [`DFDLError`].
+///
+/// # Normative References
+/// - [DFDL 1.0 §9.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570104) (Parsing Overview)
+#[inline]
+pub fn parse_document<'a, B: ByteSource + 'a, S: AsRef<SemanticSchema> + ?Sized>(
+    schema: &'a S,
+    reader: &'a mut BitReader<B>,
+) -> DFDLResult<InfosetDocument> {
+    let mut parser = ParserEngine::new(schema.as_ref(), reader);
+    parser.parse_document()
+}
 // Binary scalar and byte-array element parsing helpers.
 pub(crate) mod binary;
 // Calendar (`xs:date`, `xs:time`, `xs:dateTime`) text and binary parsing helpers.
@@ -307,7 +349,7 @@ impl PouTracker {
 /// Adapter connecting `ParserEngine` to `dfdl_kernel::shared::runtime::execute_*_core`.
 struct ParserVarStmtHost<'p, 'a, 'b> {
     engine: &'p mut ParserEngine<'a>,
-    builder: &'b InfosetBuilder,
+    builder: &'b dyn ParseInfosetSink,
     elem_name: Option<&'b str>,
 }
 
@@ -350,6 +392,48 @@ impl<'a> dfdl_kernel::shared::runtime::VarStmtHost<'a, dfdl_expression::Function
     }
 }
 
+/// Copyable execution options propagated verbatim into layer sub-parsers (`P2`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ParserExecOptions {
+    /// Whether XPath expression results may be implicitly coerced to the target type (`daf:allowExpressionResultCoercion`).
+    pub(crate) allow_expression_result_coercion: bool,
+    /// Opt-in tunable truncating parsed `xs:dateTime` fractional seconds to millisecond precision.
+    pub(crate) truncate_datetime_to_millis: bool,
+    /// Optional deterministic reference year for GFD.240 §13.11 `calendarCenturyStart` windowing (`AUD-F10b`).
+    pub(crate) reference_year: Option<i32>,
+    /// Test-only switch forcing all expressions onto general `eval_expr` for differential checks.
+    #[cfg(test)]
+    pub(crate) force_general_expr_eval: bool,
+}
+
+/// Per-frame parser context flags grouped so sub-engine forks remain exhaustive (`P2`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ParserFrameFlags {
+    /// `true` when an enclosing sequence/element still has following siblings that can supply delimiters.
+    pub(crate) has_following_enclosing_sibling: bool,
+    /// `true` while parsing inside a `dfdl:hiddenGroupRef` subtree (§9.6, §14.5).
+    pub(crate) in_hidden_group: bool,
+    /// Bit offset of the innermost active `LayerParseInput::InPlace` layer (0 at document root).
+    pub(crate) layer_bit_origin: usize,
+    /// Suppresses evaluating the element's own `terminator` inside `read_text_payload`
+    /// during `nilKind="logicalValue"` with `nilValueDelimiterPolicy="none"|"initiator"`.
+    pub(crate) suppress_own_terminator: bool,
+}
+
+impl ParserFrameFlags {
+    /// Produces isolated frame flags for a layer sub-parser while preserving `in_hidden_group`.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn fork_for_layer(&self) -> Self {
+        Self {
+            has_following_enclosing_sibling: false,
+            in_hidden_group: self.in_hidden_group,
+            layer_bit_origin: 0,
+            suppress_own_terminator: false,
+        }
+    }
+}
+
 /// DFDL Runtime Streaming Parser Engine.
 ///
 /// Drives single-pass schema-guided parsing over a `BitReader` and constructs a DFDL infoset
@@ -373,18 +457,14 @@ pub struct ParserEngine<'a> {
         dfdl_kernel::shared::runtime::RuntimeCore<'a, dfdl_expression::FunctionRegistry>,
     /// Stateful bit-level input stream tracking bit offset, bit limit, and active `dfdl:bitOrder`.
     pub(crate) reader: &'a mut BitReader<dyn ByteSource + 'a>,
-    /// `true` when an enclosing sequence/element still has following siblings that can supply delimiters.
-    pub(crate) has_following_enclosing_sibling: bool,
     /// Active delimiter/terminator stacks and matching settings for text scanning.
     pub(crate) delim_scope: DelimiterScope,
     /// Stack of active Points of Uncertainty for backtracking and discriminator resolution.
     pub(crate) pou: PouTracker,
-    /// Whether XPath expression results may be implicitly coerced to the target type (`daf:allowExpressionResultCoercion`).
-    pub(crate) allow_expression_result_coercion: bool,
-    /// Opt-in tunable truncating parsed `xs:dateTime` fractional seconds to millisecond precision.
-    pub(crate) truncate_datetime_to_millis: bool,
-    /// Optional deterministic reference year for GFD.240 §13.11 `calendarCenturyStart` windowing (`AUD-F10b`).
-    pub(crate) reference_year: Option<i32>,
+    /// Copyable execution options propagated verbatim into sub-parsers.
+    pub(crate) options: ParserExecOptions,
+    /// Per-frame context flags (following sibling, hidden group, layer origin, terminator suppression).
+    pub(crate) frame_flags: ParserFrameFlags,
     /// Stack of enclosing complex elements `(name, length_bits_or_0, length_units, encoding)` for `dfdl:contentLength`/`valueLength`.
     pub(crate) enclosing_complex_elements: Vec<(
         String,
@@ -398,16 +478,6 @@ pub struct ParserEngine<'a> {
     pub(crate) regex_scratch: dfdl_core::pattern::RegexScratch,
     /// Sparse runtime overrides for dynamically computed properties on the active simple element.
     pub(crate) dynamic_overrides: DynamicPropOverrides,
-    /// `true` while parsing inside a `dfdl:hiddenGroupRef` subtree (§9.6, §14.5).
-    pub(crate) in_hidden_group: bool,
-    /// Bit offset of the innermost active `LayerParseInput::InPlace` layer (0 at document root).
-    pub(crate) layer_bit_origin: usize,
-    /// Suppresses evaluating the element's own `terminator` inside `read_text_payload`
-    /// during `nilKind="logicalValue"` with `nilValueDelimiterPolicy="none"|"initiator"`.
-    pub(crate) suppress_own_terminator: bool,
-    /// Test-only switch forcing all expressions onto general `eval_expr` for differential checks.
-    #[cfg(test)]
-    pub(crate) force_general_expr_eval: bool,
 }
 
 /// Enforces DFDL §9.1 / §9.3 full-input consumption (`reader.is_eof()`), formatting a diagnostic
@@ -510,24 +580,23 @@ impl<'a> ParserEngine<'a> {
         Self {
             core: dfdl_kernel::shared::runtime::RuntimeCore::new(schema),
             reader,
-            has_following_enclosing_sibling: false,
             delim_scope: DelimiterScope::default(),
             pou: PouTracker::default(),
-            // Respect schema-level coercion policy unless overridden via `set_allow_expression_result_coercion`.
-            allow_expression_result_coercion: !schema.disallow_expression_result_coercion(),
-            // Preserve full sub-millisecond `xs:dateTime` precision unless enabled via tunable/setter.
-            truncate_datetime_to_millis: schema.truncate_datetime_to_millis(),
-            // Use ambient UTC year (`2026` under `#![no_std]`) unless overridden explicitly.
-            reference_year: None,
+            options: ParserExecOptions {
+                // Respect schema-level coercion policy unless overridden via `set_allow_expression_result_coercion`.
+                allow_expression_result_coercion: !schema.disallow_expression_result_coercion(),
+                // Preserve full sub-millisecond `xs:dateTime` precision unless enabled via tunable/setter.
+                truncate_datetime_to_millis: schema.truncate_datetime_to_millis(),
+                // Use ambient UTC year (`2026` under `#![no_std]`) unless overridden explicitly.
+                reference_year: None,
+                #[cfg(test)]
+                force_general_expr_eval: false,
+            },
+            frame_flags: ParserFrameFlags::default(),
             enclosing_complex_elements: Vec::new(),
             cached_var_length: None,
             regex_scratch: dfdl_core::pattern::RegexScratch::new(),
             dynamic_overrides: DynamicPropOverrides::default(),
-            in_hidden_group: false,
-            layer_bit_origin: 0,
-            suppress_own_terminator: false,
-            #[cfg(test)]
-            force_general_expr_eval: false,
         }
     }
 
@@ -593,7 +662,7 @@ impl<'a> ParserEngine<'a> {
     #[cfg(test)]
     #[inline]
     pub(crate) fn set_force_general_expr_eval(&mut self, force: bool) {
-        self.force_general_expr_eval = force;
+        self.options.force_general_expr_eval = force;
     }
 
     /// Returns `true` when tests force general expression evaluation over shared semantic views.
@@ -607,7 +676,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) const fn is_general_expr_eval_forced(&self) -> bool {
         #[cfg(test)]
         {
-            self.force_general_expr_eval
+            self.options.force_general_expr_eval
         }
         #[cfg(not(test))]
         {
@@ -709,7 +778,7 @@ impl<'a> ParserEngine<'a> {
         self.reader
             .position()
             .0
-            .saturating_sub(self.layer_bit_origin)
+            .saturating_sub(self.frame_flags.layer_bit_origin)
     }
 
     /// Returns a slice of runtime warnings emitted during parsing.
@@ -981,7 +1050,7 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         prop_name: &'static str,
         static_val: Option<&'p str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<Option<alloc::borrow::Cow<'p, str>>> {
         let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_name);
@@ -1090,10 +1159,10 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §12.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570147) (Delimiters)
     pub(crate) fn with_bounded_scope<R>(
         &mut self,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         limit_bit: Option<usize>,
         has_own_terminator: bool,
-        f: impl FnOnce(&mut Self, &mut InfosetBuilder) -> R,
+        f: impl FnOnce(&mut Self, &mut dyn ParseInfosetSink) -> R,
     ) -> R {
         let prev_bit_limit = self.reader.bit_limit();
         let saved = if let Some(limit) = limit_bit {
@@ -1101,9 +1170,9 @@ impl<'a> ParserEngine<'a> {
             self.reader
                 .set_bit_limit(Some(prev_bit_limit.map_or(limit, |l| l.min(limit))));
             let prev_outer = self.delim_scope.outer_bounded_terminators;
-            let prev_following = self.has_following_enclosing_sibling;
+            let prev_following = self.frame_flags.has_following_enclosing_sibling;
             // Inside a bounded length scope, outer siblings' delimiters are shielded.
-            self.has_following_enclosing_sibling = false;
+            self.frame_flags.has_following_enclosing_sibling = false;
             let d = core::mem::take(&mut self.delim_scope.in_scope_delimiters);
             let t = core::mem::take(&mut self.delim_scope.in_scope_terminators);
             // Track hidden outer terminators so EOF omission rules still know an outer boundary exists.
@@ -1121,7 +1190,7 @@ impl<'a> ParserEngine<'a> {
             self.delim_scope.in_scope_delimiters = d;
             self.delim_scope.in_scope_terminators = t;
             self.delim_scope.outer_bounded_terminators = prev_outer;
-            self.has_following_enclosing_sibling = prev_following;
+            self.frame_flags.has_following_enclosing_sibling = prev_following;
             self.reader.set_bit_limit(prev_bit_limit);
         }
         res
@@ -1187,7 +1256,7 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) (Expression Language)
     #[inline]
     pub fn set_allow_expression_result_coercion(&mut self, allow: bool) {
-        self.allow_expression_result_coercion = allow;
+        self.options.allow_expression_result_coercion = allow;
     }
 
     /// Configures whether parsed `xs:dateTime` values truncate fractional seconds to milliseconds.
@@ -1195,21 +1264,21 @@ impl<'a> ParserEngine<'a> {
     /// Defaults to `false` (full sub-millisecond precision preserved).
     #[inline]
     pub fn set_truncate_datetime_to_millis(&mut self, truncate: bool) {
-        self.truncate_datetime_to_millis = truncate;
+        self.options.truncate_datetime_to_millis = truncate;
     }
 
     /// Configures a deterministic reference year for GFD.240 §13.11 `dfdl:calendarCenturyStart`
     /// two-digit year resolution across `std` and `#![no_std]` (`AUD-F10b`).
     #[inline]
     pub fn set_reference_year(&mut self, year: Option<i32>) {
-        self.reference_year = year;
+        self.options.reference_year = year;
     }
 
     /// Builder-style setter configuring an explicit deterministic reference year (`AUD-F10b`).
     #[inline]
     #[must_use]
     pub fn with_reference_year(mut self, year: i32) -> Self {
-        self.reference_year = Some(year);
+        self.options.reference_year = Some(year);
         self
     }
 
@@ -1273,38 +1342,47 @@ impl<'a> ParserEngine<'a> {
     ///
     /// # Returns
     ///
-    /// `Ok(Vec<DFDLError>)` containing any non-fatal validation diagnostics collected during the parse.
-    ///
-    /// # Errors
-    ///
-    /// Returns `DFDLErrorKind::Parse` on leftover trailing data or framing/content failures, or
-    /// `DFDLErrorKind::SchemaDefinition` / `DFDLErrorKind::InternalInvariant` on schema/IR errors.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §9.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570104) (Parsing Overview)
-    /// - [DFDL 1.0 §9.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570117) (Processing Errors and Leftover Data)
-    /// - [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130) (Validation)
+    /// Parses the entire input stream into any [`ParseInfosetSink`] (`InfosetBuilder`,
+    /// `InfosetArena`, or `NullInfosetSink`) without allocating an intermediate `InfosetDocument`.
+    pub fn parse_into_sink(
+        &mut self,
+        sink: &mut dyn ParseInfosetSink,
+    ) -> DFDLResult<Vec<DFDLError>> {
+        // Clear prior document events without releasing sink heap capacity.
+        sink.sink_reset();
+        sink.push_event(InfosetEvent::StartDocument)?;
+
+        let root_id = self.core.schema.root_element_id();
+        self.parse_term_into_sink(root_id, sink)?;
+
+        sink.push_event(InfosetEvent::EndDocument)?;
+        // Strip hidden groups before returning so callers receive a public DFDL 1.0 §14.5 Infoset
+        // without hidden nodes (`AUD-18`), skipping when the schema has zero hidden groups.
+        if self.core.schema.capabilities().has_hidden_groups() {
+            sink.try_strip_hidden_in_place()?;
+        }
+
+        self.finish_document_parse(root_id)
+    }
+
+    /// Parses the entire input stream into `builder`, reusing its allocations.
     pub fn parse_document_into(
         &mut self,
         builder: &mut InfosetBuilder,
     ) -> DFDLResult<Vec<DFDLError>> {
-        // Clear prior document events without releasing builder heap capacity.
-        builder.reset();
-        builder.push_event(InfosetEvent::StartDocument)?;
+        self.parse_into_sink(builder)
+    }
 
-        let root_id = self.core.schema.root_element_id();
-        self.parse_term(root_id, builder)?;
-
-        builder.push_event(InfosetEvent::EndDocument)?;
-        // Strip hidden groups before returning so direct `parse_document_into` callers
-        // receive a public DFDL 1.0 §14.5 Infoset without hidden nodes (`AUD-18`), skipping
-        // the tree walk and worklist allocation when the schema has zero hidden groups.
-        if self.core.schema.capabilities().has_hidden_groups() {
-            builder.try_strip_hidden_in_place()?;
+    /// Validates an input stream without constructing an `InfosetDocument` when possible.
+    ///
+    /// Routes expression-free schemas straight through [`dfdl_core::infoset::NullInfosetSink`]
+    /// and falls back to `parse_document_with_diagnostics` for schemas requiring XPath/stopValue.
+    pub fn validate_stream(&mut self) -> DFDLResult<Vec<DFDLError>> {
+        if !schema_needs_tree_builder_for_sink(self.core.schema) {
+            let mut null_sink = dfdl_core::infoset::NullInfosetSink::with_limits(self.core.limits);
+            return self.parse_into_sink(&mut null_sink);
         }
-
-        self.finish_document_parse(root_id)
+        self.parse_document_with_diagnostics().map(|(_, errs)| errs)
     }
 
     /// Completes top-level document parsing by enforcing full-input consumption (`!is_eof`)
@@ -1387,6 +1465,7 @@ impl<'a> ParserEngine<'a> {
     ///
     /// - [DFDL 1.0 §9.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570104) (Parsing Overview)
     /// - [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130) (Validation)
+    #[inline]
     pub fn parse_document(&mut self) -> DFDLResult<InfosetDocument> {
         let (doc, mut val_errs) = self.parse_document_with_diagnostics()?;
         // Surface the first validation failure when validation is active.
@@ -1408,8 +1487,18 @@ impl<'a> ParserEngine<'a> {
     /// # Errors
     ///
     /// Propagates any parse, validation, or schema definition error encountered in the subtree.
+    /// Parses a schema term directly into any [`ParseInfosetSink`].
+    pub fn parse_term_into_sink(
+        &mut self,
+        id: NodeId,
+        sink: &mut dyn ParseInfosetSink,
+    ) -> DFDLResult<()> {
+        self.parse_term_with_initiated_parent(id, sink, false)
+    }
+
+    /// Parses a schema term into `builder`, reusing its allocations.
     pub fn parse_term(&mut self, id: NodeId, builder: &mut InfosetBuilder) -> DFDLResult<()> {
-        self.parse_term_with_initiated_parent(id, builder, false)
+        self.parse_term_into_sink(id, builder)
     }
 
     /// Parses a schema term while propagating whether its enclosing group has `dfdl:initiatedContent="yes"`.
@@ -1436,7 +1525,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_term_with_initiated_parent(
         &mut self,
         id: NodeId,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
         // Track term recursion depth and abort fatally before overflowing the call stack.
@@ -1517,7 +1606,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn evaluate_dynamic_bo_enc_sir(
         &mut self,
         term: &SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
         reads_byte_order: bool,
     ) -> DFDLResult<()> {
@@ -1801,7 +1890,7 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) (Expression Language)
     pub(crate) fn with_expr_context<R>(
         &mut self,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         current_path: &dfdl_core::types::InfosetPath,
         term_id: Option<NodeId>,
         namespaces: Option<&[(String, String)]>,
@@ -1836,7 +1925,6 @@ impl<'a> ParserEngine<'a> {
         let eff_term_id = term_id.or(default_current_term_id);
         let mut ctx =
             dfdl_expression::ExprContext::with_variable_map(None, current_path, &[], variable_map)
-                .with_builder(builder)
                 .with_occurs_index(self.core.current_occurs_index)
                 .with_in_array(self.core.in_array_context)
                 .with_current_bit_pos(bit_pos)
@@ -1846,7 +1934,10 @@ impl<'a> ParserEngine<'a> {
                 .with_function_registry_opt(function_registry)
                 .with_max_work(self.core.limits.max_expression_work)
                 .with_disallow_extensions(schema.disallow_extensions())
-                .with_truncate_datetime_to_millis(self.truncate_datetime_to_millis);
+                .with_truncate_datetime_to_millis(self.options.truncate_datetime_to_millis);
+        if let Some(tree_builder) = builder.as_tree_builder() {
+            ctx = ctx.with_builder(tree_builder);
+        }
         if let Some(tid) = eff_term_id {
             ctx = ctx.with_current_term(tid);
         }
@@ -1861,7 +1952,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn execute_set_variables(
         &mut self,
         term: &SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<()> {
         let mut host = ParserVarStmtHost {
@@ -1882,7 +1973,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn execute_new_variable_instances(
         &mut self,
         term: &SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<()> {
         let mut host = ParserVarStmtHost {
@@ -2055,7 +2146,11 @@ impl<'a> ParserEngine<'a> {
     ///
     /// Propagates any error from `parse_term_inner_with_parent`.
     #[cfg(test)]
-    fn parse_term_inner(&mut self, id: NodeId, builder: &mut InfosetBuilder) -> DFDLResult<()> {
+    fn parse_term_inner(
+        &mut self,
+        id: NodeId,
+        builder: &mut dyn ParseInfosetSink,
+    ) -> DFDLResult<()> {
         self.parse_term_inner_with_parent(id, builder, false)
     }
 
@@ -2096,7 +2191,7 @@ impl<'a> ParserEngine<'a> {
     fn parse_term_inner_with_parent(
         &mut self,
         id: NodeId,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
         let term = self.core.schema.semantic_term(id).ok_or_else(|| {
@@ -2114,9 +2209,9 @@ impl<'a> ParserEngine<'a> {
         self.core.current_term_id = Some(id);
 
         // Preserve and propagate hidden-group flag down into descendant subtrees.
-        let prev_in_hidden = self.in_hidden_group;
+        let prev_in_hidden = self.frame_flags.in_hidden_group;
         if term.framing.is_hidden {
-            self.in_hidden_group = true;
+            self.frame_flags.in_hidden_group = true;
         }
         // Elements scope NVI per occurrence inside parse_single_element_occurrence so
         // sequence element members get NVI too and array iterations stay isolated.
@@ -2248,7 +2343,7 @@ impl<'a> ParserEngine<'a> {
             self.pop_new_variable_instances(term);
         }
 
-        self.in_hidden_group = prev_in_hidden;
+        self.frame_flags.in_hidden_group = prev_in_hidden;
         outer_res
     }
 
@@ -2285,7 +2380,6 @@ impl<'a> ParserEngine<'a> {
         let mut sub_engine = ParserEngine {
             core: self.core.fork_for_subengine(true, true),
             reader: sub_reader,
-            has_following_enclosing_sibling: false,
             delim_scope: DelimiterScope {
                 in_scope_delimiters: Vec::new(),
                 in_scope_terminators: Vec::new(),
@@ -2294,18 +2388,12 @@ impl<'a> ParserEngine<'a> {
                 ignore_case: self.delim_scope.ignore_case,
             },
             pou: self.pou.clone(),
-            allow_expression_result_coercion: self.allow_expression_result_coercion,
-            truncate_datetime_to_millis: self.truncate_datetime_to_millis,
-            reference_year: self.reference_year,
+            options: self.options,
+            frame_flags: self.frame_flags.fork_for_layer(),
             enclosing_complex_elements: self.enclosing_complex_elements.clone(),
             cached_var_length: self.cached_var_length,
             regex_scratch: dfdl_core::pattern::RegexScratch::new(),
             dynamic_overrides: self.dynamic_overrides.clone(),
-            in_hidden_group: self.in_hidden_group,
-            layer_bit_origin: 0,
-            suppress_own_terminator: false,
-            #[cfg(test)]
-            force_general_expr_eval: self.force_general_expr_eval,
         };
         let res = f(&mut sub_engine);
         // Merge execution statistics, variable mutations, PoU discriminations, and diagnostics back.
@@ -2518,5 +2606,34 @@ mod state_substruct_tests {
             vec!["p-warn", "c-warn", "vm-warn"]
         );
         Ok(())
+    }
+
+    /// Verifies `ParserFrameFlags::fork_for_layer` preserves `in_hidden_group` while resetting
+    /// enclosing-sibling, layer-origin, and terminator-suppression flags.
+    #[test]
+    fn test_parser_frame_flags_fork_for_layer() {
+        use super::ParserFrameFlags;
+
+        let hidden = ParserFrameFlags {
+            has_following_enclosing_sibling: true,
+            in_hidden_group: true,
+            layer_bit_origin: 64,
+            suppress_own_terminator: true,
+        };
+        let forked = hidden.fork_for_layer();
+        assert!(!forked.has_following_enclosing_sibling);
+        assert!(forked.in_hidden_group);
+        assert_eq!(forked.layer_bit_origin, 0);
+        assert!(!forked.suppress_own_terminator);
+
+        let visible = ParserFrameFlags {
+            in_hidden_group: false,
+            ..hidden
+        };
+        let forked_visible = visible.fork_for_layer();
+        assert!(!forked_visible.in_hidden_group);
+        assert!(!forked_visible.has_following_enclosing_sibling);
+        assert_eq!(forked_visible.layer_bit_origin, 0);
+        assert!(!forked_visible.suppress_own_terminator);
     }
 }

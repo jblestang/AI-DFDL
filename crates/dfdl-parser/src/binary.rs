@@ -2515,7 +2515,7 @@ impl<'a> ParserEngine<'a> {
         match simple_type {
             DfdlSimpleType::DateTime => {
                 // Apply opt-in millisecond truncation when `truncate_datetime_to_millis` is enabled.
-                let dt_str = if self.truncate_datetime_to_millis {
+                let dt_str = if self.options.truncate_datetime_to_millis {
                     dfdl_core::infoset::iso_calendar::try_truncate_iso_datetime_to_millis(&s)?
                 } else {
                     s

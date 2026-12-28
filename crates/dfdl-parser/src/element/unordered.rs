@@ -97,7 +97,7 @@ extern crate alloc;
 
 use super::super::{ParserEngine, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_sir::semantic::{EffectFlags, SemanticTerm, SemanticTermKind, SequencePlan};
 use dfdl_sir::types::{
     AlignmentKind, EmptyElementParsePolicy, OccursCountKind, SeparatorPosition,
@@ -167,7 +167,7 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn should_suppress_zero_bit_occurrence(
         &mut self,
         member_term: &SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         ctx: ZeroBitSuppressionCtx<'_>,
     ) -> bool {
         let ZeroBitSuppressionCtx {
@@ -180,11 +180,11 @@ impl<'a> ParserEngine<'a> {
             sep_policy,
         } = ctx;
         let new_bit_pos = self.reader.position();
-        let pushed_elem = builder.checkpoint() != cp.builder_cp;
+        let pushed_elem = builder.sink_checkpoint() != cp.builder_cp;
         let last_is_nilled = pushed_elem
             && builder
-                .last_child_element()
-                .is_some_and(|e| e.state.is_nil() || e.nil_attribute.is_some());
+                .last_child_summary()
+                .is_some_and(|e| e.is_nil || e.has_nil_attribute);
         let is_simple_repr = member_term.simple_type().is_some()
             && !member_term
                 .analysis
@@ -197,16 +197,9 @@ impl<'a> ParserEngine<'a> {
                     == EmptyElementParsePolicy::TreatAsAbsent
                 && (new_bit_pos == cp.reader_cp.bit_position
                     || (pushed_elem
-                        && builder.last_child_element().is_some_and(|e| {
-                            e.location.is_none_or(|(_, len)| len == 0)
-                                && (matches!(
-                                    e.state,
-                                    dfdl_core::infoset::state::ElementState::Value(dfdl_core::infoset::DfdlValue::String(ref s)) if s.is_empty()
-                                ) || matches!(
-                                    e.state,
-                                    dfdl_core::infoset::state::ElementState::Value(dfdl_core::infoset::DfdlValue::HexBinary(ref b)) if b.is_empty()
-                                ))
-                        }))));
+                        && builder
+                            .last_child_summary()
+                            .is_some_and(|e| e.is_zero_len_empty_scalar))));
         let has_next_sep = sep_opt.is_some_and(|sep| {
             !Self::is_empty_only_delimiter(sep)
                 && self
@@ -227,7 +220,7 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn probe_duplicate_scalar_member(
         &mut self,
         member_term: &'a SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         ctx: UnorderedElemCtx<'_>,
         initiated_content: bool,
     ) -> DFDLResult<()> {
@@ -313,7 +306,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_single_unordered_element_occurrence(
         &mut self,
         term: &'a SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         ctx: UnorderedElemCtx<'_>,
         treat_as_absent_out: &mut bool,
     ) -> DFDLResult<()> {
@@ -489,7 +482,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         seq_term: &SemanticTerm,
         seq: &SequencePlan,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         sep_opts: UnorderedSeqSepOpts<'_>,
     ) -> DFDLResult<()> {
         let UnorderedSeqSepOpts {
@@ -789,7 +782,7 @@ impl<'a> ParserEngine<'a> {
                 {
                     // A `Postfix` separator cannot belong to an upcoming outer sibling; only
                     // `Prefix` or `Infix` may match an enclosing delimiter at `[0..outer_delims_len]`.
-                    let allow_outer_sep = self.has_following_enclosing_sibling
+                    let allow_outer_sep = self.frame_flags.has_following_enclosing_sibling
                         && sep_pos != SeparatorPosition::Postfix
                         && self.peek_outer_in_scope_delimiter(outer_delims_len);
                     if !allow_outer_sep {
@@ -862,7 +855,7 @@ impl<'a> ParserEngine<'a> {
         // (when an outer sibling follows and all mins are met, remaining bytes belong to the sibling).
         if !self.reader.is_eof()
             && !at_enclosing_terminator
-            && (!self.has_following_enclosing_sibling || !all_min_satisfied)
+            && (!self.frame_flags.has_following_enclosing_sibling || !all_min_satisfied)
         {
             // Probe already-satisfied scalar members (`maxOccurs=1`) so duplicate scalar
             // occurrences report a clear Scalar Element Error instead of Left Over Data (§14.3).
@@ -1003,7 +996,7 @@ impl<'a> ParserEngine<'a> {
             .iter()
             .map(|qn| (qn.namespace.as_deref(), qn.local_name.as_str()))
             .collect();
-        builder.reorder_children_qname_from(initial_child_count, &schema_name_refs);
+        builder.reorder_children_qname_from(initial_child_count, &schema_name_refs)?;
 
         Ok(())
     }

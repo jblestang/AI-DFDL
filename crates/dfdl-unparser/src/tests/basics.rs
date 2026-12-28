@@ -1439,3 +1439,114 @@ fn test_unparser_unexpected_child_element_clark_notation() {
         err_msg
     );
 }
+
+/// Verifies `InfosetArena` -> `InfosetArenaSource` -> `UnparserEngine::unparse_from_source`
+/// matches `unparse_document` byte-for-byte.
+#[test]
+fn test_unparse_from_arena_source_matches_unparse_document() {
+    use dfdl_core::infoset::DfdlSimpleType;
+    use dfdl_core::types::QName;
+    use dfdl_hir::ir::{CompiledElement, CompiledSequence, CompiledType};
+
+    let mut sb = SchemaBuilder::new();
+    let a = sb
+        .add_term_with_props(
+            QName::local("a"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("a"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedShort),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                byte_order: ByteOrder::BigEndian,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let b = sb
+        .add_term_with_props(
+            QName::local("b"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("b"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                byte_order: ByteOrder::BigEndian,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let seq = sb
+        .add_term(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: alloc::vec![a, b],
+            }),
+        )
+        .unwrap();
+    let root = sb
+        .add_term(
+            QName::local("pkt"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("pkt"),
+                type_ir: CompiledType::Complex(seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    sb.set_root(root);
+    let schema = sb.build_semantic().unwrap();
+
+    let mut root_elem = InfosetElement::complex(QName::local("pkt"));
+    root_elem
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("a"),
+            ElementState::Value(DfdlValue::UnsignedShort(0x1234)),
+        )));
+    root_elem
+        .children
+        .push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("b"),
+            ElementState::Value(DfdlValue::UnsignedInt(0xDEADBEEF)),
+        )));
+    let doc = InfosetDocument::with_root(root_elem);
+    let arena = dfdl_core::infoset::InfosetArena::from_document(&doc).unwrap();
+    let mut src = dfdl_core::infoset::InfosetArenaSource::from_arena(&arena);
+
+    let mut w_doc = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    UnparserEngine::new(&schema, &mut w_doc)
+        .unparse_document(&doc)
+        .unwrap();
+
+    let mut w_src = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    UnparserEngine::new(&schema, &mut w_src)
+        .unparse_from_source(&mut src)
+        .unwrap();
+
+    let bytes = w_src.into_sink().into_vec();
+    assert_eq!(bytes, w_doc.into_sink().into_vec());
+    assert_eq!(bytes.as_slice(), &[0x12, 0x34, 0xDE, 0xAD, 0xBE, 0xEF]);
+}

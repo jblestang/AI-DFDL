@@ -4,8 +4,8 @@
 //! Provides the composition root ([`RuntimeCore`]) embedded inside both `ParserEngine` and
 //! `UnparserEngine`, eliminating duplicated diagnostic tracking, variable-map lifecycle,
 //! fused-sequence telemetry, resource limits, sub-engine fork/merge plumbing, variable
-//! statement execution (`dfdl:setVariable` / `dfdl:newVariableInstance`), dynamic
-//! `byteOrder`/`encoding` evaluation (§11.1–§11.3), and direct-arena scalar validation.
+//! statement execution (`dfdl:setVariable` / `dfdl:newVariableInstance`), and dynamic
+//! `byteOrder`/`encoding` evaluation (§11.1–§11.3).
 //!
 //! # Key Invariants
 //! - Zero `unsafe` code and `#![no_std]` + `alloc` compatible.
@@ -33,9 +33,7 @@ use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::kernel::layer::{find_layer as global_find_layer, Layer, LayerRegistry};
 use dfdl_core::kernel::ValidationMode;
 use dfdl_core::limits::ResourceLimits;
-use dfdl_core::types::QName;
 use dfdl_core::util::{get_slice_checked, try_push};
-use dfdl_infoset::{ArenaValue, InfosetArena};
 use dfdl_io::{BitOrder, ByteOrder};
 use dfdl_sir::semantic::{
     CompiledValidationPlan, ExprOrigin, FillByteSpec, FramingPlan, OccurrencePlan, SemanticSchema,
@@ -719,77 +717,7 @@ pub fn evaluate_dynamic_bo_enc_core(
     Ok(result)
 }
 
-/// Optional validation diagnostic sink shared by `DirectArenaParser` and `DirectArenaUnparser`.
-///
-/// Kept compact (24 bytes including `Option` niche/padding) so both arena engine structs remain
-/// `<= 64` bytes on 64-bit targets.
-pub struct ArenaValidationSink<'v> {
-    /// Active validation strictness (`Limited` or `Full`).
-    pub mode: ValidationMode,
-    /// Diagnostic list accumulating non-fatal validation errors.
-    pub errors: &'v mut Vec<DFDLError>,
-    /// Counter tracking diagnostics dropped on allocation failure.
-    pub dropped: &'v mut usize,
-}
-
-/// Validates an `ArenaValue` against XSD facets, `stringAsXml`, and `@fixed` constraints when
-/// validation is active (`Limited` or `Full`) and the term declares constraints.
-///
-/// Performs zero allocations and never materializes a `DfdlValue` when validation is disabled
-/// or the term's `ValidationPlan` has no applicable constraints.
-pub fn validate_arena_scalar(
-    schema: &SemanticSchema,
-    validation: &mut Option<ArenaValidationSink<'_>>,
-    term: &SemanticTerm,
-    arena: &InfosetArena,
-    av: &ArenaValue,
-    elem_name: &QName,
-    end_byte: Option<usize>,
-) -> DFDLResult<()> {
-    let Some(ref mut val_state) = validation else {
-        return Ok(());
-    };
-    if val_state.mode == ValidationMode::Off {
-        return Ok(());
-    }
-    let Some(vplan) = schema.validation_plan(term.id) else {
-        return Ok(());
-    };
-    let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
-    let check_fixed = vplan.has_fixed_constraint;
-    if !check_facets && !check_fixed {
-        return Ok(());
-    }
-    let val = arena.to_dfdl_value(av);
-    if check_facets {
-        let dropped = schema.push_facet_validation_errors(
-            term,
-            &val,
-            elem_name,
-            end_byte,
-            val_state.errors,
-        )?;
-        *val_state.dropped = val_state.dropped.saturating_add(dropped);
-    }
-    if check_fixed {
-        if let Some(st) = term.simple_type() {
-            if !schema.push_fixed_value_validation_error(
-                term,
-                &val,
-                st,
-                elem_name,
-                end_byte,
-                val_state.errors,
-            ) {
-                *val_state.dropped = val_state.dropped.saturating_add(1);
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

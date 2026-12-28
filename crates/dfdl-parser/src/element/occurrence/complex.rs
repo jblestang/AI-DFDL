@@ -71,8 +71,7 @@ use super::OccurrenceFrameState;
 use crate::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::events::InfosetEvent;
-use dfdl_core::infoset::InfosetBuilder;
-use dfdl_core::infoset::InfosetBuilderQueryExt;
+use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_core::util::try_push;
 use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::{LengthKind, LengthUnits, NodeId, Utf16Width};
@@ -140,7 +139,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         child_id: NodeId,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         state: &mut OccurrenceFrameState,
     ) -> DFDLResult<()> {
         // Wrap the entire body in an immediately invoked closure so early returns still
@@ -571,7 +570,7 @@ impl<'a> ParserEngine<'a> {
                             }
                         }
                         // Dispatch to the inner sequence, choice, or group reference.
-                        this.parse_term(child_id, builder)
+                        this.parse_term_into_sink(child_id, builder)
                     });
                 // Always pop the complex element's own terminator/delimiter before checking
                 // `child_res` so error paths do not leak stale delimiters onto outer siblings.
@@ -620,7 +619,7 @@ impl<'a> ParserEngine<'a> {
                     }
                     // Close the infoset element and record its bit span `(start_bit, bit_len)`
                     // so subsequent `dfdl:contentLength` / `dfdl:valueLength` calls resolve it.
-                    builder.end_element(&term.name)?;
+                    builder.sink_end_element(&term.name)?;
                     state.complex_elem_open = false;
                     let end_bit = self.reader.position().0;
                     builder.set_last_element_location(start_bit, end_bit.saturating_sub(start_bit));

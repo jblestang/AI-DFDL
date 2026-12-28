@@ -113,7 +113,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::traits::ByteSource;
 use dfdl_core::util::{try_extend_from_slice, try_push};
@@ -230,7 +230,7 @@ pub(super) struct SubByteEscapedDelimReq<'a> {
     pub(super) simple_type: dfdl_core::infoset::DfdlSimpleType,
     /// Infoset builder providing current context for DFDL expression evaluation of
     /// `escapeCharacter` / `escapeEscapeCharacter`.
-    pub(super) builder: &'a InfosetBuilder,
+    pub(super) builder: &'a dyn ParseInfosetSink,
     /// Optional element name used for error diagnostics and expression context.
     pub(super) elem_name: Option<&'a str>,
     /// Active local `dfdl:separator` string if inside a separated sequence, or `None`.
@@ -270,7 +270,7 @@ pub(super) struct ByteEscapedDelimReq<'a> {
     /// Whether trailing padding should be trimmed after `escapeBlockEnd` or raw data.
     pub(super) trim_trailing: bool,
     /// Infoset builder providing runtime context for DFDL escape-character expressions.
-    pub(super) builder: &'a InfosetBuilder,
+    pub(super) builder: &'a dyn ParseInfosetSink,
     /// Optional element name for expression context and diagnostics.
     pub(super) elem_name: Option<&'a str>,
     /// Active local `dfdl:separator` string if inside a separated sequence, or `None`.
@@ -321,7 +321,7 @@ pub(super) struct BoundedUnescapeReq<'a> {
     pub(super) trim_trailing: bool,
     /// Infoset builder providing context for dynamic `escapeCharacter` /
     /// `escapeEscapeCharacter` expressions.
-    pub(super) builder: &'a InfosetBuilder,
+    pub(super) builder: &'a dyn ParseInfosetSink,
     /// Optional element name for diagnostics and expression evaluation.
     pub(super) elem_name: Option<&'a str>,
 }
@@ -540,7 +540,7 @@ impl<'a> ParserEngine<'a> {
         scheme: &dfdl_sir::semantic::CompiledEscapeScheme,
         is_escape_escape: bool,
         term: &SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<Option<String>> {
         // Select property slot, diagnostic key, and emptiness rule based on `is_escape_escape`.

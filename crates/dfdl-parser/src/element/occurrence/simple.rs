@@ -76,7 +76,7 @@ use super::OccurrenceFrameState;
 use crate::{ParserEngine, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::events::InfosetEvent;
-use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
+use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, ParseInfosetSink};
 use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::{EmptyElementParsePolicy, EmptyValueDelimiterPolicy, LengthKind};
 
@@ -143,7 +143,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         st: DfdlSimpleType,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         simple_term: Option<&String>,
         state: &mut OccurrenceFrameState,
     ) -> DFDLResult<()> {
@@ -469,7 +469,7 @@ impl<'a> ParserEngine<'a> {
                     state.is_hidden,
                 )?;
                 // Immediately close the nilled simple element so it carries no value payload.
-                builder.end_element(&term.name)?;
+                builder.sink_end_element(&term.name)?;
                 builder.set_last_element_location(nil_pos, 0);
                 Ok(())
             }
@@ -490,7 +490,7 @@ impl<'a> ParserEngine<'a> {
         rep_simple_type: Option<DfdlSimpleType>,
         wire_plan: &dfdl_sir::semantic::PhysicalCodecPlan,
         elem_name: Option<&str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<(DfdlValue, usize)> {
         // Decode the physical wire value using `repType`'s simple type and pre-resolved plan.
         let rep_st = rep_simple_type.unwrap_or(st);

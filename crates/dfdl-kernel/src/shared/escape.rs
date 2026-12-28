@@ -586,7 +586,6 @@ fn starts_with_delim_or_extra(
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod aud020_escape_tests {
     use super::*;
     use dfdl_sir::common::{
@@ -598,7 +597,7 @@ mod aud020_escape_tests {
     /// Verifies `EscapeCharacterPolicy::Delimiters` still escapes trailing
     /// `extraEscapedCharacters` and `escapeCharacter` inside multi-character delimiters.
     #[test]
-    fn test_aud020_delimiters_policy_escapes_extra_chars_in_multi_char_delim() {
+    fn test_aud020_delimiters_policy_escapes_extra_chars_in_multi_char_delim() -> DFDLResult<()> {
         let scheme = CompiledEscapeScheme {
             escape_kind: EscapeKind::EscapeCharacter,
             escape_character: Some(alloc::string::String::from("\\")),
@@ -607,21 +606,20 @@ mod aud020_escape_tests {
             ..Default::default()
         };
         // Delimiter `::;` contains `;` in `extraEscapedCharacters`; leading `:` and trailing `;` must both be escaped.
-        let out = scheme
-            .escape_text_with_encoding(
-                "a::;b",
-                &EscapeTextOverrides::default(),
-                &[("::;", false)],
-                None,
-            )
-            .expect("escape");
+        let out = scheme.escape_text_with_encoding(
+            "a::;b",
+            &EscapeTextOverrides::default(),
+            &[("::;", false)],
+            None,
+        )?;
         assert_eq!(out, r"a\::\;b");
+        Ok(())
     }
 
     /// Verifies `Delimiters` policy escapes `escapeCharacter` inside a multi-char delimiter tail
     /// using `eec + ec`, and rejects the case with `Unparse` error when `eec` is `None` (`AUD-05`).
     #[test]
-    fn test_aud05_delimiters_tail_escape_char_requires_eec() {
+    fn test_aud05_delimiters_tail_escape_char_requires_eec() -> DFDLResult<()> {
         let with_eec = CompiledEscapeScheme {
             escape_kind: EscapeKind::EscapeCharacter,
             escape_character: Some(alloc::string::String::from("\\")),
@@ -629,14 +627,12 @@ mod aud020_escape_tests {
             escape_character_policy: EscapeCharacterPolicy::Delimiters,
             ..Default::default()
         };
-        let out = with_eec
-            .escape_text_with_encoding(
-                "a:\\b",
-                &EscapeTextOverrides::default(),
-                &[(":\\", false)],
-                None,
-            )
-            .expect("escape with eec");
+        let out = with_eec.escape_text_with_encoding(
+            "a:\\b",
+            &EscapeTextOverrides::default(),
+            &[(":\\", false)],
+            None,
+        )?;
         assert_eq!(out, r"a\:!\b");
 
         let without_eec = CompiledEscapeScheme {
@@ -653,14 +649,16 @@ mod aud020_escape_tests {
                 &[(":\\", false)],
                 None,
             )
-            .expect_err("escape without eec must fail");
-        assert_eq!(err.kind, DFDLErrorKind::Unparse);
+            .err()
+            .map(|e| e.kind);
+        assert_eq!(err, Some(DFDLErrorKind::Unparse));
+        Ok(())
     }
 
     /// Verifies `EscapeBlock` doubles trailing `eec` runs even when `block_end` starts with
     /// `esc_prefix` (e.g. `eec="\\"`, `block_end="\\\""`) (`AUD-05`).
     #[test]
-    fn test_aud05_escape_block_trailing_eec_when_block_end_shares_prefix() {
+    fn test_aud05_escape_block_trailing_eec_when_block_end_shares_prefix() -> DFDLResult<()> {
         let scheme = CompiledEscapeScheme {
             escape_kind: EscapeKind::EscapeBlock,
             escape_block_start: Some(alloc::string::String::from("\"")),
@@ -669,18 +667,21 @@ mod aud020_escape_tests {
             generate_escape_block: GenerateEscapeBlock::Always,
             ..Default::default()
         };
-        let out = scheme
-            .escape_text_with_encoding(r"abc\\", &EscapeTextOverrides::default(), &[], None)
-            .expect("escape block");
+        let out = scheme.escape_text_with_encoding(
+            r"abc\\",
+            &EscapeTextOverrides::default(),
+            &[],
+            None,
+        )?;
         assert_eq!(out, "\"abc\\\\\\\\\\\"");
+        Ok(())
     }
 
     /// Migrated from `dfdl-hir::ir::tests`: verifies character and block escape unparsing,
     /// `EscapeCharacterPolicy::All` vs `Delimiters`, missing `escapeEscapeCharacter`, and
     /// `GenerateEscapeBlock::WhenNeeded` / `Always` behaviors.
     #[test]
-    #[allow(clippy::unwrap_used)]
-    fn test_escape_scheme_unparsing_and_policy_suite() {
+    fn test_escape_scheme_unparsing_and_policy_suite() -> DFDLResult<()> {
         let char_scheme = CompiledEscapeScheme {
             escape_kind: EscapeKind::EscapeCharacter,
             escape_character: Some("/".into()),
@@ -692,9 +693,7 @@ mod aud020_escape_tests {
             ..Default::default()
         };
         assert_eq!(
-            char_scheme
-                .escape_text("a,b/c", None, None, None, None, &[(",", false)])
-                .unwrap(),
+            char_scheme.escape_text("a,b/c", None, None, None, None, &[(",", false)])?,
             "a/,b\\/c"
         );
 
@@ -709,9 +708,7 @@ mod aud020_escape_tests {
             ..Default::default()
         };
         assert_eq!(
-            block_scheme
-                .escape_text("data]end", None, None, None, None, &[(",", false)])
-                .unwrap(),
+            block_scheme.escape_text("data]end", None, None, None, None, &[(",", false)])?,
             "[data\"]end]"
         );
 
@@ -720,9 +717,7 @@ mod aud020_escape_tests {
             ..Default::default()
         };
         assert_eq!(
-            empty_scheme
-                .escape_text("raw", None, None, None, None, &[])
-                .unwrap(),
+            empty_scheme.escape_text("raw", None, None, None, None, &[])?,
             "raw"
         );
         let empty_block = CompiledEscapeScheme {
@@ -730,9 +725,7 @@ mod aud020_escape_tests {
             ..Default::default()
         };
         assert_eq!(
-            empty_block
-                .escape_text("raw", None, None, None, None, &[])
-                .unwrap(),
+            empty_block.escape_text("raw", None, None, None, None, &[])?,
             "raw"
         );
 
@@ -745,27 +738,19 @@ mod aud020_escape_tests {
             ..Default::default()
         };
         assert_eq!(
-            block_esc_esc
-                .escape_text("a#b]c", None, None, None, None, &[])
-                .unwrap(),
+            block_esc_esc.escape_text("a#b]c", None, None, None, None, &[])?,
             "[a#b#]c]"
         );
         assert_eq!(
-            block_esc_esc
-                .escape_text("a#]b", None, None, None, None, &[])
-                .unwrap(),
+            block_esc_esc.escape_text("a#]b", None, None, None, None, &[])?,
             "[a###]b]"
         );
         assert_eq!(
-            block_esc_esc
-                .escape_text("a#],b", None, None, None, None, &[(",", false)])
-                .unwrap(),
+            block_esc_esc.escape_text("a#],b", None, None, None, None, &[(",", false)])?,
             "[a###],b]"
         );
         assert_eq!(
-            block_esc_esc
-                .escape_text("a##", None, None, None, None, &[])
-                .unwrap(),
+            block_esc_esc.escape_text("a##", None, None, None, None, &[])?,
             "[a####]"
         );
 
@@ -776,9 +761,7 @@ mod aud020_escape_tests {
             ..Default::default()
         };
         assert_eq!(
-            char_esc_esc
-                .escape_text("foo$$$/a", None, None, None, None, &[(";", false)])
-                .unwrap(),
+            char_esc_esc.escape_text("foo$$$/a", None, None, None, None, &[(";", false)])?,
             "foo$$$$/a"
         );
 
@@ -791,9 +774,7 @@ mod aud020_escape_tests {
             .escape_text("a/b", None, None, None, None, &[("::", false)])
             .is_err());
         assert_eq!(
-            no_eec
-                .escape_text(":::x", None, None, None, None, &[("::", false)])
-                .unwrap(),
+            no_eec.escape_text(":::x", None, None, None, None, &[("::", false)])?,
             "/:/::x"
         );
 
@@ -806,18 +787,15 @@ mod aud020_escape_tests {
             ..Default::default()
         };
         assert_eq!(
-            blk.escape_text("plain", None, None, None, None, &[(",", false)])
-                .unwrap(),
+            blk.escape_text("plain", None, None, None, None, &[(",", false)])?,
             "plain"
         );
         assert_eq!(
-            blk.escape_text("a]b", None, None, None, None, &[(",", false)])
-                .unwrap(),
+            blk.escape_text("a]b", None, None, None, None, &[(",", false)])?,
             "[a\\]b]"
         );
         assert_eq!(
-            blk.escape_text("[a]b\\", None, None, None, None, &[(",", false)])
-                .unwrap(),
+            blk.escape_text("[a]b\\", None, None, None, None, &[(",", false)])?,
             "[[a\\]b\\\\]"
         );
 
@@ -830,35 +808,25 @@ mod aud020_escape_tests {
             ..Default::default()
         };
         assert_eq!(
-            scheme_all
-                .escape_text("a%,", None, None, None, None, &[(",", false)])
-                .unwrap(),
+            scheme_all.escape_text("a%,", None, None, None, None, &[(",", false)])?,
             "a/%/,"
         );
         assert_eq!(
-            scheme_all
-                .escape_text("a%%,", None, None, None, None, &[(",", false)])
-                .unwrap(),
+            scheme_all.escape_text("a%%,", None, None, None, None, &[(",", false)])?,
             "a/%/%/,"
         );
         assert_eq!(
-            scheme_all
-                .escape_text("a%/b", None, None, None, None, &[(",", false)])
-                .unwrap(),
+            scheme_all.escape_text("a%/b", None, None, None, None, &[(",", false)])?,
             "a%%/b"
         );
 
         scheme_all.escape_character_policy = EscapeCharacterPolicy::Delimiters;
         assert_eq!(
-            scheme_all
-                .escape_text("a%,", None, None, None, None, &[(",", false)])
-                .unwrap(),
+            scheme_all.escape_text("a%,", None, None, None, None, &[(",", false)])?,
             "a/%/,"
         );
         assert_eq!(
-            scheme_all
-                .escape_text("a%/b", None, None, None, None, &[(",", false)])
-                .unwrap(),
+            scheme_all.escape_text("a%/b", None, None, None, None, &[(",", false)])?,
             "a/%/b"
         );
 
@@ -869,13 +837,12 @@ mod aud020_escape_tests {
             ..Default::default()
         };
         assert_eq!(
-            scheme_delim_no_eec
-                .escape_text("a/b,c", None, None, None, None, &[(",", false)])
-                .unwrap(),
+            scheme_delim_no_eec.escape_text("a/b,c", None, None, None, None, &[(",", false)])?,
             "a/b/,c"
         );
         assert!(scheme_delim_no_eec
             .escape_text("a/,c", None, None, None, None, &[(",", false)])
             .is_err());
+        Ok(())
     }
 }

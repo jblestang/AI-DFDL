@@ -42,8 +42,7 @@ use crate::element::coercion::{
 use crate::{ParserEngine, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::events::InfosetEvent;
-use dfdl_core::infoset::InfosetBuilder;
-use dfdl_core::infoset::InfosetBuilderQueryExt;
+use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_sir::semantic::{ExprOrigin, SemanticTerm, SemanticTermKind};
 
 impl<'a> ParserEngine<'a> {
@@ -93,7 +92,7 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn try_parse_ivc(
         &mut self,
         term: &SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         is_hidden: bool,
     ) -> DFDLResult<bool> {
         // Resolve precompiled SIR AST or surface deferred lowering-time SDE (`SIR-01`).
@@ -187,7 +186,7 @@ impl<'a> ParserEngine<'a> {
                     SemanticTermKind::SimpleElement { simple_type, .. } => {
                         // When strict expression coercion is enforced, reject implicit narrowing or
                         // cross-family conversions that require an explicit XPath constructor/cast.
-                        if !self.allow_expression_result_coercion {
+                        if !self.options.allow_expression_result_coercion {
                             validate_expression_result_coercion(&raw_val, simple_type)?;
                         }
                         // `xs:positiveInteger` is lowered as `Integer`/`NonNegativeInteger` plus a

@@ -27,7 +27,9 @@
 
 use super::{ParserEngine, PointOfUncertainty, PouKind};
 use dfdl_core::error::{DFDLError, DFDLResult};
+#[cfg(test)]
 use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::ParseInfosetSink;
 
 /// Allocation-free composite checkpoint capturing parser backtracking state across bitstream
 /// position and bit order, infoset builder, variables, diagnostics, delimiter scopes, and PoU depth.
@@ -46,7 +48,7 @@ pub(crate) struct ParseCheckpoint {
     /// (`MostSignificantBitFirst` or `LeastSignificantBitFirst`) at capture time.
     pub(crate) reader_cp: dfdl_core::io::Checkpoint,
     /// Infoset node tree and event log watermarks used by `InfosetBuilder::rollback`.
-    pub(crate) builder_cp: dfdl_core::infoset::InfosetCheckpoint,
+    pub(crate) builder_cp: dfdl_core::infoset::SinkCheckpoint,
     /// Variable-map scope stack and mutation-log watermark used to undo speculative
     /// `setVariable` / `newVariableInstance` mutations when rolling back variables.
     pub(crate) vmap_cp: dfdl_core::expr::variables::VariableCheckpoint,
@@ -167,12 +169,12 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108)
     /// - [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125)
     #[inline]
-    pub(crate) fn checkpoint_state(&self, builder: &InfosetBuilder) -> ParseCheckpoint {
+    pub(crate) fn checkpoint_state(&self, builder: &dyn ParseInfosetSink) -> ParseCheckpoint {
         ParseCheckpoint {
             // Snapshot bitstream cursor (bits) and current BitOrder.
             reader_cp: self.reader.checkpoint(),
             // Snapshot infoset tree and event-stream watermarks.
-            builder_cp: builder.checkpoint(),
+            builder_cp: builder.sink_checkpoint(),
             // Snapshot variable-map stack depth and mutation log cursor.
             vmap_cp: self.checkpoint_variable_map(),
             // Snapshot diagnostic and warning log lengths plus dropped-error counter.
@@ -185,7 +187,7 @@ impl<'a> ParserEngine<'a> {
             enc_cp: self.enclosing_complex_elements.len(),
             pou_depth: self.pou.len(),
             // Snapshot nilled-element terminator suppression flag.
-            suppress_own_terminator: self.suppress_own_terminator,
+            suppress_own_terminator: self.frame_flags.suppress_own_terminator,
         }
     }
 
@@ -288,7 +290,7 @@ impl<'a> ParserEngine<'a> {
     #[inline]
     pub(crate) fn rollback_state(
         &mut self,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         cp: &ParseCheckpoint,
     ) -> DFDLResult<()> {
         self.rollback_checkpoint(builder, cp, RollbackMode::Full)
@@ -324,7 +326,7 @@ impl<'a> ParserEngine<'a> {
     #[inline]
     pub(crate) fn rollback_checkpoint(
         &mut self,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         cp: &ParseCheckpoint,
         mode: RollbackMode,
     ) -> DFDLResult<()> {
@@ -353,7 +355,7 @@ impl<'a> ParserEngine<'a> {
             // Standard full rollback: restore all parser state without altering active BitOrder.
             RollbackMode::Full => {
                 self.reader.rollback(cp.reader_cp)?;
-                builder.rollback(cp.builder_cp);
+                builder.sink_rollback(cp.builder_cp);
                 self.rollback_variable_map(cp.vmap_cp);
                 self.rollback_diagnostics(cp);
                 self.rollback_scope_stacks(cp);
@@ -363,14 +365,14 @@ impl<'a> ParserEngine<'a> {
             RollbackMode::ToReaderPosResetBitOrder(pos) => {
                 self.reader.rollback(pos)?;
                 self.reader.set_bit_order(cp.reader_cp.bit_order);
-                builder.rollback(cp.builder_cp);
+                builder.sink_rollback(cp.builder_cp);
                 self.rollback_variable_map(cp.vmap_cp);
                 self.rollback_diagnostics(cp);
                 self.rollback_scope_stacks(cp);
             }
             // Keep consumed bitstream position and bit order; undo infoset, variables, diagnostics, and scopes.
             RollbackMode::KeepReaderPos => {
-                builder.rollback(cp.builder_cp);
+                builder.sink_rollback(cp.builder_cp);
                 self.rollback_variable_map(cp.vmap_cp);
                 self.rollback_diagnostics(cp);
                 self.rollback_scope_stacks(cp);
@@ -378,13 +380,13 @@ impl<'a> ParserEngine<'a> {
             // Rewind bitstream, infoset, diagnostics, and scopes while retaining `setVariable` mutations.
             RollbackMode::PreserveVariables => {
                 self.reader.rollback(cp.reader_cp)?;
-                builder.rollback(cp.builder_cp);
+                builder.sink_rollback(cp.builder_cp);
                 self.rollback_diagnostics(cp);
                 self.rollback_scope_stacks(cp);
             }
             // Keep both reader cursor/bit-order and variable mutations; clear infoset, diagnostics, and scopes.
             RollbackMode::KeepReaderAndVariables => {
-                builder.rollback(cp.builder_cp);
+                builder.sink_rollback(cp.builder_cp);
                 self.rollback_diagnostics(cp);
                 self.rollback_scope_stacks(cp);
             }
@@ -392,7 +394,7 @@ impl<'a> ParserEngine<'a> {
             // reporting/handlers while resetting bit order and cleaning up partial infoset/scopes.
             RollbackMode::FatalPreserveDiagnostics => {
                 self.reader.set_bit_order(cp.reader_cp.bit_order);
-                builder.rollback(cp.builder_cp);
+                builder.sink_rollback(cp.builder_cp);
                 self.rollback_scope_stacks(cp);
             }
         }
@@ -464,7 +466,7 @@ impl<'a> ParserEngine<'a> {
         self.delim_scope.in_scope_terminators.truncate(cp.terms_cp);
         self.enclosing_complex_elements.truncate(cp.enc_cp);
         self.pou.truncate(cp.pou_depth);
-        self.suppress_own_terminator = cp.suppress_own_terminator;
+        self.frame_flags.suppress_own_terminator = cp.suppress_own_terminator;
     }
 }
 
@@ -574,7 +576,7 @@ mod tests {
             EncodingKind::Ascii,
         ));
         // Enable terminator suppression and push a discriminated PoU frame.
-        parser.suppress_own_terminator = true;
+        parser.frame_flags.suppress_own_terminator = true;
         parser.pou.push(PointOfUncertainty {
             kind: PouKind::Choice {
                 initiated_content: false,
@@ -712,7 +714,7 @@ mod tests {
             assert!(parser.delim_scope.in_scope_terminators.is_empty());
             assert!(parser.enclosing_complex_elements.is_empty());
             assert!(parser.pou.is_empty());
-            assert!(!parser.suppress_own_terminator);
+            assert!(!parser.frame_flags.suppress_own_terminator);
         }
 
         // Phase 3: ToReaderPosResetBitOrder restores an explicit intermediate reader checkpoint (bit 8).

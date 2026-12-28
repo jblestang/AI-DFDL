@@ -73,7 +73,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_core::util::{try_extend_from_slice, try_push};
 use dfdl_sir::semantic::{SemanticTerm, TextFormatPlan};
 use dfdl_sir::types::{LengthUnits, TextTrimKind, Utf16Width};
@@ -155,7 +155,7 @@ struct SubByteReadReq<'a> {
     raw_len: Option<usize>,
     /// Infoset builder context used for dynamic DFDL expression evaluation inside escape schemes.
     /// Passed through to `read_sub_byte_delimited_escaped` for dynamic `escapeCharacter` / `escapeBlockStart`.
-    builder: &'a InfosetBuilder,
+    builder: &'a dyn ParseInfosetSink,
     /// Optional element name used in diagnostics and expression context.
     /// Propagated to expression evaluation when dynamic delimiter or escape properties are evaluated.
     elem_name: Option<&'a str>,
@@ -329,7 +329,7 @@ impl<'a> ParserEngine<'a> {
         simple_type: dfdl_core::infoset::DfdlSimpleType,
         term: &SemanticTerm,
         dynamic_len: Option<usize>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<(String, Vec<u8>, bool)> {
         // Resolve effective unit and sub-byte character bit widths (accounting for SIR dynamic encoding).
@@ -405,13 +405,14 @@ impl<'a> ParserEngine<'a> {
 
         // Evaluate optional terminator unless suppressed by an enclosing delimited/array frame
         // (for instance, when the parent container owns and consumes the shared terminator).
-        let eval_term = if self.suppress_own_terminator || term.framing.terminator.is_none() {
-            None
-        } else {
-            let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
-            self.eval_sir_string_prop_opt(term, "terminator", static_term, builder, elem_name)?
-                .filter(|s| !s.is_empty())
-        };
+        let eval_term =
+            if self.frame_flags.suppress_own_terminator || term.framing.terminator.is_none() {
+                None
+            } else {
+                let static_term = self.core.schema.static_delim_raw(term.framing.terminator);
+                self.eval_sir_string_prop_opt(term, "terminator", static_term, builder, elem_name)?
+                    .filter(|s| !s.is_empty())
+            };
         // Borrow terminator as `&str` alongside `sep_str`.
         let term_str = eval_term.as_deref();
 

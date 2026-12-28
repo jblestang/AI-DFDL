@@ -141,7 +141,7 @@ use super::OccurrenceFrameState;
 use crate::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::events::InfosetEvent;
-use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
+use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, ParseInfosetSink};
 use dfdl_core::util::try_push;
 use dfdl_sir::semantic::{
     parse_single_delim_tokens, CompiledNilSpec, DelimToken, NilLiteralAlt, NilLogicalAlt, NilPlan,
@@ -284,7 +284,7 @@ impl<'a> ParserEngine<'a> {
     fn try_match_nil_logical_value(
         &mut self,
         term: &SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         spec: LogicalNilSpec<'_>,
         nil_bit_span: &mut (usize, usize),
     ) -> DFDLResult<bool> {
@@ -358,9 +358,9 @@ impl<'a> ParserEngine<'a> {
         // When `nvdp` does not expect a terminator (`None` or `Initiator`), suppress the element's
         // own terminator inside `parse_simple_value_with_plan` so `try_parse_nil` leaves any
         // trailing bytes untouched for enclosing constructs.
-        let prev_suppress = self.suppress_own_terminator;
+        let prev_suppress = self.frame_flags.suppress_own_terminator;
         if !expect_terminator {
-            self.suppress_own_terminator = true;
+            self.frame_flags.suppress_own_terminator = true;
         }
         // Parse the simple value using the element's normal simple-type plan without emitting
         // an infoset value event yet. For `dfdlx:repType` elements, map the wire value to its
@@ -384,7 +384,7 @@ impl<'a> ParserEngine<'a> {
         };
         // Always restore terminator suppression and pop temporary delimiter entries before
         // inspecting `parse_attempt` so error paths never corrupt the delimiter stacks.
-        self.suppress_own_terminator = prev_suppress;
+        self.frame_flags.suppress_own_terminator = prev_suppress;
         if nil_term.is_some() {
             let _ = self.delim_scope.in_scope_terminators.pop();
             let _ = self.delim_scope.in_scope_delimiters.pop();
@@ -467,7 +467,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         nil_kind: NilKind,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         alternatives: &[NilLiteralAlt],
         expect_terminator: bool,
         nil_content_start_bit: &mut usize,
@@ -602,7 +602,7 @@ impl<'a> ParserEngine<'a> {
     fn eval_nil_delimited_terminator(
         &mut self,
         term: &SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         expect_terminator: bool,
     ) -> DFDLResult<Option<String>> {
         // Skip evaluation when terminator is suppressed by policy or absent on the term.
@@ -671,7 +671,7 @@ impl<'a> ParserEngine<'a> {
     fn read_nil_text_sub_byte(
         &mut self,
         term: &SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         spec: NilSubByteSpec,
         start_refs: (&mut dfdl_core::io::Checkpoint, &mut usize),
         flags: (&mut bool, &mut bool),
@@ -829,7 +829,7 @@ impl<'a> ParserEngine<'a> {
     fn read_nil_text_delimited(
         &mut self,
         term: &SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         expect_terminator: bool,
     ) -> DFDLResult<Vec<u8>> {
         let mut text_bytes = Vec::new();
@@ -918,7 +918,7 @@ impl<'a> ParserEngine<'a> {
     fn read_nil_text_bounded(
         &mut self,
         term: &SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         text_start_cp: &mut dfdl_core::io::Checkpoint,
         nil_content_start_bit: &mut usize,
         nil_truncated: &mut bool,
@@ -1577,7 +1577,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         nil_kind: NilKind,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         alternatives: &[NilLiteralAlt],
         expect_terminator: bool,
         nil_content_start_bit: &mut usize,
@@ -1900,7 +1900,7 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn try_parse_nil(
         &mut self,
         term: &SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         state: &mut OccurrenceFrameState,
     ) -> DFDLResult<bool> {
         // Non-nillable elements or terms without a compiled `NilPlan` or `nilValue`
@@ -2131,7 +2131,7 @@ impl<'a> ParserEngine<'a> {
                 },
                 state.is_hidden,
             )?;
-            builder.end_element(&term.name)?;
+            builder.sink_end_element(&term.name)?;
             // Record `(start_bit, bit_len)` excluding initiator/terminator for `dfdl:contentLength`.
             builder.set_last_element_location(
                 nil_content_start_bit,

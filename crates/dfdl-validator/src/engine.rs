@@ -71,12 +71,24 @@ use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::state::{
     read_dispatch_int_key, CompactScalar, IndexedValueStore, SlotError,
 };
+use dfdl_core::pattern::RegexScratch;
+use dfdl_kernel::shared::binary_scalar::{
+    decode_bcd_layout_arena_strict_with_reference_year, trim_fixed_ascii_slice,
+};
 use dfdl_sir::semantic::{ValidationCheckKind, ValidationIssue, ValidationSeverity};
 use dfdl_sir::types::{BinaryBooleanRep, NodeId};
+
+use crate::expr::SlotExpr;
 
 use super::plan::{
     ChoiceTagSource, ScalarCheckOp, ScalarConst, ScalarRange, ValidatorOp, ValidatorPlan, WireKind,
 };
+
+/// Default hard cap on dynamic array occurrences (`occursCount` / `parsed` loops) to prevent DoS.
+pub const DEFAULT_MAX_DYNAMIC_OCCURS: usize = 65_536;
+
+/// Default hard cap on dynamic explicit-length frames or payloads in bits (64 MiB).
+pub const DEFAULT_MAX_DYNAMIC_BITS: usize = 64 * 1024 * 1024 * 8;
 
 /// Default upper bound on retained `ValidationIssue` items per validated message.
 ///
@@ -232,6 +244,16 @@ pub enum ProcessingFailureKind {
     /// # Normative References
     /// - [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234) — Implementation-Defined Limits
     ImplementationLimit,
+    /// Constant initiator / magic-byte sequence did not match wire bytes (`MatchConstBytes`).
+    DelimiterMismatch,
+    /// Strict packed BCD calendar nibble or range violation (`CheckBcdCalendar`).
+    InvalidBcdCalendar,
+    /// Dynamic `length` or `occursCount` expression failed, overflowed, or yielded a negative value.
+    InvalidLength,
+    /// Non-recoverable `dfdl:assert` (`failureType="processingError"`) evaluated to `false`.
+    AssertionFailed,
+    /// Manual alignment requirement (`alignmentKind="manual"`) was violated at the current cursor.
+    AlignmentError,
 }
 
 /// Structured processing failure descriptor produced without heap allocation.
@@ -297,6 +319,10 @@ pub struct PortableValidator {
     plan: ValidatorPlan,
     /// Diagnostic severity and trailing-data policy governing validation execution.
     config: ValidatorConfig,
+    /// Hard cap on dynamic array occurrences (`occursCount` / `parsed` loops) against DoS.
+    max_dynamic_occurs: usize,
+    /// Hard cap on dynamic explicit-length frames or payloads in bits against DoS.
+    max_dynamic_bits: usize,
     /// Preallocated mutable scratchpad reset at the start of each `validate` invocation.
     runtime: ValidatorRuntime,
 }
@@ -308,7 +334,7 @@ pub struct PortableValidator {
 /// checkpoint/rollback on `TaggedChoice` branches.
 #[derive(Debug, Clone)]
 struct ValidatorRuntime {
-    /// Dense slot store retaining prior scalar values referenced by `choiceDispatchKey`.
+    /// Dense slot store retaining prior scalar values referenced by `choiceDispatchKey` or IPS v2 exprs.
     values: IndexedValueStore,
     /// Bounded diagnostic buffer populated up to `ValidatorConfig::max_issues`.
     issues: Vec<ValidationIssue>,
@@ -316,6 +342,8 @@ struct ValidatorRuntime {
     issues_dropped: usize,
     /// Total count of `ValidationSeverity::Error` issues observed, including dropped ones.
     error_issue_count: usize,
+    /// Reusable regex VM scratch buffer keeping `xs:pattern` checks zero-alloc in steady state.
+    regex_scratch: RegexScratch,
 }
 
 impl ValidatorRuntime {
@@ -389,13 +417,32 @@ impl PortableValidator {
         Self {
             plan,
             config,
+            max_dynamic_occurs: DEFAULT_MAX_DYNAMIC_OCCURS,
+            max_dynamic_bits: DEFAULT_MAX_DYNAMIC_BITS,
             runtime: ValidatorRuntime {
                 values: IndexedValueStore::with_capacity(slot_cap),
                 issues: Vec::with_capacity(issue_cap),
                 issues_dropped: 0,
                 error_issue_count: 0,
+                regex_scratch: RegexScratch::new(),
             },
         }
+    }
+
+    /// Overrides the anti-DoS cap on dynamic array occurrences (`occursCount` / `parsed` loops).
+    #[inline]
+    #[must_use]
+    pub const fn with_max_dynamic_occurs(mut self, cap: usize) -> Self {
+        self.max_dynamic_occurs = cap;
+        self
+    }
+
+    /// Overrides the anti-DoS cap on dynamic explicit-length frames or payloads in bits.
+    #[inline]
+    #[must_use]
+    pub const fn with_max_dynamic_bits(mut self, bits: usize) -> Self {
+        self.max_dynamic_bits = bits;
+        self
     }
 
     /// Returns the compiled validation plan executed by this validator.
@@ -442,16 +489,32 @@ impl PortableValidator {
         let total_bits = input.len().saturating_mul(8);
         // Track the furthest physical bit verified across all operations starting from bit 0.
         let mut consumed_bits = 0usize;
-        // Execute the compiled plan starting at root bit offset 0.
-        let res = exec_ops(
-            self.plan.ops(),
-            &self.config,
-            &mut self.runtime,
-            input,
-            total_bits,
-            0,
-            &mut consumed_bits,
-        );
+        // Dispatch either the untouched static fast path or the cursor-relative IPS v2 path.
+        let res = if self.plan.is_cursor_plan() {
+            let ctx = CursorExecCtx {
+                config: &self.config,
+                input,
+                max_dynamic_occurs: self.max_dynamic_occurs,
+                max_dynamic_bits: self.max_dynamic_bits,
+            };
+            exec_cursor_ops(
+                self.plan.ops(),
+                &ctx,
+                &mut self.runtime,
+                total_bits,
+                &mut consumed_bits,
+            )
+        } else {
+            exec_ops(
+                self.plan.ops(),
+                &self.config,
+                &mut self.runtime,
+                input,
+                total_bits,
+                0,
+                &mut consumed_bits,
+            )
+        };
 
         // Abort immediately on normative processing errors (truncation, choice miss, bad rep, non-ASCII).
         if let Err(pf) = res {
@@ -722,6 +785,567 @@ fn exec_ops(
                     }
                 }
             }
+            // Cursor-only IPS v2 opcodes are unreachable on static plans; fail closed defensively.
+            _ => {
+                return Err(ProcessingFailure {
+                    term_id: NodeId(0),
+                    bit_offset: *consumed_bits,
+                    kind: ProcessingFailureKind::ImplementationLimit,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Immutable execution context threaded through cursor-relative IPS v2 operations.
+struct CursorExecCtx<'a> {
+    /// Active severity policy and issue cap.
+    config: &'a ValidatorConfig,
+    /// Full message byte slice.
+    input: &'a [u8],
+    /// Anti-DoS upper bound on dynamic array occurrences.
+    max_dynamic_occurs: usize,
+    /// Anti-DoS upper bound on dynamic explicit-length frames/payloads in bits.
+    max_dynamic_bits: usize,
+}
+
+/// Evaluates an integer `SlotExpr` as a bit count, enforcing non-negative, overflow, and anti-DoS caps.
+fn eval_dynamic_bits(
+    term_id: NodeId,
+    cursor: usize,
+    len_expr: &SlotExpr,
+    unit_bits: usize,
+    ctx: &CursorExecCtx<'_>,
+    rt: &ValidatorRuntime,
+) -> Result<usize, ProcessingFailure> {
+    let Some(raw) = len_expr.eval_int(&rt.values) else {
+        return Err(ProcessingFailure {
+            term_id,
+            bit_offset: cursor,
+            kind: ProcessingFailureKind::InvalidLength,
+        });
+    };
+    if raw < 0 {
+        return Err(ProcessingFailure {
+            term_id,
+            bit_offset: cursor,
+            kind: ProcessingFailureKind::InvalidLength,
+        });
+    }
+    let units = usize::try_from(raw).map_err(|_| ProcessingFailure {
+        term_id,
+        bit_offset: cursor,
+        kind: ProcessingFailureKind::InvalidLength,
+    })?;
+    let bits = units.checked_mul(unit_bits).ok_or(ProcessingFailure {
+        term_id,
+        bit_offset: cursor,
+        kind: ProcessingFailureKind::InvalidLength,
+    })?;
+    if bits > ctx.max_dynamic_bits {
+        return Err(ProcessingFailure {
+            term_id,
+            bit_offset: cursor,
+            kind: ProcessingFailureKind::ImplementationLimit,
+        });
+    }
+    Ok(bits)
+}
+
+/// Resolves a `ChoiceTagSource` tag value relative to the active cursor and `frame_end`.
+fn resolve_cursor_tag(
+    choice_term_id: NodeId,
+    tag_source: &ChoiceTagSource,
+    cursor: usize,
+    frame_end: usize,
+    input: &[u8],
+    rt: &ValidatorRuntime,
+) -> Result<i128, ProcessingFailure> {
+    match tag_source {
+        ChoiceTagSource::Slot(slot) => read_dispatch_int_key(&rt.values, *slot)
+            .ok()
+            .flatten()
+            .ok_or(ProcessingFailure {
+                term_id: choice_term_id,
+                bit_offset: cursor,
+                kind: ProcessingFailureKind::NoMatchingChoiceBranch,
+            }),
+        ChoiceTagSource::LookAheadBits {
+            bit_offset: rel_bit,
+            bit_count,
+            bit_order,
+            ..
+        } => {
+            let abs_bit = cursor.saturating_add(*rel_bit);
+            let bit_len = usize::from(*bit_count);
+            let Some(abs_end) = abs_bit.checked_add(bit_len) else {
+                return Err(ProcessingFailure {
+                    term_id: choice_term_id,
+                    bit_offset: abs_bit,
+                    kind: ProcessingFailureKind::Truncated,
+                });
+            };
+            if abs_end > frame_end {
+                return Err(ProcessingFailure {
+                    term_id: choice_term_id,
+                    bit_offset: abs_bit,
+                    kind: ProcessingFailureKind::Truncated,
+                });
+            }
+            let raw_byte_order = match bit_order {
+                BitOrder::MostSignificantBitFirst => ByteOrder::BigEndian,
+                BitOrder::LeastSignificantBitFirst => ByteOrder::LittleEndian,
+            };
+            Ok(i128::from(read_bits_u64(
+                input,
+                abs_bit,
+                bit_len,
+                raw_byte_order,
+                *bit_order,
+            )))
+        }
+    }
+}
+
+/// Executes cursor-relative IPS v2 operations strictly within `[cursor .. frame_end]`.
+fn exec_cursor_ops(
+    ops: &[ValidatorOp],
+    ctx: &CursorExecCtx<'_>,
+    rt: &mut ValidatorRuntime,
+    frame_end: usize,
+    cursor: &mut usize,
+) -> Result<(), ProcessingFailure> {
+    for op in ops {
+        match op {
+            ValidatorOp::AlignCursor {
+                term_id,
+                alignment_bits,
+                manual,
+            } => {
+                if *alignment_bits > 1 {
+                    let rem = cursor.checked_rem(*alignment_bits).unwrap_or(0);
+                    if rem != 0 {
+                        if *manual {
+                            return Err(ProcessingFailure {
+                                term_id: *term_id,
+                                bit_offset: *cursor,
+                                kind: ProcessingFailureKind::AlignmentError,
+                            });
+                        }
+                        let pad = alignment_bits.saturating_sub(rem);
+                        let next = cursor.checked_add(pad).ok_or(ProcessingFailure {
+                            term_id: *term_id,
+                            bit_offset: *cursor,
+                            kind: ProcessingFailureKind::Truncated,
+                        })?;
+                        if next > frame_end {
+                            return Err(ProcessingFailure {
+                                term_id: *term_id,
+                                bit_offset: *cursor,
+                                kind: ProcessingFailureKind::Truncated,
+                            });
+                        }
+                        *cursor = next;
+                    }
+                }
+            }
+            ValidatorOp::MatchConstBytes { term_id, expected } => {
+                if !cursor.is_multiple_of(8) {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::AlignmentError,
+                    });
+                }
+                let byte_pos = *cursor / 8;
+                let byte_len = expected.len();
+                let bit_len = byte_len.checked_mul(8).ok_or(ProcessingFailure {
+                    term_id: *term_id,
+                    bit_offset: *cursor,
+                    kind: ProcessingFailureKind::Truncated,
+                })?;
+                let end_bits = cursor.checked_add(bit_len).ok_or(ProcessingFailure {
+                    term_id: *term_id,
+                    bit_offset: *cursor,
+                    kind: ProcessingFailureKind::Truncated,
+                })?;
+                if end_bits > frame_end {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::Truncated,
+                    });
+                }
+                let slice = byte_pos
+                    .checked_add(byte_len)
+                    .and_then(|end| ctx.input.get(byte_pos..end))
+                    .ok_or(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::Truncated,
+                    })?;
+                if slice != expected.as_slice() {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::DelimiterMismatch,
+                    });
+                }
+                *cursor = end_bits;
+            }
+            ValidatorOp::SkipRelativeBits {
+                term_id,
+                bit_length,
+            } => {
+                let end = cursor.checked_add(*bit_length).ok_or(ProcessingFailure {
+                    term_id: *term_id,
+                    bit_offset: *cursor,
+                    kind: ProcessingFailureKind::Truncated,
+                })?;
+                if end > frame_end {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::Truncated,
+                    });
+                }
+                *cursor = end;
+            }
+            ValidatorOp::CheckRelativeScalar(sc) => {
+                let end = exec_scalar(sc, ctx.config, rt, ctx.input, frame_end, *cursor)?;
+                *cursor = end;
+            }
+            ValidatorOp::CheckBcdCalendar { term_id, layout } => {
+                if !cursor.is_multiple_of(8) {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::AlignmentError,
+                    });
+                }
+                let byte_pos = *cursor / 8;
+                let byte_len = usize::from(layout.byte_len);
+                let bit_len = byte_len.saturating_mul(8);
+                let end_bits = cursor.checked_add(bit_len).ok_or(ProcessingFailure {
+                    term_id: *term_id,
+                    bit_offset: *cursor,
+                    kind: ProcessingFailureKind::Truncated,
+                })?;
+                if end_bits > frame_end {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::Truncated,
+                    });
+                }
+                let slice = byte_pos
+                    .checked_add(byte_len)
+                    .and_then(|end| ctx.input.get(byte_pos..end))
+                    .ok_or(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::Truncated,
+                    })?;
+                if decode_bcd_layout_arena_strict_with_reference_year(layout, slice, None).is_err()
+                {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::InvalidBcdCalendar,
+                    });
+                }
+                *cursor = end_bits;
+            }
+            ValidatorOp::DynamicSkip {
+                term_id,
+                len_expr,
+                unit_bits,
+                is_ascii,
+                error_on_non_ascii,
+            } => {
+                let bits = eval_dynamic_bits(*term_id, *cursor, len_expr, *unit_bits, ctx, rt)?;
+                let end_bits = cursor.checked_add(bits).ok_or(ProcessingFailure {
+                    term_id: *term_id,
+                    bit_offset: *cursor,
+                    kind: ProcessingFailureKind::Truncated,
+                })?;
+                if end_bits > frame_end {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::Truncated,
+                    });
+                }
+                if *is_ascii {
+                    if !cursor.is_multiple_of(8) || !bits.is_multiple_of(8) {
+                        return Err(ProcessingFailure {
+                            term_id: *term_id,
+                            bit_offset: *cursor,
+                            kind: ProcessingFailureKind::AlignmentError,
+                        });
+                    }
+                    if *error_on_non_ascii {
+                        let byte_pos = *cursor / 8;
+                        let byte_len = bits / 8;
+                        let slice = byte_pos
+                            .checked_add(byte_len)
+                            .and_then(|end| ctx.input.get(byte_pos..end))
+                            .ok_or(ProcessingFailure {
+                                term_id: *term_id,
+                                bit_offset: *cursor,
+                                kind: ProcessingFailureKind::Truncated,
+                            })?;
+                        if !slice.is_ascii() {
+                            return Err(ProcessingFailure {
+                                term_id: *term_id,
+                                bit_offset: *cursor,
+                                kind: ProcessingFailureKind::NonAsciiChar,
+                            });
+                        }
+                    }
+                }
+                *cursor = end_bits;
+            }
+            ValidatorOp::ExplicitLengthFrame {
+                term_id,
+                fixed_bits,
+                len_expr,
+                unit_bits,
+                body,
+            } => {
+                let frame_bits = if let Some(fb) = fixed_bits {
+                    *fb
+                } else if let Some(ref expr) = len_expr {
+                    eval_dynamic_bits(*term_id, *cursor, expr, *unit_bits, ctx, rt)?
+                } else {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::InvalidLength,
+                    });
+                };
+                let sub_end = cursor.checked_add(frame_bits).ok_or(ProcessingFailure {
+                    term_id: *term_id,
+                    bit_offset: *cursor,
+                    kind: ProcessingFailureKind::Truncated,
+                })?;
+                if sub_end > frame_end {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::Truncated,
+                    });
+                }
+                let mut inner_cursor = *cursor;
+                exec_cursor_ops(body, ctx, rt, sub_end, &mut inner_cursor)?;
+                // DFDL §12.3: explicit-length frame consumes its declared span including fill bytes.
+                *cursor = sub_end;
+            }
+            ValidatorOp::DynamicArrayLoop {
+                term_id,
+                count_expr,
+                min_occurs,
+                max_occurs,
+                body,
+            } => {
+                let Some(raw) = count_expr.eval_int(&rt.values) else {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::InvalidLength,
+                    });
+                };
+                if raw < 0 {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::InvalidLength,
+                    });
+                }
+                let count = usize::try_from(raw).map_err(|_| ProcessingFailure {
+                    term_id: *term_id,
+                    bit_offset: *cursor,
+                    kind: ProcessingFailureKind::InvalidLength,
+                })?;
+                if count > ctx.max_dynamic_occurs {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::ImplementationLimit,
+                    });
+                }
+                if count < *min_occurs || max_occurs.is_some_and(|m| count > m) {
+                    rt.push_issue(
+                        ctx.config.max_issues,
+                        *term_id,
+                        ValidationCheckKind::Facet,
+                        ctx.config.xsd_facet_severity,
+                        Some(*cursor / 8),
+                    );
+                }
+                for _ in 0..count {
+                    exec_cursor_ops(body, ctx, rt, frame_end, cursor)?;
+                }
+            }
+            ValidatorOp::ParsedArrayLoop {
+                term_id,
+                min_occurs,
+                max_occurs,
+                dot_discriminator,
+                body,
+            } => {
+                let hard_cap = max_occurs
+                    .unwrap_or(ctx.max_dynamic_occurs)
+                    .min(ctx.max_dynamic_occurs);
+                let mut occ_count = 0usize;
+                while occ_count < hard_cap {
+                    if *cursor >= frame_end {
+                        break;
+                    }
+                    let saved_cursor = *cursor;
+                    let val_cp = rt.values.checkpoint().map_err(|err| ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: map_slot_error_kind(err),
+                    })?;
+                    let issues_cp = rt.issues.len();
+                    let dropped_cp = rt.issues_dropped;
+                    let err_cnt_cp = rt.error_issue_count;
+                    match exec_cursor_ops(body, ctx, rt, frame_end, cursor) {
+                        Ok(()) => {
+                            if let Err((err, _)) = rt.values.commit(val_cp) {
+                                return Err(ProcessingFailure {
+                                    term_id: *term_id,
+                                    bit_offset: *cursor,
+                                    kind: map_slot_error_kind(err),
+                                });
+                            }
+                            if *cursor == saved_cursor {
+                                // Zero-progress guard prevents infinite loops on empty bodies.
+                                break;
+                            }
+                            occ_count = occ_count.saturating_add(1);
+                        }
+                        Err(pf) => {
+                            let _ = rt.values.rollback(val_cp);
+                            rt.issues.truncate(issues_cp);
+                            rt.issues_dropped = dropped_cp;
+                            rt.error_issue_count = err_cnt_cp;
+                            *cursor = saved_cursor;
+                            // Under `testPattern="."` discriminator, any remaining byte commits
+                            // the occurrence so failure aborts instead of terminating the array.
+                            if *dot_discriminator || occ_count < *min_occurs {
+                                return Err(pf);
+                            }
+                            break;
+                        }
+                    }
+                }
+                if occ_count < *min_occurs {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::Truncated,
+                    });
+                }
+                if *cursor < frame_end
+                    && occ_count >= ctx.max_dynamic_occurs
+                    && max_occurs.is_none_or(|m| occ_count < m)
+                {
+                    return Err(ProcessingFailure {
+                        term_id: *term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::ImplementationLimit,
+                    });
+                }
+            }
+            ValidatorOp::CheckPredicate {
+                term_id,
+                expr,
+                recoverable,
+            } => {
+                if expr.eval_bool(&rt.values) != Some(true) {
+                    if *recoverable {
+                        rt.push_issue(
+                            ctx.config.max_issues,
+                            *term_id,
+                            ValidationCheckKind::Facet,
+                            ValidationSeverity::Error,
+                            Some(*cursor / 8),
+                        );
+                    } else {
+                        return Err(ProcessingFailure {
+                            term_id: *term_id,
+                            bit_offset: *cursor,
+                            kind: ProcessingFailureKind::AssertionFailed,
+                        });
+                    }
+                }
+            }
+            ValidatorOp::CursorTaggedChoice {
+                choice_term_id,
+                tag_source,
+                branches,
+            } => {
+                let tag_val = resolve_cursor_tag(
+                    *choice_term_id,
+                    tag_source,
+                    *cursor,
+                    frame_end,
+                    ctx.input,
+                    rt,
+                )?;
+                let Some(branch) = branches.iter().find(|br| {
+                    br.exact_keys.contains(&tag_val)
+                        || br
+                            .key_ranges
+                            .iter()
+                            .any(|&(lo, hi)| tag_val >= lo && tag_val <= hi)
+                }) else {
+                    return Err(ProcessingFailure {
+                        term_id: *choice_term_id,
+                        bit_offset: *cursor,
+                        kind: ProcessingFailureKind::NoMatchingChoiceBranch,
+                    });
+                };
+                let saved_cursor = *cursor;
+                let val_cp = rt.values.checkpoint().map_err(|err| ProcessingFailure {
+                    term_id: *choice_term_id,
+                    bit_offset: *cursor,
+                    kind: map_slot_error_kind(err),
+                })?;
+                let issues_cp = rt.issues.len();
+                let dropped_cp = rt.issues_dropped;
+                let err_cnt_cp = rt.error_issue_count;
+                match exec_cursor_ops(&branch.ops, ctx, rt, frame_end, cursor) {
+                    Ok(()) => {
+                        if let Err((err, _)) = rt.values.commit(val_cp) {
+                            return Err(ProcessingFailure {
+                                term_id: *choice_term_id,
+                                bit_offset: *cursor,
+                                kind: map_slot_error_kind(err),
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        let _ = rt.values.rollback(val_cp);
+                        rt.issues.truncate(issues_cp);
+                        rt.issues_dropped = dropped_cp;
+                        rt.error_issue_count = err_cnt_cp;
+                        *cursor = saved_cursor;
+                        return Err(err);
+                    }
+                }
+            }
+            // Static-only ops are unreachable on cursor plans; fail closed defensively.
+            _ => {
+                return Err(ProcessingFailure {
+                    term_id: NodeId(0),
+                    bit_offset: *cursor,
+                    kind: ProcessingFailureKind::ImplementationLimit,
+                });
+            }
         }
     }
     Ok(())
@@ -785,6 +1409,7 @@ fn exec_scalar(
         });
     }
 
+    let err_cnt_before = rt.error_issue_count;
     // Diagnostic byte position rounds down to the containing 0-based byte index.
     let byte_pos = Some(abs_start / 8);
     match sc.wire_kind {
@@ -1094,9 +1719,15 @@ fn exec_scalar(
                     },
                 )?;
             }
+            // Optional IPS v2 ASCII pad trimming (`textTrimKind="padChar"`).
+            let check_slice = if let Some(ref tc) = sc.text_constraints {
+                trim_fixed_ascii_slice(slice, tc.trim_pad_byte, tc.justification)
+            } else {
+                slice
+            };
             // Check exact ASCII byte equality for `xs:element/@fixed`.
             if let Some(ScalarConst::Text(ref exp)) = sc.fixed {
-                if slice != exp.as_slice() {
+                if check_slice != exp.as_slice() {
                     rt.push_issue(
                         config.max_issues,
                         sc.term_id,
@@ -1110,7 +1741,7 @@ fn exec_scalar(
             if let Some(ref enums) = sc.enumeration {
                 if !enums
                     .iter()
-                    .any(|e| matches!(e, ScalarConst::Text(ref ev) if slice == ev.as_slice()))
+                    .any(|e| matches!(e, ScalarConst::Text(ref ev) if check_slice == ev.as_slice()))
                 {
                     rt.push_issue(
                         config.max_issues,
@@ -1121,7 +1752,71 @@ fn exec_scalar(
                     );
                 }
             }
+            // Optional IPS v2 XSD string length & precompiled regex facet checks.
+            if let Some(ref tc) = sc.text_constraints {
+                let len = check_slice.len();
+                let len_ok = tc.exact_length.is_none_or(|e| len == e)
+                    && tc.min_length.is_none_or(|m| len >= m)
+                    && tc.max_length.is_none_or(|m| len <= m);
+                if !len_ok {
+                    rt.push_issue(
+                        config.max_issues,
+                        sc.term_id,
+                        ValidationCheckKind::Facet,
+                        config.xsd_facet_severity,
+                        byte_pos,
+                    );
+                } else if !tc.patterns.is_empty() {
+                    if let Ok(text) = core::str::from_utf8(check_slice) {
+                        for pat in &tc.patterns {
+                            match pat.try_is_full_match_with_scratch(text, &mut rt.regex_scratch) {
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    rt.push_issue(
+                                        config.max_issues,
+                                        sc.term_id,
+                                        ValidationCheckKind::Facet,
+                                        config.xsd_facet_severity,
+                                        byte_pos,
+                                    );
+                                    break;
+                                }
+                                Err(_) => {
+                                    return Err(ProcessingFailure {
+                                        term_id: sc.term_id,
+                                        bit_offset: abs_start,
+                                        kind: ProcessingFailureKind::ImplementationLimit,
+                                    });
+                                }
+                            }
+                        }
+                    } else if sc.error_on_non_ascii {
+                        return Err(ProcessingFailure {
+                            term_id: sc.term_id,
+                            bit_offset: abs_start,
+                            kind: ProcessingFailureKind::NonAsciiChar,
+                        });
+                    } else {
+                        rt.push_issue(
+                            config.max_issues,
+                            sc.term_id,
+                            ValidationCheckKind::Facet,
+                            config.xsd_facet_severity,
+                            byte_pos,
+                        );
+                    }
+                }
+            }
         }
+    }
+    // Escalate facet mismatches when `<dfdl:assert>{ dfdl:checkConstraints(.) }</dfdl:assert>`
+    // with `failureType="processingError"` is attached to this scalar.
+    if sc.fatal_facets && rt.error_issue_count > err_cnt_before {
+        return Err(ProcessingFailure {
+            term_id: sc.term_id,
+            bit_offset: abs_start,
+            kind: ProcessingFailureKind::AssertionFailed,
+        });
     }
     // Return exclusive end bit offset so caller can advance `consumed_bits`.
     Ok(abs_end)

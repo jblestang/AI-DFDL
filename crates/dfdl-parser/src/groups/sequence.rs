@@ -106,7 +106,7 @@ type SequenceDelimiterPair<'a> = (Option<Cow<'a, str>>, Option<Cow<'a, str>>);
 use super::super::ParserEngine;
 use crate::element;
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_sir::semantic::{DelimiterKind, SemanticTerm, SemanticTermKind, SequencePlan};
 use dfdl_sir::types::{
     AlignmentKind, NodeId, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
@@ -203,7 +203,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &'a SemanticTerm,
         seq: &SequencePlan,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
         // Parse framing, delimiters, and members before evaluating sequence-level statements.
@@ -285,7 +285,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &'a SemanticTerm,
         seq: &SequencePlan,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         parent_initiated_content: bool,
     ) -> DFDLResult<Option<usize>> {
         // Match the sequence's own initiator before pushing its internal delimiters into scope.
@@ -385,7 +385,7 @@ impl<'a> ParserEngine<'a> {
     fn parse_sequence_initiator(
         &mut self,
         term: &'a SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
         // Resolve static delimiter metadata first; fall back to runtime XPath evaluation if dynamic.
@@ -509,7 +509,7 @@ impl<'a> ParserEngine<'a> {
     fn evaluate_and_push_sequence_delimiters(
         &mut self,
         term: &'a SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<SequenceDelimiterPair<'a>> {
         // Evaluate dfdl:separator; per DFDL §14.2.2 a defined separator must not be empty/whitespace-only
         // (literal space separators must be written using DFDL character entities such as `%SP;` or `%WSP;`).
@@ -619,7 +619,7 @@ impl<'a> ParserEngine<'a> {
         // When unterminated and non-postfix, an identical outer delimiter belongs to the enclosing
         // sibling/parent rather than being a suppressed trailing separator of this inner sequence
         // (e.g., an inner `(a, b)` infix group inside an outer `,`-separated sequence).
-        let outer_shares_sep = self.has_following_enclosing_sibling
+        let outer_shares_sep = self.frame_flags.has_following_enclosing_sibling
             && sep_pos != SeparatorPosition::Postfix
             && eval_term.is_none()
             && self
@@ -803,7 +803,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         seq: &SequencePlan,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         sep_opt: Option<&str>,
         sep_pos: SeparatorPosition,
         outer_delims_len: usize,
@@ -855,7 +855,7 @@ impl<'a> ParserEngine<'a> {
         let mut trailing_empty_slots: Option<usize> = Some(0);
         let sep_policy = seq.separator_policy;
         // Save caller's sibling context so we can restore it cleanly after looping or on early error.
-        let prev_following_sibling = self.has_following_enclosing_sibling;
+        let prev_following_sibling = self.frame_flags.has_following_enclosing_sibling;
         for mp in &seq.members {
             let member_id = mp.member_id;
             // Resolve the child `SemanticTerm`; missing IDs indicate a compiler/SIR lowering bug.
@@ -879,7 +879,7 @@ impl<'a> ParserEngine<'a> {
             let is_last_member = !has_following_rep_in_seq;
             // Inform nested groups/elements whether any represented sibling follows either here or in an outer group.
             let member_has_following_rep = prev_following_sibling || has_following_rep_in_seq;
-            self.has_following_enclosing_sibling = member_has_following_rep;
+            self.frame_flags.has_following_enclosing_sibling = member_has_following_rep;
             let mut removed_sep_entry = None;
             // Daffodil TDML parity (Facets.tdml::scalarElementsExtra): 1-member infix sequence
             // keeps `,` in scope for its scalar member; >1-member removes it for the final scalar
@@ -989,7 +989,7 @@ impl<'a> ParserEngine<'a> {
             }
             if member_res.is_err() {
                 // Restore enclosing sibling state before unwinding via `?`.
-                self.has_following_enclosing_sibling = prev_following_sibling;
+                self.frame_flags.has_following_enclosing_sibling = prev_following_sibling;
             }
             member_res?;
 
@@ -1055,7 +1055,7 @@ impl<'a> ParserEngine<'a> {
                 }
             }
         }
-        self.has_following_enclosing_sibling = prev_following_sibling;
+        self.frame_flags.has_following_enclosing_sibling = prev_following_sibling;
         // An infix sequence with 0 parsed elements has at most N-1 separators for N empty slots
         // because infix separators appear only *between* adjacent slots.
         let max_trailing_seps = if sep_pos == SeparatorPosition::Infix && total_element_count == 0 {
@@ -1115,7 +1115,7 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         seq_initiated_content: bool,
         member_id: NodeId,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         sep_ctx: &SeqNonElemSepCtx<'_>,
         outcome: &mut SeqNonElemOutcome,
     ) -> DFDLResult<()> {
@@ -1243,7 +1243,7 @@ impl<'a> ParserEngine<'a> {
         // `builder.checkpoint() != pre_cp.builder_cp` permits the trailing separator.
         if sep_matched
             && member_consumed_zero
-            && builder.checkpoint() == pre_cp.builder_cp
+            && builder.sink_checkpoint() == pre_cp.builder_cp
             && sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
             && (self.reader.is_eof()
                 || match sep_ctx.sep_opt {
@@ -1438,7 +1438,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn try_parse_fixed_binary_sequence(
         &mut self,
         term: &SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
     ) -> DFDLResult<bool> {
         use dfdl_core::infoset::DfdlValue;
         use dfdl_kernel::shared::binary_scalar::{
@@ -1451,7 +1451,7 @@ impl<'a> ParserEngine<'a> {
         };
 
         struct BuilderParseSink<'b, 'd> {
-            builder: &'b mut InfosetBuilder,
+            builder: &'b mut dyn ParseInfosetSink,
             diag: &'d mut dfdl_kernel::shared::runtime::RuntimeDiagnostics,
             is_hidden: bool,
             dynamic_overrides: &'b crate::DynamicPropOverrides,
@@ -1637,10 +1637,10 @@ impl<'a> ParserEngine<'a> {
         let mut sink = BuilderParseSink {
             builder,
             diag: &mut self.core.diagnostics,
-            is_hidden: self.in_hidden_group,
+            is_hidden: self.frame_flags.in_hidden_group,
             dynamic_overrides: &self.dynamic_overrides,
-            ref_year: self.reference_year,
-            truncate_datetime_to_millis: self.truncate_datetime_to_millis,
+            ref_year: self.options.reference_year,
+            truncate_datetime_to_millis: self.options.truncate_datetime_to_millis,
         };
         let executed = exec_fixed_binary_parse(self.core.schema, self.reader, fb, opts, &mut sink)?;
         if executed {

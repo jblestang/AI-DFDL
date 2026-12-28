@@ -39,7 +39,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::DFDLResult;
-use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
+use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, ParseInfosetSink};
 use dfdl_sir::semantic::{SemanticSchema, SemanticTerm};
 
 use super::ParserEngine;
@@ -140,7 +140,7 @@ impl<'a> ParserEngine<'a> {
         simple_type: DfdlSimpleType,
         term: &SemanticTerm,
         dynamic_len: Option<usize>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
         // Stage 1: Frame, unescape, and decode the text payload into UTF-8 plus raw bytes.

@@ -104,7 +104,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
+use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, ParseInfosetSink};
 use dfdl_sir::semantic::CompiledNumberPattern;
 use dfdl_sir::semantic::{SemanticSchema, SemanticTerm, TextFormatPlan};
 use dfdl_sir::types::{
@@ -1670,7 +1670,7 @@ impl<'a> ParserEngine<'a> {
         simple_type: DfdlSimpleType,
         term: &SemanticTerm,
         payload: TextScalarPayload,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
         use dfdl_sir::semantic::PhysicalCodecPlan;
@@ -1868,7 +1868,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         val_str: &str,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
         // Read static `textBooleanTrueRep` / `textBooleanFalseRep` from the term's text format plan.
@@ -1988,7 +1988,7 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         val_str: &str,
         trim_kind: TextTrimKind,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
         // Look up optional `CalendarPlan` compiled onto `term`.
@@ -2049,11 +2049,11 @@ impl<'a> ParserEngine<'a> {
                 .or_else(|| cal.and_then(|c| c.time_zone.as_deref())),
             days_in_first_week: cal.map_or(1, |c| c.days_in_first_week),
             century_start: cal.map_or(53, |c| c.century_start),
-            reference_year: self.reference_year,
+            reference_year: self.options.reference_year,
             calendar_language: eval_lang.as_deref(),
             calendar_observe_dst: cal.is_none_or(|c| c.observe_dst),
             trim_kind,
-            truncate_to_millis: self.truncate_datetime_to_millis,
+            truncate_to_millis: self.options.truncate_datetime_to_millis,
         };
         // Invoke calendar parser with pre-compiled pattern (if static), check policy, and runtime options.
         let parsed = parse_calendar_from_text_with_compiled_opts(
@@ -2074,7 +2074,7 @@ impl<'a> ParserEngine<'a> {
         match simple_type {
             DfdlSimpleType::DateTime => {
                 // Apply opt-in millisecond truncation when `truncate_datetime_to_millis` is enabled.
-                let dt_str = if self.truncate_datetime_to_millis {
+                let dt_str = if self.options.truncate_datetime_to_millis {
                     dfdl_core::infoset::iso_calendar::try_truncate_iso_datetime_to_millis(&parsed)?
                 } else {
                     parsed
@@ -2140,7 +2140,7 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         raw_pair: (&str, &str),
         trim_kind: TextTrimKind,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
         let (val_str, raw_val_str) = raw_pair;

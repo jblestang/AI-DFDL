@@ -192,16 +192,14 @@ impl Clone for InfosetElement {
     }
 }
 
-impl Drop for InfosetElement {
+impl InfosetElement {
     /// Iteratively drops descendant `InfosetElement` nodes without merging child vectors.
     ///
-    /// Keeps up to 8 pending child `Vec<InfosetNode>` headers inline on the stack (spilling
-    /// deeper frontiers into a heap `Vec`) so dropping typical trees avoids `realloc` and
-    /// node copies while remaining stack-safe on arbitrarily deep infosets.
-    fn drop(&mut self) {
-        if self.children.is_empty() {
-            return;
-        }
+    /// Marked `#[cold] #[inline(never)]` so leaf element drops stay an inline emptiness check
+    /// without paying for the `480 B` stack frame or callee-saved register spills.
+    #[cold]
+    #[inline(never)]
+    fn drop_children_iterative(&mut self) {
         // Inline stack of pending child vectors avoids heap allocation and realloc on wide trees.
         let mut inline: [Option<Vec<InfosetNode>>; 8] = [const { None }; 8];
         let mut inline_len: usize = 1;
@@ -235,6 +233,17 @@ impl Drop for InfosetElement {
                     }
                 }
             }
+        }
+    }
+}
+
+impl Drop for InfosetElement {
+    /// Fast-path inline drop checking `self.children.is_empty()` before calling the cold
+    /// iterative descendant dropper.
+    #[inline]
+    fn drop(&mut self) {
+        if !self.children.is_empty() {
+            self.drop_children_iterative();
         }
     }
 }

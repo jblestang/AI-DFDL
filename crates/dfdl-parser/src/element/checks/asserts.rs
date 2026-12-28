@@ -73,7 +73,7 @@ use alloc::vec::Vec;
 // Kernel parser engine, error/result types, infoset value/builder APIs, and lowered schema IR.
 use super::super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::infoset::{DfdlSimpleType, InfosetBuilder, InfosetBuilderQueryExt};
+use dfdl_core::infoset::{DfdlSimpleType, ParseInfosetSink};
 use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::{FailureType, TestKind};
 
@@ -731,7 +731,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         elem_name: Option<&str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<()> {
         // Fast guard: skip schema plan lookup when the term has no pattern asserts.
         // `stmt_flags` summarizes lowered statement kinds on `SemanticTerm` without hash lookups.
@@ -902,7 +902,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         elem_name: Option<&str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<()> {
         if let Some(disc) = self
             .core
@@ -941,7 +941,7 @@ impl<'a> ParserEngine<'a> {
                     if let Some(ast) = ast_opt {
                         // Look up `allow_expression_result_coercion` tunable flag before entering
                         // the `&mut self` closure borrow on `with_expr_context`.
-                        let allow_coercion = self.allow_expression_result_coercion;
+                        let allow_coercion = self.options.allow_expression_result_coercion;
                         // Only collect path-value diagnostics when a custom message exists or when
                         // there is no active PoU (so failure is user-visible rather than backtracked).
                         let collect_diag_on_fail = disc.message.is_some() || self.pou.is_empty();
@@ -1254,7 +1254,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         elem_name: Option<&str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
     ) -> DFDLResult<()> {
         // Fast guard: skip schema lookup when no expression asserts exist on `term`.
         // `stmt_flags` summarizes lowered statement kinds on `SemanticTerm` without hash lookups.
@@ -1307,7 +1307,7 @@ impl<'a> ParserEngine<'a> {
                 dfdl_core::types::InfosetPath::root()
             };
             // Snapshot tunable coercion flag prior to borrowing `self` inside `with_expr_context`.
-            let allow_coercion = self.allow_expression_result_coercion;
+            let allow_coercion = self.options.allow_expression_result_coercion;
             // Evaluate the assertion predicate via `eval_compiled_expr` (honoring `force_general`)
             // using the assertion's own lexical XML namespace environment.
             let (is_true, precomputed_msg) = self.with_expr_context(
@@ -1400,7 +1400,10 @@ impl<'a> ParserEngine<'a> {
                 } else {
                     // Surface the last parsed simple element value when available for clearer diagnostics;
                     // complex elements and model groups fall back to the generic failure message.
-                    if let Some(last_elem) = builder.last_child_element() {
+                    if let Some(last_elem) = builder
+                        .as_tree_builder()
+                        .and_then(|b| b.last_child_element())
+                    {
                         if let dfdl_core::infoset::state::ElementState::Value(ref v) =
                             last_elem.state
                         {

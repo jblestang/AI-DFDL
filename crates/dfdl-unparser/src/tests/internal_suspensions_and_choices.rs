@@ -3415,7 +3415,7 @@ fn test_aud16_skip_hidden_seq_sibling_cap_and_global_replay_budget() {
         ByteOrder::BigEndian,
     );
     let eng = UnparserEngine::new(&sch, &mut w).with_limits(limits);
-    assert_eq!(eng.suspension_replay_budget, 5);
+    assert_eq!(eng.control.suspension_replay_budget, 5);
 
     let mut visited = Vec::new();
     // Hidden sequence must consume zero children even though its child shares name "h".

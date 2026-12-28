@@ -767,8 +767,8 @@ impl<'a> UnparserEngine<'a> {
                     {
                         // Honor `skip_next_leading_sep` when a previously suppressed leading segment
                         // deferred its separator suppression to the next emitted element.
-                        let skipped = if self.skip_next_leading_sep {
-                            self.skip_next_leading_sep = false;
+                        let skipped = if self.control.skip_next_leading_sep {
+                            self.control.skip_next_leading_sep = false;
                             None
                         } else {
                             self.write_sequence_separator(eval_ctx, sep).err()
@@ -1222,8 +1222,8 @@ impl<'a> UnparserEngine<'a> {
                                         && *total_element_count > 0)
                                 {
                                     // Consume pending leading-separator skip flag if set by a prior suppression.
-                                    let skipped = if self.skip_next_leading_sep {
-                                        self.skip_next_leading_sep = false;
+                                    let skipped = if self.control.skip_next_leading_sep {
+                                        self.control.skip_next_leading_sep = false;
                                         None
                                     } else {
                                         self.write_sequence_separator(eval_ctx, sep).err()

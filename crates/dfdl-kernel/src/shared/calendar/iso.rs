@@ -110,7 +110,6 @@ pub fn parse_tz_offset_minutes(s: &str) -> Option<i32> {
 
 /// Unit tests for runtime XSD `xs:dateTime` / timezone offset parsing.
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -118,10 +117,13 @@ mod tests {
     #[test]
     fn validates_runtime_xs_date_time_values() {
         // Runtime XSD parser with `allow_year_zero = true` accepts `0000` and `24:00:00`.
-        let dt = parse_xsd_datetime_str("0000-01-01T24:00:00.000-05:00", true).unwrap();
-        assert_eq!(dt.date.year, 0);
-        assert_eq!(dt.time.hour, 24);
-        assert_eq!(dt.tz, Some("-05:00"));
+        let dt_opt = parse_xsd_datetime_str("0000-01-01T24:00:00.000-05:00", true);
+        assert!(dt_opt.is_some());
+        if let Some(dt) = dt_opt {
+            assert_eq!(dt.date.year, 0);
+            assert_eq!(dt.time.hour, 24);
+            assert_eq!(dt.tz, Some("-05:00"));
+        }
         // Verify runtime XSD timezone offset bounds (`-05:00` valid, `+14:01` rejected).
         assert_eq!(parse_xsd_tz_offset_minutes("-05:00"), Some(-300));
         assert_eq!(parse_xsd_tz_offset_minutes("+14:01"), None);

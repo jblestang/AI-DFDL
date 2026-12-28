@@ -42,7 +42,7 @@ use alloc::vec::Vec;
 
 use super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_sir::semantic::{
     SemanticSchema, SemanticTerm, SemanticTermKind, SequenceMemberPlan, SequencePlan,
 };
@@ -198,7 +198,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         seq: &SequencePlan,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         layer_name: &str,
         sep_opt: Option<&str>,
     ) -> DFDLResult<Option<usize>> {
@@ -370,12 +370,12 @@ impl<'a> ParserEngine<'a> {
 
                 // Reset `layer_bit_origin` to `start_pos` for relative alignment calculations,
                 // and isolate delimiter/terminator stacks and sibling state across the layer.
-                let saved_layer_origin = self.layer_bit_origin;
-                self.layer_bit_origin = start_pos;
+                let saved_layer_origin = self.frame_flags.layer_bit_origin;
+                self.frame_flags.layer_bit_origin = start_pos;
                 let saved_delims = core::mem::take(&mut self.delim_scope.in_scope_delimiters);
                 let saved_terms = core::mem::take(&mut self.delim_scope.in_scope_terminators);
-                let saved_following = self.has_following_enclosing_sibling;
-                self.has_following_enclosing_sibling = false;
+                let saved_following = self.frame_flags.has_following_enclosing_sibling;
+                self.frame_flags.has_following_enclosing_sibling = false;
                 // Push the sequence's own separator into the freshly isolated delimiter stack so
                 // inner elements recognize separator boundaries without leaking outer delimiters.
                 // Parse members inside an inner closure so pushing the separator and parsing
@@ -392,10 +392,10 @@ impl<'a> ParserEngine<'a> {
                     self.parse_sequence_members(term, seq, builder, sep_opt, sep_pos, 0)
                 })();
                 // Unconditionally restore saved layer origin and delimiter/sibling state.
-                self.layer_bit_origin = saved_layer_origin;
+                self.frame_flags.layer_bit_origin = saved_layer_origin;
                 self.delim_scope.in_scope_delimiters = saved_delims;
                 self.delim_scope.in_scope_terminators = saved_terms;
-                self.has_following_enclosing_sibling = saved_following;
+                self.frame_flags.has_following_enclosing_sibling = saved_following;
 
                 // Restore the outer bit limit before advancing past unread layer padding/boundary bits.
                 if bit_limit.is_some() {
@@ -464,7 +464,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         seq: &SequencePlan,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         layer: &dyn dfdl_core::kernel::layer::Layer,
         payload: TransformedLayerPayload<'_>,
     ) -> DFDLResult<Option<usize>> {

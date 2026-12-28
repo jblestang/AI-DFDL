@@ -41,7 +41,7 @@ extern crate alloc;
 
 use super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::NodeId;
 
@@ -101,7 +101,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &'a SemanticTerm,
         target_id: NodeId,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
         // Execute framing + target group + trailing skip inside a closure so attached statements

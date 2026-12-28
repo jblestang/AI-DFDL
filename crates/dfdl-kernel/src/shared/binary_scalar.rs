@@ -470,15 +470,13 @@ pub const fn encode_binary_boolean_bits(
 /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (`dfdl:encoding` and `dfdl:encodingErrorPolicy`)
 #[inline]
 pub fn decode_fixed_ascii_bytes(bytes: &[u8], replace_invalid: bool) -> DFDLResult<String> {
-    if bytes.is_ascii() {
-        // Pure 7-bit ASCII is valid UTF-8 by construction; copy into an owned String.
-        core::str::from_utf8(bytes).map(String::from).map_err(|_| {
-            DFDLError::parse_static(
-                dfdl_types::ParseKind::EncodingError,
-                "Parse Error: Invalid ASCII byte sequence",
-            )
-        })
-    } else if replace_invalid {
+    // Validate UTF-8 once on the happy path; pure 7-bit ASCII avoids the second scan.
+    if let Ok(s) = core::str::from_utf8(bytes) {
+        if s.is_ascii() {
+            return Ok(String::from(s));
+        }
+    }
+    if replace_invalid {
         // Delegate to `EncodingKind::Ascii` decoder so each invalid byte (>= 0x80) becomes U+FFFD.
         dfdl_core::encoding::decode_text_bytes(bytes, dfdl_core::encoding::EncodingKind::Ascii)
     } else {
@@ -1257,6 +1255,7 @@ pub fn decode_bcd_layout_arena_strict_with_reference_year(
 ///
 /// Delegates to [`decode_bcd_layout_arena_strict_with_reference_year`] so general and
 /// direct-arena execution share one strict BCD decoder implementation.
+#[inline]
 pub fn decode_bcd_layout_strict_with_reference_year(
     layout: &dfdl_sir::semantic::BcdNumericLayout,
     bytes: &[u8],
@@ -1478,6 +1477,7 @@ fn validate_binary_datetime_parts(
 /// # Returns
 ///
 /// `true` if `dst` matches `layout.byte_len` and all BCD slots were encoded; `false` otherwise.
+#[inline]
 pub fn encode_bcd_layout_parts(
     layout: &dfdl_sir::semantic::BcdNumericLayout,
     parts: (u16, u8, u8, u8, u8, u8),
@@ -1563,6 +1563,7 @@ pub fn encode_bcd_layout_parts(
 ///
 /// Returns `true` when `val` matches `layout.simple_type` and fits in `dst`, or `false` to fall
 /// back to the general calendar encoder.
+#[inline]
 pub fn encode_bcd_layout(
     layout: &dfdl_sir::semantic::BcdNumericLayout,
     val: &DfdlValue,
@@ -1603,6 +1604,7 @@ pub fn encode_bcd_layout(
 ///
 /// Mirrors [`encode_bcd_layout`] with zero heap allocation, resolving `DateRaw`/`TimeRaw`/
 /// `DateTimeRaw` spans against `bytes_slab`.
+#[inline]
 pub fn encode_bcd_layout_arena(
     layout: &dfdl_sir::semantic::BcdNumericLayout,
     val: &dfdl_infoset::ArenaValue,

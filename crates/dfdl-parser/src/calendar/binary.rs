@@ -444,8 +444,8 @@ impl<'a> ParserEngine<'a> {
                 cal,
                 simple_type,
                 dynamic_overrides: &self.dynamic_overrides,
-                reference_year: self.reference_year,
-                truncate_datetime_to_millis: self.truncate_datetime_to_millis,
+                reference_year: self.options.reference_year,
+                truncate_datetime_to_millis: self.options.truncate_datetime_to_millis,
             },
         )
     }

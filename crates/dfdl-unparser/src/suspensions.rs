@@ -625,7 +625,7 @@ impl<'a> UnparserEngine<'a> {
         .with_active_measure(self.active_measure)
         .with_function_registry_opt(self.core.function_registry)
         .with_layer_registry_opt(self.core.layer_registry)
-        .with_limits_and_depth(self.core.limits, self.current_nesting_depth)
+        .with_limits_and_depth(self.core.limits, self.control.current_nesting_depth)
         .with_disallow_extensions(self.core.schema.disallow_extensions())
         .with_truncate_datetime_to_millis(self.core.schema.truncate_datetime_to_millis())
         .for_unparsing();
@@ -811,7 +811,7 @@ mod tests {
             .diagnostics
             .errors
             .push(DFDLError::new_static(DFDLErrorKind::Validation, "pre-err"));
-        unparser.skip_next_leading_sep = true;
+        unparser.control.skip_next_leading_sep = true;
         let var_qn = QName::local("x");
         unparser.variable_map_mut().define_variable(
             var_qn.clone(),
@@ -822,7 +822,7 @@ mod tests {
         // Case 1: rollback_writer == false restores OVC/diags/vars, keeps writer + cleared flag + monotonic start_bits.
         let cp_no_writer = unparser.checkpoint_for_suspension();
         unparser.writer.write_bits(0xAB, 8).unwrap();
-        unparser.skip_next_leading_sep = false;
+        unparser.control.skip_next_leading_sep = false;
         unparser.ovc_values.insert("/b".into(), DfdlValue::Int(2));
         unparser.unparsed_start_bits.insert("/b".into(), 8);
         unparser.core.diagnostics.warnings.push("spec-warn".into());
@@ -841,7 +841,7 @@ mod tests {
             .rollback_for_suspension(&cp_no_writer, false)
             .unwrap();
         assert_eq!(unparser.writer.position().0, 8);
-        assert!(!unparser.skip_next_leading_sep);
+        assert!(!unparser.control.skip_next_leading_sep);
         assert_eq!(unparser.ovc_values.get("/b"), None);
         assert_eq!(unparser.unparsed_start_bits.get("/b"), Some(&8));
         assert_eq!(unparser.core.diagnostics.warnings.len(), 1);
@@ -856,10 +856,10 @@ mod tests {
         );
 
         // Case 2: rollback_writer == true restores writer position AND `skip_next_leading_sep`.
-        unparser.skip_next_leading_sep = true;
+        unparser.control.skip_next_leading_sep = true;
         let cp_with_writer = unparser.checkpoint_for_suspension();
         unparser.writer.write_bits(0xCD, 8).unwrap();
-        unparser.skip_next_leading_sep = false;
+        unparser.control.skip_next_leading_sep = false;
         unparser.ovc_values.insert("/a".into(), DfdlValue::Int(42));
 
         // Assert Case 2: writer position returns to bit 8 and both `skip_next_leading_sep` and `/a` restore.
@@ -867,7 +867,7 @@ mod tests {
             .rollback_for_suspension(&cp_with_writer, true)
             .unwrap();
         assert_eq!(unparser.writer.position().0, 8);
-        assert!(unparser.skip_next_leading_sep);
+        assert!(unparser.control.skip_next_leading_sep);
         assert_eq!(unparser.ovc_values.get("/a"), Some(&DfdlValue::Int(1)));
     }
 }

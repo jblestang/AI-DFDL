@@ -529,10 +529,10 @@ impl<'a> UnparserEngine<'a> {
                 if sep_pos == SeparatorPosition::Prefix
                     || (sep_pos == SeparatorPosition::Infix && *total_element_count > 0)
                 {
-                    if self.skip_next_leading_sep {
+                    if self.control.skip_next_leading_sep {
                         // A suspended leading separator was already deferred at this slot on replay entry;
                         // consume the one-shot flag so subsequent occurrences emit separators normally.
-                        self.skip_next_leading_sep = false;
+                        self.control.skip_next_leading_sep = false;
                     } else if let Err(err) = self.write_sequence_separator(seq_args, sep) {
                         // Roll back and defer from `occ` onward if a dynamic separator forward-references.
                         if sep_is_dyn && susp_ctx.is_some() && is_suspendable_ovc_error(&err) {
@@ -1117,10 +1117,10 @@ impl<'a> UnparserEngine<'a> {
         let stop_elem = InfosetElement::simple(m_term.name.clone(), ElementState::Value(stop_val));
         // Suppress variable mutations and facet validation while unparsing the synthetic sentinel,
         // then always restore prior flags and raw-byte override state.
-        let prev_suppress = self.suppress_stop_value_side_effects;
-        self.suppress_stop_value_side_effects = true;
+        let prev_suppress = self.control.suppress_stop_value_side_effects;
+        self.control.suppress_stop_value_side_effects = true;
         let res = self.unparse_element_with_index(member_id, &stop_elem, None);
-        self.suppress_stop_value_side_effects = prev_suppress;
+        self.control.suppress_stop_value_side_effects = prev_suppress;
         self.raw_stop_bytes_override = prev_raw_stop;
         res
     }

@@ -34,16 +34,16 @@ impl<'a> UnparserEngine<'a> {
         child_id: NodeId,
         elem: &InfosetElement,
     ) -> DFDLResult<()> {
-        let next_depth = self.current_nesting_depth.saturating_add(1);
+        let next_depth = self.control.current_nesting_depth.saturating_add(1);
         if !self.core.limits.check_nesting(next_depth) {
             return Err(DFDLError::limit_static(
                 dfdl_core::LimitKind::NestingDepth,
                 "Unparser nesting depth limit exceeded",
             ));
         }
-        self.current_nesting_depth = next_depth;
+        self.control.current_nesting_depth = next_depth;
         let inner_res = self.unparse_complex_element_content_inner(term, child_id, elem);
-        self.current_nesting_depth = self.current_nesting_depth.saturating_sub(1);
+        self.control.current_nesting_depth = self.control.current_nesting_depth.saturating_sub(1);
         inner_res
     }
 

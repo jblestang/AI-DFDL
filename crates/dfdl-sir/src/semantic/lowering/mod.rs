@@ -426,9 +426,6 @@ pub(crate) struct SemanticColdTables {
     )>,
     /// Per-`NodeId` reachable non-hidden element `QName`s for container groups (`P2`).
     pub(crate) term_reachable_qnames: Vec<Option<alloc::boxed::Box<[QName]>>>,
-    /// Cold per-`NodeId` pre-resolved direct-arena plans (`P3`), populated only when
-    /// `DIRECT_ARENA_PARSE || DIRECT_ARENA_UNPARSE` is enabled.
-    pub(crate) direct_arena_plans: Vec<Option<super::arena_eligibility::DirectArenaTermPlan>>,
     /// Sorted cold table of lazily raised static Schema Definition Errors (`P5`).
     pub(crate) term_deferred_sdes: Vec<(
         NodeId,
@@ -508,6 +505,41 @@ pub struct SemanticSchemaParts {
     )>,
 }
 
+/// Monotonic `#![no_std]` schema identity tag allowing `InfosetArena` to keep its interned
+/// `QName` table across `reset()` calls when reused against the same compiled schema (`O1`).
+static NEXT_SCHEMA_UID: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
+
+/// Non-zero opaque identifier assigned to each lowered [`SemanticSchema`] instance.
+///
+/// Intentionally compares equal to any other `SchemaUid` in `PartialEq` so two structurally
+/// identical compiled schemas continue to compare equal.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SchemaUid(usize);
+
+impl SchemaUid {
+    /// Allocates the next non-zero schema identity token.
+    #[inline]
+    pub(crate) fn next() -> Self {
+        let id = NEXT_SCHEMA_UID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Self(if id == 0 { 1 } else { id })
+    }
+
+    /// Returns the raw integer identity (`0` only for uninitialized `Default` schemas).
+    #[inline]
+    pub(crate) const fn raw(self) -> usize {
+        self.0
+    }
+}
+
+impl PartialEq for SchemaUid {
+    #[inline]
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for SchemaUid {}
+
 /// Precomputed Semantic IR terms, expression inventory, global context, and deduplicated format pools aligned by `NodeId` slot.
 ///
 /// Serves as the immutable compiled schema artifact passed to `ParserEngine`, `UnparserEngine`,
@@ -515,6 +547,8 @@ pub struct SemanticSchemaParts {
 /// sub-plans are interned into compact pools to reduce per-term memory footprint and cache misses.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SemanticSchema {
+    /// Monotonic schema identity token (`0` for `Default` shells) for `InfosetArena` binding (`O1`).
+    pub(crate) schema_uid: SchemaUid,
     /// Entry-point root element `NodeId` within `terms`.
     pub(crate) root_element_id: NodeId,
     /// `NodeId`-indexed table of lowered `SemanticTerm` nodes (`None` for unused sparse slots).
@@ -609,6 +643,9 @@ pub struct SemanticSchema {
     pub(crate) prop_ns_overrides: Vec<(NodeId, PropertyKeyName, NamespaceEnvId)>,
     /// Boxed cold precomputed tables (`P1`–`P5`) keeping `size_of::<SemanticSchema>() <= 600`.
     pub(crate) cold_tables: Option<alloc::boxed::Box<SemanticColdTables>>,
+    /// Optional flat 1-pass `DirectFramePlan` for byte-aligned `InfosetArena` execution (`Lot 3`).
+    pub(crate) direct_frame_plan:
+        Option<alloc::boxed::Box<crate::semantic::frame_plan::DirectFramePlan>>,
 }
 
 impl SemanticSchema {
@@ -631,11 +668,11 @@ impl SemanticSchema {
             alloc::boxed::Box::new(SemanticColdTables {
                 encoded_delims: parts.encoded_delims,
                 term_reachable_qnames: parts.term_reachable_qnames,
-                direct_arena_plans: Vec::new(),
                 term_deferred_sdes: parts.term_deferred_sdes,
             })
         });
         let mut schema = Self {
+            schema_uid: SchemaUid::next(),
             root_element_id: parts.root_element_id,
             terms: parts.terms,
             expr_inventory: parts.expr_inventory,
@@ -662,6 +699,7 @@ impl SemanticSchema {
             namespace_envs: parts.namespace_envs,
             prop_ns_overrides: parts.prop_ns_overrides,
             cold_tables,
+            direct_frame_plan: None,
         };
         let direct_parse = crate::semantic::arena_eligibility::compute_direct_arena_parse(&schema);
         let direct_unparse =
@@ -669,14 +707,45 @@ impl SemanticSchema {
         schema.capabilities = schema
             .capabilities
             .with_direct_arena(direct_parse, direct_unparse);
-        if direct_parse || direct_unparse {
-            let plans = crate::semantic::arena_eligibility::build_direct_arena_plans(&schema);
-            let tables = schema
-                .cold_tables
-                .get_or_insert_with(|| alloc::boxed::Box::new(SemanticColdTables::default()));
-            tables.direct_arena_plans = plans;
+        if direct_parse && direct_unparse {
+            schema.direct_frame_plan =
+                crate::semantic::frame_plan::DirectFramePlan::try_compile(&schema)
+                    .map(alloc::boxed::Box::new);
         }
         schema
+    }
+
+    /// Returns the optional pre-compiled 1-pass [`DirectFramePlan`](crate::semantic::frame_plan::DirectFramePlan) for this schema.
+    #[inline]
+    #[must_use]
+    pub fn direct_frame_plan(&self) -> Option<&crate::semantic::frame_plan::DirectFramePlan> {
+        self.direct_frame_plan.as_deref()
+    }
+
+    /// Returns this schema's non-zero identity token for `InfosetArena` `QName` table binding (`O1`).
+    ///
+    /// Returns `0` only for uninitialized `SemanticSchema::default()` shells.
+    #[inline]
+    #[must_use]
+    pub const fn schema_uid(&self) -> usize {
+        self.schema_uid.raw()
+    }
+
+    /// Returns the number of `NodeId`-indexed term slots in this schema (including empty slots).
+    #[inline]
+    #[must_use]
+    pub fn term_slot_count(&self) -> usize {
+        self.terms.len()
+    }
+
+    /// Returns the `QName` stored at `NodeId` slot `slot`, or `None` if the slot is empty or out of range.
+    #[inline]
+    #[must_use]
+    pub fn term_qname(&self, slot: usize) -> Option<&QName> {
+        self.terms
+            .get(slot)
+            .and_then(|o| o.as_ref())
+            .map(|t| &t.name)
     }
 }
 

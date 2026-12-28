@@ -485,6 +485,7 @@ version = "0.1.0"
 dependencies = [
  "dfdl-core",
  "dfdl-hir",
+ "dfdl-kernel",
  "dfdl-parser",
  "dfdl-sir",
 ]

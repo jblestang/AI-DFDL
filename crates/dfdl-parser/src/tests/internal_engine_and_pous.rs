@@ -3697,7 +3697,7 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
         .errors
         .push(DFDLError::new_static(DFDLErrorKind::Validation, "spec-err"));
     // Toggle nilled-element terminator suppression inside the speculative branch.
-    parser.suppress_own_terminator = true;
+    parser.frame_flags.suppress_own_terminator = true;
     // Push speculative delimiter, terminator, and enclosing complex element frame.
     parser
         .delim_scope
@@ -3745,7 +3745,7 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
     // Speculative validation diagnostic `"spec-err"` is removed.
     assert!(parser.core.diagnostics.errors.is_empty());
     // Nilled-element terminator suppression flag reverts to `false`.
-    assert!(!parser.suppress_own_terminator);
+    assert!(!parser.frame_flags.suppress_own_terminator);
     // In-scope delimiter, terminator, and enclosing complex element stacks revert to empty.
     assert!(parser.delim_scope.in_scope_delimiters.is_empty());
     assert!(parser.delim_scope.in_scope_terminators.is_empty());

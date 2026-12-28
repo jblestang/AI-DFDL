@@ -387,8 +387,8 @@ impl<'a> UnparserEngine<'a> {
                 || (sep_pos == SeparatorPosition::Infix && *total_element_count > 0)
             {
                 // Skip once if tail replay already resolved this leading separator in `seg0`.
-                let skipped = if self.skip_next_leading_sep {
-                    self.skip_next_leading_sep = false;
+                let skipped = if self.control.skip_next_leading_sep {
+                    self.control.skip_next_leading_sep = false;
                     None
                 } else {
                     self.write_sequence_separator(eval_ctx, sep).err()

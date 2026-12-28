@@ -69,6 +69,8 @@ pub mod codec;
 pub mod expr_plan;
 /// Deduplicated `u16`-indexed pools for text/binary formatting, extended framing, and property introspection (`TextFormatPlan`, `BinaryFormatPlan`).
 pub mod format;
+/// Flat pre-compiled byte-aligned frame execution plans (`DirectFramePlan`) for 1-pass `InfosetArena` I/O.
+pub mod frame_plan;
 /// Bit-normalized DFDL §12 framing, delimiter, alignment, and nil-handling plans (`FramingPlan`, `ContentBoundary`, `NilPlan`).
 pub mod framing;
 /// Cycle-safe normalization of single- and multi-hop `TermKind::GroupRef` chains (`ResolvedGroupRef`).
@@ -104,7 +106,6 @@ pub use crate::common::compute_dual_grouping_sizes;
 
 // Flat public facade re-exporting core SIR plan types, handles, and capability entry points.
 pub use analysis::{BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis};
-pub use arena_eligibility::DirectArenaTermPlan;
 pub use calendar::{
     BcdFieldKind, BcdFieldSlot, BcdNumericLayout, CalendarPlan, CalendarPlanId, CompiledBinaryEpoch,
 };
@@ -126,6 +127,11 @@ pub use format::{
     BinaryFormatPlan, BinaryFormatPlanId, ExtendedFramingId, ExtendedFramingPlan,
     PrefixLengthExtras, PropertyIntrospectionId, PropertyIntrospectionPlan, StaticTextFormatExtras,
     StopValueAlt, StopValuePlan, TextFormatPlan, TextFormatPlanId,
+};
+pub use frame_plan::{
+    AlignedFieldKind, AlignedFieldOp, DirectBranchBody, DirectBranchPlan, DirectFramePlan,
+    DirectFrameRepeat, FrameOp, FRAME_BRANCH_FALLBACK, FRAME_BRANCH_INVALID,
+    MAX_FRAME_CONTAINER_DEPTH, MAX_FRAME_COUNT_REGS, MAX_STACK_FRAME_BYTES,
 };
 pub use framing::{
     collect_enclosing_group_chain, text_boolean_requires_equal_length_from_framing,

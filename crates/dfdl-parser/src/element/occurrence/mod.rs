@@ -75,7 +75,7 @@ use alloc::string::String;
 
 use crate::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::{DfdlSimpleType, InfosetBuilder};
+use dfdl_core::infoset::{DfdlSimpleType, ParseInfosetSink};
 use dfdl_sir::semantic::{DelimiterKind, SemanticTerm, SemanticTermKind};
 use dfdl_sir::types::{
     AlignmentKind, EmptyValueDelimiterPolicy, LengthKind, NilValueDelimiterPolicy, Representation,
@@ -189,7 +189,7 @@ impl<'a> ParserEngine<'a> {
         term: &SemanticTerm,
         prop_name: &'static str,
         static_raw: Option<&str>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
     ) -> DFDLResult<Option<String>> {
         // Dynamic delimiter expressions are keyed by `ExprOrigin::DynamicProperty(prop_name)` in SIR.
@@ -307,7 +307,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_single_element_occurrence_with_stop(
         &mut self,
         term: &'a SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         flags: OccurrenceFlags,
         matched_stop_value: &mut bool,
         treat_as_absent_out: &mut bool,
@@ -473,7 +473,7 @@ impl<'a> ParserEngine<'a> {
     fn parse_occurrence_initiator(
         &mut self,
         term: &SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         state: &mut OccurrenceFrameState,
     ) -> DFDLResult<Option<String>> {
         // `xs:string` always has text representation semantics; other non-hexBinary simple types
@@ -708,7 +708,7 @@ impl<'a> ParserEngine<'a> {
     fn parse_occurrence_terminator(
         &mut self,
         term: &SemanticTerm,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         state: &OccurrenceFrameState,
         inner_res: DFDLResult<()>,
     ) -> DFDLResult<()> {
@@ -839,7 +839,7 @@ impl<'a> ParserEngine<'a> {
     fn parse_single_element_occurrence_inner(
         &mut self,
         term: &SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         flags: OccurrenceFlags,
         matched_stop_value: &mut bool,
         treat_as_absent_out: &mut bool,
@@ -851,7 +851,7 @@ impl<'a> ParserEngine<'a> {
             check_stop_value,
         } = flags;
         // Hidden status is inherited from enclosing hidden groups or set directly on the term.
-        let is_hidden = self.in_hidden_group || term.framing.is_hidden;
+        let is_hidden = self.frame_flags.in_hidden_group || term.framing.is_hidden;
         let is_ivc = term.has_ivc();
 
         if !is_ivc {

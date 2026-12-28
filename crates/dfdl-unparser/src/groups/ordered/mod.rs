@@ -597,7 +597,7 @@ impl<'a> UnparserEngine<'a> {
         self.precheck_sequence_bit_order_boundaries(term, seq)?;
         // Snapshot active-delimiter stack depth and increment nesting depth before entering body.
         let saved_delims_len = self.active_delimiters.len();
-        self.sequence_depth = self.sequence_depth.saturating_add(1);
+        self.control.sequence_depth = self.control.sequence_depth.saturating_add(1);
         // Execute inside an immediately invoked closure so `sequence_depth` and `active_delimiters`
         // are always restored even when an inner call returns `Err`.
         let seq_res = (|| -> DFDLResult<()> {
@@ -665,7 +665,7 @@ impl<'a> UnparserEngine<'a> {
             Ok(())
         })();
         // Always unwind sequence depth and pop delimiters pushed by this sequence, even on `Err`.
-        self.sequence_depth = self.sequence_depth.saturating_sub(1);
+        self.control.sequence_depth = self.control.sequence_depth.saturating_sub(1);
         self.active_delimiters.truncate(saved_delims_len);
         seq_res
     }

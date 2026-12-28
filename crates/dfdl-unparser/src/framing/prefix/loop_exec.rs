@@ -292,7 +292,6 @@ impl<'a> UnparserEngine<'a> {
             base_path: self.base_path.clone(),
             current_path: self.current_path.clone(),
             path_stack: self.path_stack.clone(),
-            suppress_stop_value_side_effects: self.suppress_stop_value_side_effects,
             child_cursor: 0,
             // Fresh delimiter/namespace/override state for the isolated scratch writer.
             active_delimiters: Vec::new(),
@@ -304,20 +303,11 @@ impl<'a> UnparserEngine<'a> {
             content_length_cache: core::cell::RefCell::new(
                 self.content_length_cache.borrow().clone(),
             ),
-            // Propagate engine-global suspension replay ceiling into scratch sub-unparser (`AUD-16`).
-            suspension_replay_budget: self.suspension_replay_budget,
-            // Carry dynamic runtime overrides and measurement flags into the scratch pass.
+            // Carry dynamic runtime overrides and grouped control flags exhaustively (`P2`).
             dynamic_overrides: self.dynamic_overrides.clone(),
-            measure_strip: self.measure_strip,
-            measuring_length: self.measuring_length,
-            sequence_depth: self.sequence_depth,
+            control: self.control.fork_isolated(),
             debug_trace: self.debug_trace,
-            // Isolate separator suppression from parent state.
-            skip_next_leading_sep: false,
-            // Propagate nesting depth, cycle frame, and layer base bit offset into scratch pass.
-            current_nesting_depth: self.current_nesting_depth,
             active_measure: self.active_measure,
-            start_bit_base_offset: self.start_bit_base_offset,
         }
     }
 }
@@ -357,7 +347,7 @@ impl<'a> UnparserEngine<'a> {
         let val_dropped = sub.core.diagnostics.errors_dropped;
         let warnings = core::mem::take(&mut sub.core.diagnostics.warnings);
         let content_length_cache = core::mem::take(&mut *sub.content_length_cache.borrow_mut());
-        let suspension_replay_budget = sub.suspension_replay_budget;
+        let suspension_replay_budget = sub.control.suspension_replay_budget;
         drop(sub);
         ScratchOutcome {
             vmap,
@@ -392,7 +382,7 @@ impl<'a> UnparserEngine<'a> {
             .saturating_add(outcome.val_dropped);
         self.core.diagnostics.warnings.append(&mut outcome.warnings);
         *self.content_length_cache.borrow_mut() = outcome.content_length_cache;
-        self.suspension_replay_budget = outcome.suspension_replay_budget;
+        self.control.suspension_replay_budget = outcome.suspension_replay_budget;
     }
 
     /// Executes `unparse_body` inside a fixed-point scratch loop (up to
@@ -543,7 +533,7 @@ impl<'a> UnparserEngine<'a> {
                             self.writer
                                 .position()
                                 .0
-                                .saturating_add(self.start_bit_base_offset),
+                                .saturating_add(self.control.start_bit_base_offset),
                         );
                     }
                 }
@@ -674,7 +664,7 @@ impl<'a> UnparserEngine<'a> {
                     }
                 });
             outcome.vmap = pfx_unparser.core.active_variable_map.take();
-            outcome.suspension_replay_budget = pfx_unparser.suspension_replay_budget;
+            outcome.suspension_replay_budget = pfx_unparser.control.suspension_replay_budget;
             drop(pfx_unparser);
             if let Err(e) = pfx_res {
                 rollback_pass(self, outcome.vmap, true);
@@ -703,7 +693,7 @@ impl<'a> UnparserEngine<'a> {
                             self.writer
                                 .position()
                                 .0
-                                .saturating_add(self.start_bit_base_offset),
+                                .saturating_add(self.control.start_bit_base_offset),
                         );
                     }
                 }

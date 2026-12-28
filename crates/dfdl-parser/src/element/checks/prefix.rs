@@ -86,7 +86,7 @@ use alloc::vec::Vec;
 
 use super::super::super::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::InfosetBuilder;
+use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_core::io::traits::ByteOrder;
 use dfdl_core::util::try_push;
 use dfdl_sir::semantic::{PrefixLengthDescriptor, SemanticTerm};
@@ -121,7 +121,7 @@ pub(super) struct PrefixLengthReadReq<'a> {
     /// and determine whether `total_consumed_chars` remains valid across nested levels.
     pub(super) parent_encoding: &'a dfdl_core::encoding::EncodingKind,
     /// Active `InfosetBuilder` threaded through from the element parser check layer.
-    pub(super) builder: &'a InfosetBuilder,
+    pub(super) builder: &'a dyn ParseInfosetSink,
 }
 
 impl<'a> ParserEngine<'a> {

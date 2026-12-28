@@ -146,7 +146,7 @@ use checks::validate_string_as_xml;
 
 use super::{ParserEngine, PouKind, PouToken, RollbackMode, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::{DfdlValue, InfosetBuilder, InfosetBuilderQueryExt};
+use dfdl_core::infoset::{DfdlValue, ParseInfosetSink};
 use dfdl_sir::semantic::{OccurrencePlan, SemanticSchema, SemanticTerm, SemanticTermKind};
 use dfdl_sir::types::{
     AlignmentKind, EmptyElementParsePolicy, NodeId, OccursCountKind, ParseUnparsePolicy,
@@ -286,7 +286,7 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn match_sequence_separator(
         &mut self,
         spec: SeparatorMatchSpec<'_>,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         elem_ctx: Option<&SemanticTerm>,
     ) -> DFDLResult<()> {
         // An empty-only separator (e.g. `%ES;`) always matches zero bits without advancing or aligning.
@@ -424,7 +424,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_element(
         &mut self,
         term: &'a SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
         let _ = self.parse_element_with_separators(
@@ -477,7 +477,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_element_with_separators(
         &mut self,
         term: &'a SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         sep_ctx: SeparatorParseContext<'_>,
     ) -> DFDLResult<(usize, usize)> {
         // Save caller's occurrence-index, array-context, and term-ID state for nested restoration.
@@ -524,7 +524,7 @@ impl<'a> ParserEngine<'a> {
     fn parse_element_with_separators_inner(
         &mut self,
         term: &'a SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         sep_ctx: SeparatorParseContext<'_>,
     ) -> DFDLResult<(usize, usize)> {
         let occ = *self.require_occurrence_plan(term.id)?;
@@ -590,7 +590,7 @@ impl<'a> ParserEngine<'a> {
         let initial_occurrences = if !occ.is_array {
             0
         } else {
-            let is_hidden = self.in_hidden_group || term.framing.is_hidden;
+            let is_hidden = self.frame_flags.in_hidden_group || term.framing.is_hidden;
             builder.count_child_occurrences_qname(&term.name, is_hidden)
         };
         let mut state = SeparatedLoopState {
@@ -723,7 +723,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         term: &'a SemanticTerm,
         occurs_count_kind: OccursCountKind,
-        builder: &InfosetBuilder,
+        builder: &dyn ParseInfosetSink,
         is_scalar: bool,
     ) -> DFDLResult<usize> {
         let min_occurs = term.min_occurs();
@@ -776,21 +776,23 @@ impl<'a> ParserEngine<'a> {
                                 }];
                                 // Construct a lightweight read-only view carrying current array index
                                 // and bit position in case the path uses `fn:occursIndex()` or position.
-                                let view =
-                                    dfdl_core::kernel::state::InfosetBuilderView::with_bindings(
-                                        builder,
-                                        &binding,
-                                        this.core.current_occurs_index,
-                                        this.reader.position().0,
-                                    );
-                                // Fall through to general eval if slot lookup returns `None` or fails.
-                                if let Ok(Some(count)) =
-                                    dfdl_core::kernel::state::read_non_negative_usize(
-                                        &view,
-                                        dfdl_core::kernel::state::ValueSlotId(0),
-                                    )
-                                {
-                                    return Ok(count);
+                                if let Some(tree_builder) = builder.as_tree_builder() {
+                                    let view =
+                                        dfdl_core::kernel::state::InfosetBuilderView::with_bindings(
+                                            tree_builder,
+                                            &binding,
+                                            this.core.current_occurs_index,
+                                            this.reader.position().0,
+                                        );
+                                    // Fall through to general eval if slot lookup returns `None` or fails.
+                                    if let Ok(Some(count)) =
+                                        dfdl_core::kernel::state::read_non_negative_usize(
+                                            &view,
+                                            dfdl_core::kernel::state::ValueSlotId(0),
+                                        )
+                                    {
+                                        return Ok(count);
+                                    }
                                 }
                             }
                         }
@@ -809,7 +811,7 @@ impl<'a> ParserEngine<'a> {
                         |ctx| dfdl_expression::eval_expr(ast, ctx),
                     )?;
                     // Enforce strict expression-result type rules when implicit coercion is disabled.
-                    if !this.allow_expression_result_coercion {
+                    if !this.options.allow_expression_result_coercion {
                         coercion::validate_expression_result_coercion(
                             &val,
                             &dfdl_core::infoset::DfdlSimpleType::Integer,
@@ -951,7 +953,7 @@ impl<'a> ParserEngine<'a> {
         term: &'a SemanticTerm,
         occurs_count_kind: OccursCountKind,
         has_ivc: bool,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         max_occurs: usize,
         is_array: bool,
     ) -> DFDLResult<(usize, usize)> {
@@ -1001,7 +1003,7 @@ impl<'a> ParserEngine<'a> {
         let initial_occurrences = if max_occurs_bound == Some(1) {
             0
         } else {
-            let is_hidden = self.in_hidden_group || term.framing.is_hidden;
+            let is_hidden = self.frame_flags.in_hidden_group || term.framing.is_hidden;
             builder.count_child_occurrences_qname(&term.name, is_hidden)
         };
         for _ in 0..target_occurs {
@@ -1060,9 +1062,9 @@ impl<'a> ParserEngine<'a> {
                         && !discriminated
                         && !has_ivc
                         && term.complex_child_id().is_some()
-                        && builder.checkpoint() != cp.builder_cp
-                        && builder.last_child_element().is_some_and(|e| {
-                            !e.state.is_nil() && e.nil_attribute.is_none() && e.children.is_empty()
+                        && builder.sink_checkpoint() != cp.builder_cp
+                        && builder.last_child_summary().is_some_and(|e| {
+                            !e.is_nil && !e.has_nil_attribute && e.is_empty_children
                         });
                     if empty_opt_complex {
                         self.rollback_checkpoint(builder, &cp, RollbackMode::Full)?;
@@ -1253,7 +1255,7 @@ impl<'a> ParserEngine<'a> {
     fn parse_mandatory_scalar_fast_path(
         &mut self,
         term: &'a SemanticTerm,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         parent_initiated_content: bool,
     ) -> DFDLResult<(usize, usize)> {
         // Fast-path: Mandatory scalar element without separators elides all occurrence PoU
@@ -1403,7 +1405,7 @@ impl<'a> ParserEngine<'a> {
     fn try_parse_separated_attempt(
         &mut self,
         state: &mut SeparatedLoopState<'_, 'a>,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         cp: &crate::ParserCheckpoint,
     ) -> SeparatedAttemptOutcome {
         // Speculative occurrences past `min_occurs` (except `stopValue`) create an Occurrence PoU.
@@ -1536,22 +1538,12 @@ impl<'a> ParserEngine<'a> {
                 || treat_as_absent
                 || (state.occ.is_simple_repr
                     && res.is_ok()
-                    && state.occ.empty_element_parse_policy == EmptyElementParsePolicy::TreatAsAbsent
-                    && builder.checkpoint() != cp.builder_cp
-                    && builder.last_child_element().is_some_and(|e| {
-                        !e.state.is_nil()
-                            && e.nil_attribute.is_none()
-                            && e.location.is_none_or(|(_, len)| len == 0)
-                            && (matches!(
-                                e.state,
-                                dfdl_core::infoset::state::ElementState::Value(DfdlValue::String(ref s))
-                                    if s.is_empty()
-                            ) || matches!(
-                                e.state,
-                                dfdl_core::infoset::state::ElementState::Value(DfdlValue::HexBinary(ref b))
-                                    if b.is_empty()
-                            ))
-                    }))
+                    && state.occ.empty_element_parse_policy
+                        == EmptyElementParsePolicy::TreatAsAbsent
+                    && builder.sink_checkpoint() != cp.builder_cp
+                    && builder
+                        .last_child_summary()
+                        .is_some_and(|e| e.is_zero_len_empty_scalar))
             {
                 elem_consumed_zero = true;
             }
@@ -1626,7 +1618,7 @@ impl<'a> ParserEngine<'a> {
     fn handle_separated_attempt_ok(
         &mut self,
         state: &mut SeparatedLoopState<'_, '_>,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         cp: &crate::ParserCheckpoint,
         attempt: &SeparatedAttemptOutcome,
     ) -> DFDLResult<bool> {
@@ -1643,13 +1635,12 @@ impl<'a> ParserEngine<'a> {
         }
         // Inspect the newly appended infoset child (if any) to determine whether it is nilled;
         // nilled elements are never treated as absent/empty by `TreatAsAbsent` or `TrailingEmptyStrict`.
-        let last_elem = if builder.checkpoint() != cp.builder_cp {
-            builder.last_child_element()
+        let last_elem = if builder.sink_checkpoint() != cp.builder_cp {
+            builder.last_child_summary()
         } else {
             None
         };
-        let last_is_nilled =
-            last_elem.is_some_and(|e| e.state.is_nil() || e.nil_attribute.is_some());
+        let last_is_nilled = last_elem.is_some_and(|e| e.is_nil || e.has_nil_attribute);
         let new_reader_cp = self.reader.checkpoint();
         // Peek whether another non-empty sequence separator immediately follows in the bitstream.
         let has_next_sep = state.sep_ctx.sep_opt.is_some_and(|sep| {
@@ -1710,21 +1701,14 @@ impl<'a> ParserEngine<'a> {
         }
         // Re-borrow the appended child to detect an empty optional complex element with no children
         // and either `NoValue` or `Empty` state (applicable when separator suppression is allowed).
-        let last_elem = if builder.checkpoint() != cp.builder_cp {
-            builder.last_child_element()
+        let last_elem = if builder.sink_checkpoint() != cp.builder_cp {
+            builder.last_child_summary()
         } else {
             None
         };
         let is_empty_optional_complex = !state.occ.is_simple_repr
             && state.sep_ctx.sep_policy != SeparatorSuppressionPolicy::Never
-            && last_elem.is_some_and(|e| {
-                e.children.is_empty()
-                    && matches!(
-                        e.state,
-                        dfdl_core::infoset::state::ElementState::NoValue
-                            | dfdl_core::infoset::state::ElementState::Empty
-                    )
-            });
+            && last_elem.is_some_and(|e| e.is_empty_children && e.is_no_value_or_empty);
         // Suppress undiscriminated zero-width optional occurrences (simple or empty optional
         // complex) past `min_occurs`, retaining the advanced separator cursor if any.
         if !state.occ.is_stop_value
@@ -1821,7 +1805,7 @@ impl<'a> ParserEngine<'a> {
     fn handle_separated_attempt_err(
         &mut self,
         state: &mut SeparatedLoopState<'_, '_>,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         cp: &crate::ParserCheckpoint,
         attempt: &SeparatedAttemptOutcome,
         e: DFDLError,
@@ -1898,7 +1882,7 @@ impl<'a> ParserEngine<'a> {
     fn handle_prefix_empty_sep_err(
         &mut self,
         state: &mut SeparatedLoopState<'_, '_>,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         cp: &crate::ParserCheckpoint,
         attempt: &SeparatedAttemptOutcome,
     ) -> DFDLResult<Option<bool>> {
@@ -1997,7 +1981,7 @@ impl<'a> ParserEngine<'a> {
     fn handle_never_empty_array_err(
         &mut self,
         state: &mut SeparatedLoopState<'_, '_>,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         cp: &crate::ParserCheckpoint,
         attempt: &SeparatedAttemptOutcome,
     ) -> DFDLResult<Option<bool>> {
@@ -2086,7 +2070,7 @@ impl<'a> ParserEngine<'a> {
     fn handle_infix_or_consumed_sep_empty_err(
         &mut self,
         state: &mut SeparatedLoopState<'_, '_>,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         cp: &crate::ParserCheckpoint,
         attempt: &SeparatedAttemptOutcome,
         e: &DFDLError,
@@ -2267,7 +2251,7 @@ impl<'a> ParserEngine<'a> {
     fn finalize_separated_attempt_err(
         &mut self,
         state: &mut SeparatedLoopState<'_, '_>,
-        builder: &mut InfosetBuilder,
+        builder: &mut dyn ParseInfosetSink,
         cp: &crate::ParserCheckpoint,
         attempt: &SeparatedAttemptOutcome,
         e: DFDLError,

@@ -57,21 +57,6 @@ impl SemanticSchema {
         Ok(())
     }
 
-    /// Returns the pre-resolved [`DirectArenaTermPlan`](crate::semantic::arena_eligibility::DirectArenaTermPlan)
-    /// for `id` when the schema is direct-arena eligible (`P3`).
-    #[inline]
-    #[must_use]
-    pub fn direct_arena_plan(
-        &self,
-        id: NodeId,
-    ) -> Option<&crate::semantic::arena_eligibility::DirectArenaTermPlan> {
-        self.cold_tables
-            .as_deref()?
-            .direct_arena_plans
-            .get(id.0 as usize)
-            .and_then(|opt| opt.as_ref())
-    }
-
     /// Returns `true` if any reachable non-hidden element under `term_id` matches `target` (`P2`).
     ///
     /// Checks `SimpleElement`/`ComplexElement` directly and uses the precomputed
