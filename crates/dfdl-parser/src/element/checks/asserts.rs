@@ -26,7 +26,7 @@
 //!   `peek_first_pattern_char` fast path instead of decoding a full 64 KiB lookahead window.
 //! - **Expression statements (`TestKind::Expression`)** evaluate DFDL/XPath expressions against
 //!   an `InfosetBuilder` expression context (`with_expr_context`), materializing full element
-//!   paths (`try_current_path_for_element`) only when `needs_full_current_path()` is true.
+//!   paths (`try_current_path_for_element`) only when precompiled `needs_infoset_doc` is true.
 //! - **Points of Uncertainty (`pou_stack`)**: When a discriminator succeeds, the innermost
 //!   undiscriminated `PointOfUncertainty` on `self.pou_stack` is marked `is_discriminated = true`,
 //!   committing the active choice branch, optional element, or variable-occurrence array element.
@@ -915,19 +915,18 @@ impl<'a> ParserEngine<'a> {
             // Only expression discriminators with path navigation require building the active document.
             // Empty expression bodies (`ast_opt == None` for `TestKind::Expression`) evaluate to
             // `true`, whereas empty patterns (`TestKind::Pattern`) fail the non-empty match rule.
-            // Resolve precompiled discriminator AST or surface deferred lowering-time SDE (`SIR-01`).
-            let ast_opt = if disc.test_kind == TestKind::Expression {
+            // Resolve precompiled discriminator entry or surface deferred lowering-time SDE (`SIR-01`).
+            let disc_entry = if disc.test_kind == TestKind::Expression {
                 self.core
                     .schema
                     .resolve_term_expr(term.id, dfdl_sir::semantic::ExprOrigin::Discriminator)?
-                    .and_then(|e| e.ast.as_ref())
             } else {
                 // Pattern discriminators do not use an expression AST.
                 None
             };
-            // Avoid computing full element paths unless the expression actually navigates paths.
-            // Expressions like `{ fn:true() }` or `{ $var eq 1 }` evaluate safely against root.
-            let needs_doc = ast_opt.is_some_and(|a| a.needs_full_current_path());
+            let ast_opt = disc_entry.and_then(|e| e.ast.as_ref());
+            // Avoid computing full element paths unless precompiled SIR requires infoset access (`M02`).
+            let needs_doc = disc_entry.is_some_and(|e| e.ast.is_some() && e.needs_infoset_doc);
             let current_path = if needs_doc {
                 builder.try_current_path_for_element(elem_name)?
             } else {
@@ -948,11 +947,6 @@ impl<'a> ParserEngine<'a> {
                         // Respect general-interpreter override flags (e.g. for extensions/debugging).
                         let force_general = self.core.fused_telemetry.force_general_exec
                             || self.is_general_expr_eval_forced();
-                        // Look up compiled expression entry (including namespace bindings `ns_env`).
-                        let disc_entry = self.core.schema.term_expr_entry(
-                            term.id,
-                            dfdl_sir::semantic::ExprOrigin::Discriminator,
-                        );
                         // Lot S1: short-circuit constant-folded `AlwaysTrue` discriminator when
                         // coercion permits or value is already boolean.
                         if !force_general
@@ -1339,9 +1333,9 @@ impl<'a> ParserEngine<'a> {
                 continue;
             }
 
-            // Materialize the full element path only if the assertion AST navigates paths;
-            // path-independent expressions evaluate cleanly against `InfosetPath::root()`.
-            let current_path = if ast.needs_full_current_path() {
+            // Materialize the full element path only when precompiled SIR requires infoset access (`M02`).
+            let assert_needs_doc = assert_entry.is_none_or(|e| e.needs_infoset_doc);
+            let current_path = if assert_needs_doc {
                 builder.try_current_path_for_element(elem_name)?
             } else {
                 dfdl_core::types::InfosetPath::root()
@@ -1373,7 +1367,7 @@ impl<'a> ParserEngine<'a> {
                             let b = dfdl_expression::eval_xpath_ebv(&val)?;
                             // If the assert failed, the path is full, and `ns_env` matches,
                             // evaluate the custom message immediately to avoid rebuilding `InfosetPath`.
-                            let msg = if !b && ast.needs_full_current_path() && can_precompute_msg {
+                            let msg = if !b && assert_needs_doc && can_precompute_msg {
                                 if let Some(m_str) = assert_item.message.as_deref() {
                                     Some(eval_statement_message(m_str, msg_entry, ctx, "Assertion")?)
                                 } else {

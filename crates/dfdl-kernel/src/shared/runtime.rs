@@ -362,7 +362,13 @@ pub trait VarStmtHost<'a, F: 'a> {
     ///
     /// # Errors
     /// Propagates expression evaluation, type, or suspension-retryable errors.
-    fn eval_var_stmt_ast(&mut self, term_id: NodeId, ast: &ExprAst) -> DFDLResult<DfdlValue>;
+    /// Evaluates a compiled variable-statement AST in the host's current expression context.
+    fn eval_var_stmt_ast(
+        &mut self,
+        term_id: NodeId,
+        ast: &ExprAst,
+        needs_infoset_doc: bool,
+    ) -> DFDLResult<DfdlValue>;
 
     /// Hook invoked before/after mutating the variable map (e.g. clearing parser length caches).
     #[inline]
@@ -446,7 +452,28 @@ pub fn execute_set_variables_core<'a, F: 'a, H: VarStmtHost<'a, F>>(
             {
                 lit.clone()
             } else if let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()) {
-                host.eval_var_stmt_ast(term.id, ast).map_err(|e| {
+                let needs_doc = entry_opt.is_none_or(|e| e.needs_infoset_doc);
+                host.eval_var_stmt_ast(term.id, ast, needs_doc)
+                    .map_err(|e| {
+                        // Keep unparse suspension markers untouched while adding location context to parse errors.
+                        if !direction.is_parsing() {
+                            e
+                        } else {
+                            format_variable_stmt_error(
+                                schema,
+                                e,
+                                stmt.source_line,
+                                "dfdl:setVariable",
+                            )
+                        }
+                    })?
+            } else {
+                DfdlValue::String(stmt.literal_value().map(String::from).unwrap_or_default())
+            }
+        } else if let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()) {
+            let needs_doc = entry_opt.is_none_or(|e| e.needs_infoset_doc);
+            host.eval_var_stmt_ast(term.id, ast, needs_doc)
+                .map_err(|e| {
                     // Keep unparse suspension markers untouched while adding location context to parse errors.
                     if !direction.is_parsing() {
                         e
@@ -454,18 +481,6 @@ pub fn execute_set_variables_core<'a, F: 'a, H: VarStmtHost<'a, F>>(
                         format_variable_stmt_error(schema, e, stmt.source_line, "dfdl:setVariable")
                     }
                 })?
-            } else {
-                DfdlValue::String(stmt.literal_value().map(String::from).unwrap_or_default())
-            }
-        } else if let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()) {
-            host.eval_var_stmt_ast(term.id, ast).map_err(|e| {
-                // Keep unparse suspension markers untouched while adding location context to parse errors.
-                if !direction.is_parsing() {
-                    e
-                } else {
-                    format_variable_stmt_error(schema, e, stmt.source_line, "dfdl:setVariable")
-                }
-            })?
         } else {
             DfdlValue::String(stmt.literal_value().map(String::from).unwrap_or_default())
         };
@@ -594,7 +609,31 @@ pub fn execute_new_variable_instances_core<'a, F: 'a, H: VarStmtHost<'a, F>>(
             {
                 Ok(Some(lit.clone()))
             } else if let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()) {
-                host.eval_var_stmt_ast(term.id, ast).map(Some).map_err(|e| {
+                let needs_doc = entry_opt.is_none_or(|e| e.needs_infoset_doc);
+                host.eval_var_stmt_ast(term.id, ast, needs_doc)
+                    .map(Some)
+                    .map_err(|e| {
+                        if !direction.is_parsing() {
+                            e
+                        } else {
+                            format_variable_stmt_error(
+                                schema,
+                                e,
+                                stmt.source_line,
+                                "dfdl:newVariableInstance",
+                            )
+                        }
+                    })
+            } else {
+                Ok(stmt
+                    .literal_value()
+                    .map(|raw_str| DfdlValue::String(String::from(raw_str))))
+            }
+        } else if let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()) {
+            let needs_doc = entry_opt.is_none_or(|e| e.needs_infoset_doc);
+            host.eval_var_stmt_ast(term.id, ast, needs_doc)
+                .map(Some)
+                .map_err(|e| {
                     if !direction.is_parsing() {
                         e
                     } else {
@@ -606,24 +645,6 @@ pub fn execute_new_variable_instances_core<'a, F: 'a, H: VarStmtHost<'a, F>>(
                         )
                     }
                 })
-            } else {
-                Ok(stmt
-                    .literal_value()
-                    .map(|raw_str| DfdlValue::String(String::from(raw_str))))
-            }
-        } else if let Some(ast) = entry_opt.and_then(|e| e.ast.as_ref()) {
-            host.eval_var_stmt_ast(term.id, ast).map(Some).map_err(|e| {
-                if !direction.is_parsing() {
-                    e
-                } else {
-                    format_variable_stmt_error(
-                        schema,
-                        e,
-                        stmt.source_line,
-                        "dfdl:newVariableInstance",
-                    )
-                }
-            })
         } else {
             Ok(stmt
                 .literal_value()
@@ -680,7 +701,7 @@ pub fn evaluate_dynamic_bo_enc_core(
     term: &SemanticTerm,
     reads_byte_order: bool,
     reencode_fill_byte: bool,
-    mut eval_origin: impl FnMut(ExprOrigin, &ExprAst, &[(String, String)]) -> DFDLResult<String>,
+    mut eval_origin: impl FnMut(ExprOrigin, &ExprAst, bool, &[(String, String)]) -> DFDLResult<String>,
 ) -> DFDLResult<DynamicBoEncResult> {
     let mut result = DynamicBoEncResult::default();
     if !schema.capabilities().has_dynamic_bo_enc_or_unsignaled_utf() {
@@ -694,9 +715,13 @@ pub fn evaluate_dynamic_bo_enc_core(
         .dynamic_props
         .contains(DynamicPropertyKey::Encoding)
     {
-        if let Some(ast) = schema.term_expr_ast(term.id, enc_origin) {
-            let ns = schema.term_origin_namespaces(term.id, enc_origin);
-            Some(eval_origin(enc_origin, ast, ns)?)
+        if let Some(entry) = schema.term_expr_entry(term.id, enc_origin) {
+            if let Some(ast) = entry.ast.as_ref() {
+                let ns = schema.term_origin_namespaces(term.id, enc_origin);
+                Some(eval_origin(enc_origin, ast, entry.needs_infoset_doc, ns)?)
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -705,29 +730,31 @@ pub fn evaluate_dynamic_bo_enc_core(
     };
 
     let bo_origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::ByteOrder);
-    let bo_ast = term
+    let bo_entry = term
         .framing
         .dynamic_props
         .contains(DynamicPropertyKey::ByteOrder)
-        .then(|| schema.term_expr_ast(term.id, bo_origin))
+        .then(|| schema.term_expr_entry(term.id, bo_origin))
         .flatten();
-    let needs_bo =
-        bo_ast.is_some() && (reads_byte_order || term.prefixed_inherits_byte_order(schema));
+    let needs_bo = bo_entry.is_some_and(|e| e.ast.is_some())
+        && (reads_byte_order || term.prefixed_inherits_byte_order(schema));
     if needs_bo {
-        if let Some(ast) = bo_ast {
-            let ns = schema.term_origin_namespaces(term.id, bo_origin);
-            let bo_str = eval_origin(bo_origin, ast, ns)?;
-            let parsed_bo = dfdl_core::properties::parse_byte_order(&bo_str)?;
-            // DFDL §11.3: bigEndian is forbidden when bitOrder is leastSignificantBitFirst.
-            if term.framing.bit_order == BitOrder::LeastSignificantBitFirst
-                && parsed_bo == ByteOrder::BigEndian
-            {
-                return Err(DFDLError::sde_static(
-                    dfdl_types::SdeKind::RuntimeSde,
-                    "Runtime Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
-                ));
+        if let Some(entry) = bo_entry {
+            if let Some(ast) = entry.ast.as_ref() {
+                let ns = schema.term_origin_namespaces(term.id, bo_origin);
+                let bo_str = eval_origin(bo_origin, ast, entry.needs_infoset_doc, ns)?;
+                let parsed_bo = dfdl_core::properties::parse_byte_order(&bo_str)?;
+                // DFDL §11.3: bigEndian is forbidden when bitOrder is leastSignificantBitFirst.
+                if term.framing.bit_order == BitOrder::LeastSignificantBitFirst
+                    && parsed_bo == ByteOrder::BigEndian
+                {
+                    return Err(DFDLError::sde_static(
+                        dfdl_types::SdeKind::RuntimeSde,
+                        "Runtime Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
+                    ));
+                }
+                result.byte_order = Some(parsed_bo);
             }
-            result.byte_order = Some(parsed_bo);
         }
     }
 

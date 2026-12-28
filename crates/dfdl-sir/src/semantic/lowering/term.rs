@@ -13,7 +13,7 @@ use crate::semantic::sequence::OccurrencePlan;
 use crate::semantic::validation::{
     CompiledValidationPlan, StatementFlags, StatementPlan, StatementPlanId,
 };
-use crate::types::{LengthKind, NodeId};
+use crate::types::{LengthKind, LengthUnits, NodeId};
 use dfdl_infoset::DfdlSimpleType;
 
 /// Shared empty `StatementPlan` sentinel returned when `SemanticTerm::statement_plan_id` is `None`.
@@ -78,6 +78,41 @@ impl SemanticTerm {
             self.kind,
             SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. }
         )
+    }
+
+    /// Returns the fixed binary reservation width in bits when this term is a pure binary scalar
+    /// without initiator/terminator framing (`M06`, DFDL 1.0 §12.3.2 & §18.6).
+    #[inline]
+    #[must_use]
+    pub const fn fixed_binary_bit_width(&self) -> Option<usize> {
+        if !self
+            .analysis
+            .static_length_flags
+            .is_fixed_binary_reservable()
+        {
+            return None;
+        }
+        let Some(st) = self.simple_type() else {
+            return None;
+        };
+        match self.framing.length_kind {
+            LengthKind::Explicit => match self.framing.explicit_length {
+                Some(len) => {
+                    let unit_bits = match self.framing.encoding_char_bits {
+                        Some(cb) => cb as usize,
+                        None => self.framing.encoding_unit_bits as usize,
+                    };
+                    Some(match self.framing.length_units {
+                        LengthUnits::Bits => len,
+                        LengthUnits::Bytes => len.saturating_mul(8),
+                        LengthUnits::Characters => len.saturating_mul(unit_bits),
+                    })
+                }
+                None => None,
+            },
+            LengthKind::Implicit => crate::semantic::analysis::implicit_binary_bit_width(st),
+            _ => None,
+        }
     }
 
     /// Returns the [`DfdlSimpleType`] when this term is a simple element.

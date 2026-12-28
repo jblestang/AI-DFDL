@@ -2238,20 +2238,30 @@ impl<'a> ParserEngine<'a> {
                 .dynamic_props
                 .contains(DynamicPropertyKey::TextStandardDecimalSeparator)
         {
-            if let Some(ast) = self.core.schema.term_expr_ast(term.id, dec_sep_origin) {
-                // Dynamic expression overrides static `textStandardDecimalSeparator`.
-                let ns = self
-                    .core
-                    .schema
-                    .term_origin_namespaces(term.id, dec_sep_origin);
-                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
-                Cow::Owned(
-                    dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
-                        "textStandardDecimalSeparator",
-                        &s,
-                        true,
-                    )?,
-                )
+            if let Some(entry) = self.core.schema.term_expr_entry(term.id, dec_sep_origin) {
+                if let Some(ast) = entry.ast.as_ref() {
+                    // Dynamic expression overrides static `textStandardDecimalSeparator`.
+                    let ns = self
+                        .core
+                        .schema
+                        .term_origin_namespaces(term.id, dec_sep_origin);
+                    let s = self.evaluate_ast_at(
+                        ast,
+                        entry.needs_infoset_doc,
+                        builder,
+                        elem_name,
+                        Some(ns),
+                    )?;
+                    Cow::Owned(
+                        dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
+                            "textStandardDecimalSeparator",
+                            &s,
+                            true,
+                        )?,
+                    )
+                } else {
+                    Cow::Borrowed(dec_sep_static)
+                }
             } else {
                 // No dynamic AST: borrow the static separator directly.
                 Cow::Borrowed(dec_sep_static)
@@ -2274,21 +2284,33 @@ impl<'a> ParserEngine<'a> {
                 .dynamic_props
                 .contains(DynamicPropertyKey::TextStandardGroupingSeparator)
         {
-            if let Some(ast) = self.core.schema.term_expr_ast(term.id, grp_sep_origin) {
-                // Dynamic expression overrides static `textStandardGroupingSeparator`.
-                eval_grp_sep_used = true;
-                let ns = self
-                    .core
-                    .schema
-                    .term_origin_namespaces(term.id, grp_sep_origin);
-                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
-                Cow::Owned(
-                    dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
-                        "textStandardGroupingSeparator",
-                        &s,
-                        true,
-                    )?,
-                )
+            if let Some(entry) = self.core.schema.term_expr_entry(term.id, grp_sep_origin) {
+                if let Some(ast) = entry.ast.as_ref() {
+                    // Dynamic expression overrides static `textStandardGroupingSeparator`.
+                    eval_grp_sep_used = true;
+                    let ns = self
+                        .core
+                        .schema
+                        .term_origin_namespaces(term.id, grp_sep_origin);
+                    let s = self.evaluate_ast_at(
+                        ast,
+                        entry.needs_infoset_doc,
+                        builder,
+                        elem_name,
+                        Some(ns),
+                    )?;
+                    Cow::Owned(
+                        dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
+                            "textStandardGroupingSeparator",
+                            &s,
+                            true,
+                        )?,
+                    )
+                } else if grp_sep_static.is_empty() {
+                    Cow::Borrowed(",")
+                } else {
+                    Cow::Borrowed(grp_sep_static)
+                }
             } else if grp_sep_static.is_empty() {
                 // Static grouping separator was unset/empty; default to `","`.
                 Cow::Borrowed(",")
@@ -2315,20 +2337,30 @@ impl<'a> ParserEngine<'a> {
                 .dynamic_props
                 .contains(DynamicPropertyKey::TextStandardExponentRep)
         {
-            if let Some(ast) = self.core.schema.term_expr_ast(term.id, exp_rep_origin) {
-                // Evaluate runtime exponent representation expression in the term's namespace scope.
-                let ns = self
-                    .core
-                    .schema
-                    .term_origin_namespaces(term.id, exp_rep_origin);
-                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
-                Some(
-                    dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
-                        "textStandardExponentRep",
-                        &s,
-                        false,
-                    )?,
-                )
+            if let Some(entry) = self.core.schema.term_expr_entry(term.id, exp_rep_origin) {
+                if let Some(ast) = entry.ast.as_ref() {
+                    // Evaluate runtime exponent representation expression in the term's namespace scope.
+                    let ns = self
+                        .core
+                        .schema
+                        .term_origin_namespaces(term.id, exp_rep_origin);
+                    let s = self.evaluate_ast_at(
+                        ast,
+                        entry.needs_infoset_doc,
+                        builder,
+                        elem_name,
+                        Some(ns),
+                    )?;
+                    Some(
+                        dfdl_core::properties::entities::decode_and_validate_runtime_number_prop(
+                            "textStandardExponentRep",
+                            &s,
+                            false,
+                        )?,
+                    )
+                } else {
+                    None
+                }
             } else {
                 None
             }

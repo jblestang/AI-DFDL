@@ -532,12 +532,10 @@ impl<'a> ParserEngine<'a> {
                         let min_occurs = occurrence.min_occurs;
                         let max_occ_opt = occurrence.max_occurs;
                         // Required scalar (`1..=1`) must still respect its `1` cap even if
-                        // `occursCountKind` defaults to `Parsed`. Non-scalar `Parsed` arrays are
-                        // unbounded during parsing (`usize::MAX`) and checked against `maxOccurs`
-                        // during validation; non-`Parsed` members honor explicit `maxOccurs` (or
-                        // `usize::MAX` for `maxOccurs="unbounded"`).
-                        let is_scalar = min_occurs == 1 && max_occ_opt == Some(1);
-                        let max_occurs = if !is_scalar
+                        // `occursCountKind` defaults to `Parsed`. Non-scalar `Parsed` elements
+                        // (including `maxOccurs = 0` per GFD.240 §16.1) parse speculatively and
+                        // validate bounds afterward; non-`Parsed` members honor explicit `maxOccurs`.
+                        let max_occurs = if !occurrence.is_scalar
                             && occurrence.occurs_count_kind == OccursCountKind::Parsed
                         {
                             usize::MAX
@@ -904,11 +902,10 @@ impl<'a> ParserEngine<'a> {
                     let max_occurs = occurrence.max_occurs;
                     let parsed_cnt = counts.get(idx).copied().unwrap_or(0);
                     if parsed_cnt < min_occurs {
-                        let is_required_scalar = min_occurs == 1 && max_occurs == Some(1);
-                        // For non-scalar `OccursCountKind::Parsed` arrays, `parsed_cnt < min_occurs`
+                        // For non-scalar `OccursCountKind::Parsed` elements, `parsed_cnt < min_occurs`
                         // is a recoverable Validation Error (when validation is enabled) rather than
                         // a Parse Error; scalar or non-`Parsed` shortages fail parsing immediately.
-                        if !is_required_scalar
+                        if !occurrence.is_scalar
                             && occurrence.occurs_count_kind == OccursCountKind::Parsed
                         {
                             // Format `prefix:local` when a namespace prefix exists; otherwise bare local name.

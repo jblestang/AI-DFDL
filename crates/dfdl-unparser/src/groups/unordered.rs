@@ -567,14 +567,11 @@ impl<'a> UnparserEngine<'a> {
                 };
                 let member_id = matched_member.member_id;
                 let member_term = self.core.schema.semantic_term(member_id);
-                // Determine array cardinality and `minOccurs` to drive `dfdl:occursIndex()` and
-                // required-vs-optional separator suppression checks. Optional scalars (`maxOccurs=1`)
-                // are not considered arrays for `occursIndex()`.
-                let is_array = member_term.is_some_and(|m_term| {
-                    m_term.is_element()
-                        && (m_term.max_occurs().is_none()
-                            || m_term.max_occurs().is_some_and(|m| m > 1))
-                });
+                // Read precomputed `OccurrencePlan::is_array` (`maxOccurs > 1` or `unbounded`;
+                // `maxOccurs = 0` is `Prohibited` and not an array) (`M05`).
+                let is_array = member_term
+                    .and_then(|t| t.occurrence())
+                    .is_some_and(|occ| occ.is_array);
                 let min_occurs = member_term
                     .filter(|m_term| m_term.is_element())
                     .map_or(1, |m_term| m_term.min_occurs());
@@ -1041,7 +1038,6 @@ impl<'a> UnparserEngine<'a> {
                 .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC);
             let can_def_complex = self.element_can_default_complex(m_term);
             let min_occ = m_term.min_occurs();
-            let max_occ = m_term.max_occurs();
             let m_hidden = m_term.framing.is_hidden;
             let ock = m_term
                 .occurrence()
@@ -1105,8 +1101,9 @@ impl<'a> UnparserEngine<'a> {
                         None
                     };
                     if let Some(state_opt) = synth_opt {
-                        // Match Phase 1 array definition (`maxOccurs` unbounded or > 1).
-                        let is_arr = max_occ.is_none() || max_occ.is_some_and(|m| m > 1);
+                        // Use precomputed `OccurrencePlan::is_array` (`maxOccurs > 1` or `unbounded`,
+                        // GFD.240 §5.3.1; `maxOccurs = 0` is `Prohibited` and not an array).
+                        let is_arr = m_term.occurrence().is_some_and(|o| o.is_array);
                         let can_suspend = self.core.schema.term_can_suspend_refined(member_id);
                         // Emit each missing occurrence in 0-based slot `occ` (`[cnt..target_min)`).
                         for occ in cnt..target_min {

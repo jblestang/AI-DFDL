@@ -948,6 +948,10 @@ pub struct CompiledExprEntry {
     pub deps: ExprDependencies,
     /// `false` if the raw `{ ... }` expression failed to parse into an AST (degrades analyses to `Unknown`).
     pub parsed: bool,
+    /// `true` when evaluating `ast` requires constructing the active infoset path/document
+    /// (precomputed during lowering from `ExprAst::needs_infoset_doc`, conservatively `true` when
+    /// `!parsed` so runtime never drops required context).
+    pub needs_infoset_doc: bool,
     /// Deferred lowering-time SDE when compilation failed or property syntax was invalid (`SIR-01`).
     ///
     /// Preserves lazy SDE evaluation timing (untaken branches do not fail eagerly during lowering)

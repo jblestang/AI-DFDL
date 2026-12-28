@@ -197,22 +197,25 @@ impl<'a> ParserEngine<'a> {
         }
         // Dynamic delimiter expressions are keyed by `ExprOrigin::DynamicProperty(prop_key)` in SIR.
         let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key);
-        if let Some(ast) = self
-            .core
-            .schema
-            .resolve_term_expr(term.id, origin)?
-            .and_then(|e| e.ast.as_ref())
-        {
-            // Bind the exact XML namespace prefix table captured at schema compile time for this origin.
-            let ns = self.core.schema.term_origin_namespaces(term.id, origin);
-            let evaluated = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
-            // Validate DFDL entity escapes (e.g., `%NL;`, `%WSP*;`, `%%`) on runtime-evaluated values.
-            dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
-                prop_key.as_dfdl_name(),
-                &evaluated,
-            )?;
-            // Treat an empty runtime evaluation result identically to an absent delimiter.
-            return Ok((!evaluated.is_empty()).then_some(evaluated));
+        if let Some(entry) = self.core.schema.resolve_term_expr(term.id, origin)? {
+            if let Some(ast) = entry.ast.as_ref() {
+                // Bind the exact XML namespace prefix table captured at schema compile time for this origin.
+                let ns = self.core.schema.term_origin_namespaces(term.id, origin);
+                let evaluated = self.evaluate_ast_at(
+                    ast,
+                    entry.needs_infoset_doc,
+                    builder,
+                    elem_name,
+                    Some(ns),
+                )?;
+                // Validate DFDL entity escapes (e.g., `%NL;`, `%WSP*;`, `%%`) on runtime-evaluated values.
+                dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
+                    prop_key.as_dfdl_name(),
+                    &evaluated,
+                )?;
+                // Treat an empty runtime evaluation result identically to an absent delimiter.
+                return Ok((!evaluated.is_empty()).then_some(evaluated));
+            }
         }
         // Static path: filter out empty strings so callers only see actionable delimiter patterns.
         Ok(static_raw.filter(|s| !s.is_empty()).map(String::from))

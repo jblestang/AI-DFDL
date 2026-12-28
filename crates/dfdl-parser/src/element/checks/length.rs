@@ -327,8 +327,9 @@ impl<'a> ParserEngine<'a> {
             }
 
             // General XPath expression path: avoid allocating/resolving the full `InfosetPath`
-            // when static AST analysis proves the expression uses only root-independent/var terms.
-            let current_path = if ast.needs_full_current_path() {
+            // when precompiled SIR metadata proves the expression accesses no infoset nodes (`M02`).
+            let len_entry = self.core.schema.term_expr_entry(term.id, len_origin);
+            let current_path = if len_entry.is_none_or(|e| e.needs_infoset_doc) {
                 builder.try_current_path_for_element(elem_name)?
             } else {
                 dfdl_core::types::InfosetPath::root()
@@ -336,7 +337,6 @@ impl<'a> ParserEngine<'a> {
             let len_ns = self.core.schema.term_origin_namespaces(term.id, len_origin);
             let force_general =
                 self.core.fused_telemetry.force_general_exec || self.is_general_expr_eval_forced();
-            let len_entry = self.core.schema.term_expr_entry(term.id, len_origin);
             // Evaluate within an `ExprContext` anchored at `current_path`; `evaluating_length_expr`
             // prevents recursive `dfdl:contentLength` / `dfdl:valueLength` self-queries.
             let val = self.with_expr_context(

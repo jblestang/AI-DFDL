@@ -110,7 +110,6 @@ use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_sir::semantic::{DelimiterKind, SemanticTerm, SemanticTermKind, SequencePlan};
 use dfdl_sir::types::{
     AlignmentKind, NodeId, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
-    SequenceKind,
 };
 
 /// Read-only separator state passed when parsing a non-element sequence member
@@ -823,35 +822,39 @@ impl<'a> ParserEngine<'a> {
         sep_pos: SeparatorPosition,
         outer_delims_len: usize,
     ) -> DFDLResult<Option<usize>> {
-        // Delegate unordered sequences to the permutation/occurrence loop; trailing empty budget is N/A.
-        if seq.kind == SequenceKind::Unordered {
-            self.parse_unordered_sequence(
-                term,
-                seq,
-                builder,
-                crate::element::UnorderedSeqSepOpts {
-                    sep_opt,
-                    sep_pos,
-                    sep_policy: seq.separator_policy,
-                    outer_delims_len,
-                },
-            )?;
-            return Ok(None);
-        }
-        // Delegate ordered sequences with `dfdl:floating="yes"` elements to the floating parser (GFD.240 §14.4).
-        if seq.has_floating_members {
-            self.parse_floating_sequence(
-                term,
-                seq,
-                builder,
-                crate::element::UnorderedSeqSepOpts {
-                    sep_opt,
-                    sep_pos,
-                    sep_policy: seq.separator_policy,
-                    outer_delims_len,
-                },
-            )?;
-            return Ok(None);
+        // Precomputed 1-byte dispatch classification (`M03`, GFD.240 §14.1–§14.4).
+        match seq.execution_kind {
+            dfdl_sir::semantic::SequenceExecutionKind::Unordered
+            | dfdl_sir::semantic::SequenceExecutionKind::AllFloating => {
+                self.parse_unordered_sequence(
+                    term,
+                    seq,
+                    builder,
+                    crate::element::UnorderedSeqSepOpts {
+                        sep_opt,
+                        sep_pos,
+                        sep_policy: seq.separator_policy,
+                        outer_delims_len,
+                    },
+                )?;
+                return Ok(None);
+            }
+            dfdl_sir::semantic::SequenceExecutionKind::MixedFloating => {
+                self.parse_floating_sequence(
+                    term,
+                    seq,
+                    builder,
+                    crate::element::UnorderedSeqSepOpts {
+                        sep_opt,
+                        sep_pos,
+                        sep_policy: seq.separator_policy,
+                        outer_delims_len,
+                    },
+                )?;
+                return Ok(None);
+            }
+            dfdl_sir::semantic::SequenceExecutionKind::EmptyStatements
+            | dfdl_sir::semantic::SequenceExecutionKind::Ordered => {}
         }
         // Attempt the Phase B fused fixed-binary sequence decoder when no separator is present.
         // Fixed-binary sequences have fixed non-zero occurrence counts and never leave trailing empty slots.

@@ -321,16 +321,23 @@ impl<'a> UnparserEngine<'a> {
         if !self.core.fused_telemetry.force_general_exec && !term.framing.has_dynamic_length {
             return Ok(self.eff_explicit_length_const(term));
         }
-        // Prefer a compiled runtime `dfdl:length` expression AST when present on this term.
-        if let Some(ast) = self.core.schema.term_expr_ast(term.id, ExprOrigin::Length) {
-            let schema = self.core.schema;
-            // Build expression context with full infoset path only if the AST requires ancestor/sibling lookup.
-            let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
-            ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, ExprOrigin::Length);
-            // Mark context as evaluating `dfdl:length` so self-referential/valueLength guards apply.
-            ctx = ctx.with_evaluating_length_expr(true);
-            let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
-            return dfdl_kernel::shared::coercion::coerce_length_expr_value(&val).map(Some);
+        // Prefer a compiled runtime `dfdl:length` expression entry when present on this term.
+        if let Some(entry) = self
+            .core
+            .schema
+            .term_expr_entry(term.id, ExprOrigin::Length)
+        {
+            if let Some(ast) = entry.ast.as_ref() {
+                let schema = self.core.schema;
+                // Build expression context with full infoset path only when SIR requires it (`M02`).
+                let mut ctx = self.try_make_expr_context_opt(entry.needs_infoset_doc)?;
+                ctx.in_scope_namespaces =
+                    schema.term_origin_namespaces(term.id, ExprOrigin::Length);
+                // Mark context as evaluating `dfdl:length` so self-referential/valueLength guards apply.
+                ctx = ctx.with_evaluating_length_expr(true);
+                let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
+                return dfdl_kernel::shared::coercion::coerce_length_expr_value(&val).map(Some);
+            }
         }
         // Fall back to the pre-resolved static constant length when `dfdl:length` is literal.
         Ok(self.eff_explicit_length_const(term))

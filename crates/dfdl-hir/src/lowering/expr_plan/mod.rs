@@ -540,6 +540,9 @@ pub fn lower_expr_and_suspension_plans_with_options(
             let source_line = term
                 .properties
                 .binding_source_line(dfdl_core::expr::PropertyKey::OutputValueCalc);
+            let needs_infoset_doc = ast_opt
+                .as_ref()
+                .map_or(!parsed, dfdl_core::expr::ExprAst::needs_infoset_doc);
             // Record entry in unified inventory and wire O(1) handles onto `TermExprPlan`.
             expr_inventory.push(CompiledExprEntry {
                 id: eid,
@@ -549,6 +552,7 @@ pub fn lower_expr_and_suspension_plans_with_options(
                 bound_op,
                 deps: deps.clone(),
                 parsed,
+                needs_infoset_doc,
                 deferred_error: ovc_deferred_err.map(alloc::boxed::Box::new),
                 ns_env: ns_override,
                 source_line,
@@ -682,6 +686,9 @@ pub fn lower_expr_and_suspension_plans_with_options(
                 .as_deref()
                 .and_then(|e| e.set_variable_lines.get(sv_idx).copied().flatten())
                 .and_then(|l| u32::try_from(l).ok());
+            let needs_infoset_doc = entry_ast
+                .as_ref()
+                .map_or(!parsed, dfdl_core::expr::ExprAst::needs_infoset_doc);
             // Append `setVariable` entry and preserve 1:1 index alignment in `ep.set_var_deps`.
             expr_inventory.push(CompiledExprEntry {
                 id: eid,
@@ -691,6 +698,7 @@ pub fn lower_expr_and_suspension_plans_with_options(
                 bound_op,
                 deps: deps.clone(),
                 parsed,
+                needs_infoset_doc,
                 deferred_error: sv_deferred_err.map(alloc::boxed::Box::new),
                 ns_env: None,
                 source_line,
@@ -833,6 +841,9 @@ pub fn lower_expr_and_suspension_plans_with_options(
                         .and_then(|l| u32::try_from(l).ok()),
                     _ => None,
                 });
+            let needs_infoset_doc = ast_opt
+                .as_ref()
+                .map_or(!parsed, dfdl_core::expr::ExprAst::needs_infoset_doc);
             // Register expression entry and bind both `expr_ids` and any O(1) handle on `TermExprPlan`.
             expr_inventory.push(CompiledExprEntry {
                 id: eid,
@@ -842,6 +853,7 @@ pub fn lower_expr_and_suspension_plans_with_options(
                 bound_op,
                 deps,
                 parsed,
+                needs_infoset_doc,
                 deferred_error: deferred_error.map(alloc::boxed::Box::new),
                 ns_env: ns_override,
                 source_line,

@@ -735,11 +735,12 @@ impl<'a> ParserEngine<'a> {
                 // Evaluate the compiled `dfdl:occursCount` AST against the infoset, using a zero-alloc
                 // slot-lookup fast path for simple unpredicated path expressions when allowed.
                 let eval_ast_fn = |ast: &dfdl_core::expr::ast::ExprAst,
+                                   needs_infoset_doc: bool,
                                    this: &mut Self|
                  -> DFDLResult<usize> {
-                    // Build the full current element path only when the expression contains
-                    // relative path steps (`needs_full_current_path`); strip any QName prefix.
-                    let current_path = if ast.needs_full_current_path() {
+                    // Build the full current element path only when precompiled SIR flags
+                    // infoset access (`M02`); strip any QName prefix.
+                    let current_path = if needs_infoset_doc {
                         let mut path = builder.try_current_path()?;
                         let clean_name = term
                             .name
@@ -871,13 +872,16 @@ impl<'a> ParserEngine<'a> {
                         return Ok(v);
                     }
                 }
-                if let Some(ast) = self
+                if let Some(entry) = self
                     .core
                     .schema
-                    .term_expr_ast(term.id, dfdl_sir::semantic::ExprOrigin::OccursCount)
+                    .term_expr_entry(term.id, dfdl_sir::semantic::ExprOrigin::OccursCount)
                 {
-                    eval_ast_fn(ast, self)
-                } else if let Some(v) = self
+                    if let Some(ast) = entry.ast.as_ref() {
+                        return eval_ast_fn(ast, entry.needs_infoset_doc, self);
+                    }
+                }
+                if let Some(v) = self
                     .require_occurrence_plan(term.id)
                     .ok()
                     .and_then(|occ| occ.occurs_count_constant)
@@ -942,7 +946,7 @@ impl<'a> ParserEngine<'a> {
     /// * `has_ivc` - `true` when the element carries `dfdl:inputValueCalc`.
     /// * `builder` - Infoset builder receiving computed or empty element nodes.
     /// * `max_occurs` - Pre-resolved occurrence ceiling (used directly when `Expression`).
-    /// * `is_array` - `true` when `term` is an array (`maxOccurs != Some(1)`).
+    /// * `is_array` - `true` when `term` is an array (`maxOccurs > 1` or `unbounded`, GFD.240 §5.3.1).
     ///
     /// # Returns
     ///
@@ -2118,13 +2122,13 @@ impl<'a> ParserEngine<'a> {
                 "Parse Error: Empty trailing optional element with trailingEmptyStrict separatorSuppressionPolicy",
             ));
         }
-        // Under `AnyEmpty`, if an optional non-array first member is absent before a following
+        // Under `AnyEmpty`, if an optional scalar (`0..1`) first member is absent before a following
         // sibling member, roll back to `pre_elem_cp` and consume the leading separator so the next
         // sibling parses cleanly without seeing a dangling separator.
         if leading_infix_empty
             && state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::AnyEmpty
             && !state.sep_ctx.is_last_member
-            && !state.occ.is_array
+            && state.occ.cardinality == dfdl_sir::semantic::CardinalityKind::OptionalScalar
             && state.count == 0
         {
             self.rollback_checkpoint(
@@ -2284,13 +2288,15 @@ impl<'a> ParserEngine<'a> {
             return Err(e);
         }
         if state.count >= state.min_occurs {
-            // Optional scalar (`minOccurs=0`, `!is_array`) with `Never` policy still requires its
-            // separator slot:
+            // Optional scalar (`0..1`, NOT `Prohibited` `0..0`) with `Never` policy still requires
+            // its separator slot:
             // - If `slot_requires_sep` holds (e.g., prefix/postfix or non-first infix) and no
             //   separator was consumed, fail immediately.
             // - If an `Implicit` `Never`-policy sequence has a non-empty separator and this element
             //   is not the trailing infix member, verify the separator literal sits ahead.
-            if state.count == 0 && state.term.min_occurs() == 0 && !state.occ.is_array {
+            if state.count == 0
+                && state.occ.cardinality == dfdl_sir::semantic::CardinalityKind::OptionalScalar
+            {
                 if self.slot_requires_sep(state) && !attempt.sep_consumed {
                     let qname = self
                         .core
@@ -2599,14 +2605,8 @@ fn collect_enclosing_choice_expected_elements(
 pub(crate) fn stop_value_allows_es(
     stop_plan_opt: Option<&dfdl_sir::semantic::StopValuePlan>,
 ) -> bool {
-    let Some(stop_plan) = stop_plan_opt else {
-        return false;
-    };
-    // Any precompiled alternative matching `%ES;` or decoding to "" allows EOF empty stop (`SIR-02`).
-    stop_plan
-        .alternatives
-        .iter()
-        .any(|alt| alt.is_es || alt.decoded_text.is_empty())
+    // O(1) read of precomputed `StopValuePlan::allows_empty_string` (`M14`).
+    stop_plan_opt.is_some_and(|stop_plan| stop_plan.allows_empty_string)
 }
 
 /// Checks whether a parsed infoset element matches any whitespace-separated token in

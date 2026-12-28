@@ -586,7 +586,13 @@ impl<'a> ParserEngine<'a> {
                 "Internal SIR invariant error: missing precompiled escape-scheme expression AST",
             ));
         };
-        let evaluated = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
+        let evaluated = self.evaluate_ast_at(
+            ast,
+            entry_opt.is_none_or(|e| e.needs_infoset_doc),
+            builder,
+            elem_name,
+            Some(ns),
+        )?;
         // Validate DFDL entity syntax produced by the expression and decode character entities
         // (e.g., `%SP;`, `%NL;`, `%#x0A;`) before checking character count.
         dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(

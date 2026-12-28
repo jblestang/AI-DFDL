@@ -177,6 +177,7 @@ fn test_aud_m02_release_verify_self_invariants_catches_corruption() {
             }),
             deps: ExprDependencies::default(),
             parsed: true,
+            needs_infoset_doc: false,
             deferred_error: None,
             ns_env: None,
             source_line: None,

@@ -658,8 +658,9 @@ impl<'a> dfdl_kernel::shared::runtime::VarStmtHost<'a, dfdl_expression::Function
         &mut self,
         _term_id: dfdl_sir::types::NodeId,
         ast: &dfdl_core::expr::ExprAst,
+        needs_infoset_doc: bool,
     ) -> DFDLResult<DfdlValue> {
-        let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
+        let mut ctx = self.try_make_expr_context_opt(needs_infoset_doc)?;
         dfdl_expression::eval_expr(ast, &mut ctx)
     }
 }

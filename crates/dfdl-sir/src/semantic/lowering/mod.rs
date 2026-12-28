@@ -181,6 +181,9 @@ impl SchemaCapabilities {
     pub const DIRECT_ARENA_PARSE: Self = Self(1 << 3);
     /// Schema is statically eligible for zero-allocation direct unparsing from `InfosetArena`.
     pub const DIRECT_ARENA_UNPARSE: Self = Self(1 << 4);
+    /// Schema requires a full `InfosetBuilder` tree during general sink-based parsing
+    /// (non-empty `expr_inventory` or at least one `dfdl:occursStopValue` plan).
+    pub const NEEDS_INFOSET_TREE: Self = Self(1 << 5);
 
     /// Returns `true` when at least one term in the schema belongs to a hidden group.
     ///
@@ -227,6 +230,22 @@ impl SchemaCapabilities {
     #[must_use]
     pub const fn supports_direct_arena_unparse(self) -> bool {
         (self.0 & Self::DIRECT_ARENA_UNPARSE.0) != 0
+    }
+
+    /// Returns `true` when general sink-based parsing must materialize an `InfosetBuilder` tree.
+    #[inline]
+    #[must_use]
+    pub const fn needs_infoset_tree(self) -> bool {
+        (self.0 & Self::NEEDS_INFOSET_TREE.0) != 0
+    }
+
+    /// Returns a copy of `self` with `NEEDS_INFOSET_TREE` (bit 5) updated.
+    #[inline]
+    #[must_use]
+    pub const fn with_needs_infoset_tree(self, needs: bool) -> Self {
+        let cleared = self.0 & !Self::NEEDS_INFOSET_TREE.0;
+        let bit = if needs { Self::NEEDS_INFOSET_TREE.0 } else { 0 };
+        Self(cleared | bit)
     }
 
     /// Returns a copy of `self` with `DIRECT_ARENA_PARSE` (bit 3) and `DIRECT_ARENA_UNPARSE` (bit 4) updated.

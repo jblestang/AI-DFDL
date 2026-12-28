@@ -636,6 +636,8 @@ impl Eq for StopValueAlt {}
 pub struct StopValuePlan {
     /// Pre-split, pre-decoded, pre-coerced stop-value alternatives in schema declaration order.
     pub alternatives: Box<[StopValueAlt]>,
+    /// Precomputed `true` when at least one alternative is `%ES;` or decodes to `""` (`M14`).
+    pub allows_empty_string: bool,
 }
 
 /// Compact operational framing metadata for rare runtime features (`lengthKind="pattern"`,

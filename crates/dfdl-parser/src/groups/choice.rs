@@ -531,18 +531,33 @@ impl<'a> ParserEngine<'a> {
         dispatch_ast: Option<&'a dfdl_core::expr::ast::ExprAst>,
         builder: &mut dyn ParseInfosetSink,
     ) -> DFDLResult<dfdl_sir::NodeId> {
-        let Some(ast) = dispatch_ast.or(self
-            .core
-            .schema
-            .resolve_term_expr(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey)?
-            .and_then(|e| e.ast.as_ref()))
-        else {
-            return Err(DFDLError::sde_static(
-                dfdl_core::SdeKind::ExpressionSyntax,
-                "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
-            ));
+        let (ast, needs_infoset_doc) = if let Some(ast) = dispatch_ast {
+            let needs_doc = self
+                .core
+                .schema
+                .term_expr_entry(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey)
+                .is_none_or(|e| e.needs_infoset_doc);
+            (ast, needs_doc)
+        } else {
+            let Some(entry) = self
+                .core
+                .schema
+                .resolve_term_expr(term.id, dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey)?
+            else {
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::ExpressionSyntax,
+                    "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
+                ));
+            };
+            let Some(ast) = entry.ast.as_ref() else {
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::ExpressionSyntax,
+                    "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
+                ));
+            };
+            (ast, entry.needs_infoset_doc)
         };
-        let current_path = if ast.needs_infoset_doc() {
+        let current_path = if needs_infoset_doc {
             builder.try_current_path()?
         } else {
             dfdl_core::types::InfosetPath::root()

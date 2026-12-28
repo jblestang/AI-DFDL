@@ -404,6 +404,7 @@ fn sir_gate_06_incomplete_sir_rejected_by_verify_self_invariants() {
             bound_op: None,
             deps: ExprDependencies::default(),
             parsed: false,
+            needs_infoset_doc: true,
             deferred_error: None,
             ns_env: None,
             source_line: None,
@@ -515,6 +516,7 @@ fn sir_gate_06_incomplete_sir_rejected_by_verify_self_invariants() {
                     decoded_text: Box::from("BAD"),
                     typed_value: None,
                 }]),
+                allows_empty_string: true,
             })),
             ..Default::default()
         };
@@ -2623,4 +2625,1988 @@ fn r10_t5_pad_entity_literal_and_raw_byte_roundtrip() {
     roundtrip(" ", b"ab  ");
     roundtrip("%SP;", b"ab  ");
     roundtrip("%#r00;", b"ab\x00\x00");
+}
+
+/// `SIR-GATE-12` (`M01`): `schema_needs_tree_builder_for_sink` reads precomputed
+/// `SchemaCapabilities::NEEDS_INFOSET_TREE` in O(1) without scanning `terms_iter()`.
+#[test]
+fn sir_gate_12_schema_needs_tree_builder_precomputed() {
+    use dfdl_parser::schema_needs_tree_builder_for_sink;
+    use dfdl_sir::semantic::SchemaCapabilities;
+
+    let parser_lib = fs::read_to_string(workspace_root().join("crates/dfdl-parser/src/lib.rs"))
+        .expect("read dfdl-parser/src/lib.rs");
+    let fn_start = parser_lib
+        .find("pub fn schema_needs_tree_builder_for_sink")
+        .expect("schema_needs_tree_builder_for_sink fn");
+    let fn_body = &parser_lib[fn_start..(fn_start + 300).min(parser_lib.len())];
+    assert!(
+        !fn_body.contains("terms_iter"),
+        "schema_needs_tree_builder_for_sink must not scan terms_iter() at runtime"
+    );
+
+    // Expression-free schema without `occursStopValue` needs no tree builder.
+    let mut sb_plain = SchemaBuilder::new();
+    let p_id = sb_plain
+        .add_term_with_props(
+            QName::local("x"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("x"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    sb_plain.set_root(p_id);
+    let plain_sir = sb_plain.build_semantic().expect("plain sir");
+    assert!(!plain_sir.capabilities().needs_infoset_tree());
+    assert!(!schema_needs_tree_builder_for_sink(&plain_sir));
+    assert!(plain_sir.verify_self_invariants().is_ok());
+
+    // Schema with an expression requires the tree builder and invariant rejects cleared bit.
+    let mut sb_expr = SchemaBuilder::new();
+    let e_id = sb_expr
+        .add_term_with_props(
+            QName::local("v"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("v"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                input_value_calc_prop: Some(DfdlProp::Expression(Box::new(
+                    dfdl_hir::DfdlPropExpr {
+                        raw: String::from("{ 42 }"),
+                        ast: dfdl_core::expr::parse_expr("42").unwrap(),
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    sb_expr.set_root(e_id);
+    let mut expr_sir = sb_expr.build_semantic().expect("expr sir");
+    assert!(expr_sir.capabilities().needs_infoset_tree());
+    assert!(schema_needs_tree_builder_for_sink(&expr_sir));
+    expr_sir.set_capabilities_for_test(SchemaCapabilities::from_flags(false, false, false));
+    assert_eq!(
+        expr_sir.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+
+    // Schema with `occursStopValue` (no expressions) requires the tree builder.
+    let mut sb_stop = SchemaBuilder::new();
+    let mut stop_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Delimited,
+        occurs_count_kind: OccursCountKind::StopValue,
+        ..Default::default()
+    };
+    stop_props.ext_mut().occurs_stop_value = Some(String::from("END %ES;"));
+    let s_id = sb_stop
+        .add_term_with_props(
+            QName::local("item"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("item"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 0,
+                max_occurs: None,
+                is_nillable: false,
+                default_value: None,
+            }),
+            stop_props,
+        )
+        .unwrap();
+    sb_stop.set_root(s_id);
+    let stop_sir = sb_stop.build_semantic().expect("stop sir");
+    assert!(stop_sir.capabilities().needs_infoset_tree());
+    assert!(schema_needs_tree_builder_for_sink(&stop_sir));
+    assert!(stop_sir.verify_self_invariants().is_ok());
+}
+
+/// `SIR-GATE-13` (`M02`): Zero `.needs_infoset_doc()` / `.needs_full_current_path()` calls
+/// remain in parser/unparser production code, and precomputed `CompiledExprEntry::needs_infoset_doc`
+/// matches AST semantics and is checked by `verify_self_invariants()`.
+#[test]
+fn sir_gate_13_expr_context_needs_infoset_doc_compiled() {
+    let hits = scan_prod_sources(
+        &["crates/dfdl-parser/src", "crates/dfdl-unparser/src"],
+        &[".needs_infoset_doc()", ".needs_full_current_path()"],
+    );
+    assert!(
+        hits.is_empty(),
+        "Found forbidden runtime AST context-predicate calls in engine prod code:\n{}",
+        hits.join("\n")
+    );
+
+    let mut sb = SchemaBuilder::new();
+    let lit_id = sb
+        .add_term_with_props(
+            QName::local("lit"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("lit"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                input_value_calc_prop: Some(DfdlProp::Expression(Box::new(
+                    dfdl_hir::DfdlPropExpr {
+                        raw: String::from("{ 7 }"),
+                        ast: dfdl_core::expr::parse_expr("7").unwrap(),
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let rel_id = sb
+        .add_term_with_props(
+            QName::local("rel"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("rel"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                input_value_calc_prop: Some(DfdlProp::Expression(Box::new(
+                    dfdl_hir::DfdlPropExpr {
+                        raw: String::from("{ ../lit + 1 }"),
+                        ast: dfdl_core::expr::parse_expr("../lit + 1").unwrap(),
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let seq_id = sb
+        .add_term(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![lit_id, rel_id],
+            }),
+        )
+        .unwrap();
+    let root_id = sb
+        .add_term(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    sb.set_root(root_id);
+    let mut sir = sb.build_semantic().expect("m02 sir");
+    assert!(sir.verify_self_invariants().is_ok());
+
+    let lit_entry = sir
+        .term_expr_entry(lit_id, ExprOrigin::InputValueCalc)
+        .expect("lit entry");
+    assert!(!lit_entry.needs_infoset_doc);
+    let rel_entry = sir
+        .term_expr_entry(rel_id, ExprOrigin::InputValueCalc)
+        .expect("rel entry");
+    assert!(rel_entry.needs_infoset_doc);
+
+    // Clearing `needs_infoset_doc` on a relative-path expression must fail `verify_self_invariants`.
+    sir.mutate_expr_inventory_for_test(|inv| {
+        for e in inv.iter_mut() {
+            if e.owner == rel_id && e.origin == ExprOrigin::InputValueCalc {
+                e.needs_infoset_doc = false;
+            }
+        }
+    });
+    assert_eq!(
+        sir.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+}
+
+/// `SIR-GATE-14` (`M03`, `M05`, `M14`): Verifies `SequenceExecutionKind`, `CardinalityKind`
+/// (including `maxOccurs = 0` -> `Prohibited` / `is_array == false`), and
+/// `StopValuePlan::allows_empty_string` lowering and invariant checks.
+#[test]
+fn sir_gate_14_sequence_execution_kind_occurrence_cardinality_and_stop_value_es() {
+    use dfdl_sir::semantic::{CardinalityKind, SemanticTermKind, SequenceExecutionKind};
+    use dfdl_sir::types::SequenceKind;
+
+    // 1. All 6 CardinalityKind variants.
+    assert_eq!(
+        CardinalityKind::from_bounds(0, Some(0)),
+        CardinalityKind::Prohibited
+    );
+    assert!(!CardinalityKind::Prohibited.is_array());
+    assert!(!CardinalityKind::Prohibited.is_scalar());
+    assert!(CardinalityKind::Prohibited.is_prohibited());
+    assert_eq!(
+        CardinalityKind::from_bounds(1, Some(1)),
+        CardinalityKind::RequiredScalar
+    );
+    assert!(CardinalityKind::RequiredScalar.is_scalar());
+    assert_eq!(
+        CardinalityKind::from_bounds(0, Some(1)),
+        CardinalityKind::OptionalScalar
+    );
+    assert_eq!(
+        CardinalityKind::from_bounds(3, Some(3)),
+        CardinalityKind::FixedArray
+    );
+    assert!(CardinalityKind::FixedArray.is_array());
+    assert_eq!(
+        CardinalityKind::from_bounds(1, Some(4)),
+        CardinalityKind::BoundedArray
+    );
+    assert!(CardinalityKind::BoundedArray.is_array());
+    assert_eq!(
+        CardinalityKind::from_bounds(0, None),
+        CardinalityKind::UnboundedArray
+    );
+    assert!(CardinalityKind::UnboundedArray.is_array());
+
+    // 2. All 5 SequenceExecutionKind variants + maxOccurs=0 parse/unparse parity.
+    let mut sb = SchemaBuilder::new();
+    let empty_seq = sb
+        .add_term(
+            QName::local("empty_seq"),
+            TermKind::Sequence(CompiledSequence { members: vec![] }),
+        )
+        .unwrap();
+    let unord_seq = sb
+        .add_term_with_props(
+            QName::local("unord_seq"),
+            TermKind::Sequence(CompiledSequence { members: vec![] }),
+            ResolvedProperties {
+                sequence_kind: SequenceKind::Unordered,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let prohibited_elem = sb
+        .add_term_with_props(
+            QName::local("forbid"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("forbid"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 0,
+                max_occurs: Some(0),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut float_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Delimited,
+        occurs_count_kind: OccursCountKind::StopValue,
+        ..Default::default()
+    };
+    float_props.ext_mut().is_floating = true;
+    float_props.ext_mut().occurs_stop_value = Some(String::from("STOP"));
+    let f1 = sb
+        .add_term_with_props(
+            QName::local("f1"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("f1"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 0,
+                max_occurs: None,
+                is_nillable: false,
+                default_value: None,
+            }),
+            float_props,
+        )
+        .unwrap();
+    let anchor = sb
+        .add_term_with_props(
+            QName::local("anchor"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("anchor"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let all_float_seq = sb
+        .add_term(
+            QName::local("all_float_seq"),
+            TermKind::Sequence(CompiledSequence { members: vec![f1] }),
+        )
+        .unwrap();
+    let mixed_float_seq = sb
+        .add_term(
+            QName::local("mixed_float_seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![f1, anchor],
+            }),
+        )
+        .unwrap();
+    let ord_seq = sb
+        .add_term(
+            QName::local("ord_seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![
+                    prohibited_elem,
+                    empty_seq,
+                    unord_seq,
+                    all_float_seq,
+                    mixed_float_seq,
+                ],
+            }),
+        )
+        .unwrap();
+    let root_id = sb
+        .add_term(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(ord_seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    sb.set_root(root_id);
+    let sir = sb.build_semantic().expect("s14 sir");
+    assert!(sir.verify_self_invariants().is_ok());
+
+    let seq_kind = |id: NodeId| match &sir.semantic_term(id).unwrap().kind {
+        SemanticTermKind::Sequence(s) => s.execution_kind,
+        other => panic!("expected sequence, got {other:?}"),
+    };
+    assert_eq!(seq_kind(empty_seq), SequenceExecutionKind::EmptyStatements);
+    assert_eq!(seq_kind(unord_seq), SequenceExecutionKind::Unordered);
+    assert_eq!(seq_kind(all_float_seq), SequenceExecutionKind::AllFloating);
+    assert_eq!(
+        seq_kind(mixed_float_seq),
+        SequenceExecutionKind::MixedFloating
+    );
+    assert_eq!(seq_kind(ord_seq), SequenceExecutionKind::Ordered);
+
+    let occ = sir
+        .semantic_term(prohibited_elem)
+        .unwrap()
+        .occurrence()
+        .unwrap();
+    assert_eq!(occ.cardinality, CardinalityKind::Prohibited);
+    assert!(!occ.is_array);
+    assert!(!occ.is_scalar);
+
+    let stop_plan = sir
+        .semantic_term(f1)
+        .unwrap()
+        .extended_framing(&sir)
+        .unwrap()
+        .occurs_stop_value_plan
+        .as_deref()
+        .unwrap();
+    assert!(!stop_plan.allows_empty_string);
+
+    // 3. `allows_empty_string == true` for `%ES;` stop value.
+    let mut sb_es = SchemaBuilder::new();
+    let mut es_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Delimited,
+        occurs_count_kind: OccursCountKind::StopValue,
+        ..Default::default()
+    };
+    es_props.ext_mut().occurs_stop_value = Some(String::from("%ES;"));
+    let es_id = sb_es
+        .add_term_with_props(
+            QName::local("es"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("es"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 0,
+                max_occurs: None,
+                is_nillable: false,
+                default_value: None,
+            }),
+            es_props,
+        )
+        .unwrap();
+    sb_es.set_root(es_id);
+    let es_sir = sb_es.build_semantic().expect("es stop sir");
+    assert!(es_sir.verify_self_invariants().is_ok());
+    assert!(
+        es_sir
+            .semantic_term(es_id)
+            .unwrap()
+            .extended_framing(&es_sir)
+            .unwrap()
+            .occurs_stop_value_plan
+            .as_deref()
+            .unwrap()
+            .allows_empty_string
+    );
+
+    // 4. Executable parse + unparse parity for `maxOccurs = 0` (`Prohibited`) alongside a sibling
+    //    in both ordered and unordered sequences, plus executable `AllFloating` vs `MixedFloating`.
+    {
+        use dfdl_core::infoset::state::ElementState;
+        use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
+        use dfdl_core::infoset::DfdlValue;
+        use dfdl_core::io::{BitWriter, VecByteSink};
+
+        for seq_k in [SequenceKind::Ordered, SequenceKind::Unordered] {
+            let mut sb_p = SchemaBuilder::new();
+            let forbid = sb_p
+                .add_term_with_props(
+                    QName::local("forbid"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("forbid"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                        min_occurs: 0,
+                        max_occurs: Some(0),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        representation: Representation::Binary,
+                        length_kind: LengthKind::Implicit,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let val = sb_p
+                .add_term_with_props(
+                    QName::local("val"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("val"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        representation: Representation::Binary,
+                        length_kind: LengthKind::Implicit,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let seq = sb_p
+                .add_term_with_props(
+                    QName::local("seq"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: vec![forbid, val],
+                    }),
+                    ResolvedProperties {
+                        sequence_kind: seq_k,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let root = sb_p
+                .add_term(
+                    QName::local("root"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("root"),
+                        type_ir: CompiledType::Complex(seq),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            sb_p.set_root(root);
+            let p_sir = sb_p.build_semantic().expect("prohibited sibling sir");
+            assert!(p_sir.verify_self_invariants().is_ok());
+
+            let forbid_occ = p_sir.semantic_term(forbid).unwrap().occurrence().unwrap();
+            assert_eq!(forbid_occ.cardinality, CardinalityKind::Prohibited);
+            assert!(!forbid_occ.is_array);
+
+            // Parse `[0x2A]` -> only `val = 42` emitted, 0 occurrences of `forbid`.
+            let mut r = BitReader::new(
+                SliceByteSource::new(&[0x2Au8]),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let parsed = ParserEngine::new(&p_sir, &mut r)
+                .parse_document()
+                .expect("prohibited sibling parse");
+            let children = &parsed.root.as_ref().unwrap().children;
+            assert_eq!(children.len(), 1, "seq_kind={seq_k:?}");
+            let InfosetNode::Element(ref c0) = children[0];
+            assert_eq!(c0.name.local_name, "val");
+            assert!(matches!(
+                c0.state,
+                ElementState::Value(DfdlValue::UnsignedByte(0x2A))
+            ));
+
+            // Unparse `{ root: { val: 42 } }` -> emits `[0x2A]` (0 bytes for `forbid`).
+            let mut root_el = InfosetElement::complex(QName::local("root"));
+            root_el
+                .children
+                .push(InfosetNode::Element(InfosetElement::simple(
+                    QName::local("val"),
+                    ElementState::Value(DfdlValue::UnsignedByte(0x2A)),
+                )));
+            let doc = InfosetDocument::with_root(root_el);
+            let mut w = BitWriter::new(
+                VecByteSink::new(),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            dfdl_unparser::UnparserEngine::new(&p_sir, &mut w)
+                .unparse_document(&doc)
+                .expect("prohibited sibling unparse");
+            w.flush().expect("flush");
+            assert_eq!(w.into_sink().into_vec(), vec![0x2Au8]);
+        }
+
+        // Executable `AllFloating` vs `MixedFloating` sequence parse.
+        let build_float_seq_sir = |with_anchor: bool| {
+            let mut sb_f = SchemaBuilder::new();
+            let mut fp = ResolvedProperties {
+                representation: Representation::Text,
+                length_kind: LengthKind::Delimited,
+                occurs_count_kind: OccursCountKind::Parsed,
+                initiator_prop: Some(DfdlProp::Constant(String::from("F:"))),
+                ..Default::default()
+            };
+            fp.ext_mut().is_floating = true;
+            let f_el = sb_f
+                .add_term_with_props(
+                    QName::local("f"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("f"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                        min_occurs: 0,
+                        max_occurs: None,
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    fp,
+                )
+                .unwrap();
+            let mut members = vec![f_el];
+            if with_anchor {
+                let a_el = sb_f
+                    .add_term_with_props(
+                        QName::local("a"),
+                        TermKind::Element(CompiledElement {
+                            name: QName::local("a"),
+                            type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                            min_occurs: 1,
+                            max_occurs: Some(1),
+                            is_nillable: false,
+                            default_value: None,
+                        }),
+                        ResolvedProperties {
+                            representation: Representation::Text,
+                            length_kind: LengthKind::Delimited,
+                            initiator_prop: Some(DfdlProp::Constant(String::from("A:"))),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                members.push(a_el);
+            }
+            let seq = sb_f
+                .add_term_with_props(
+                    QName::local("seq"),
+                    TermKind::Sequence(CompiledSequence { members }),
+                    ResolvedProperties {
+                        representation: Representation::Text,
+                        separator_prop: Some(DfdlProp::Constant(String::from(","))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let root = sb_f
+                .add_term(
+                    QName::local("root"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("root"),
+                        type_ir: CompiledType::Complex(seq),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            sb_f.set_root(root);
+            (sb_f.build_semantic().expect("float exec sir"), seq)
+        };
+
+        let (all_f_sir, all_f_seq) = build_float_seq_sir(false);
+        assert!(all_f_sir.verify_self_invariants().is_ok());
+        assert_eq!(
+            match &all_f_sir.semantic_term(all_f_seq).unwrap().kind {
+                SemanticTermKind::Sequence(s) => s.execution_kind,
+                _ => panic!("expected sequence"),
+            },
+            SequenceExecutionKind::AllFloating
+        );
+        let mut r_all = BitReader::new(
+            SliceByteSource::new(b"F:x,F:y"),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc_all = ParserEngine::new(&all_f_sir, &mut r_all)
+            .parse_document()
+            .expect("all floating parse");
+        assert_eq!(doc_all.root.as_ref().unwrap().children.len(), 2);
+
+        let (mix_f_sir, mix_f_seq) = build_float_seq_sir(true);
+        assert!(mix_f_sir.verify_self_invariants().is_ok());
+        assert_eq!(
+            match &mix_f_sir.semantic_term(mix_f_seq).unwrap().kind {
+                SemanticTermKind::Sequence(s) => s.execution_kind,
+                _ => panic!("expected sequence"),
+            },
+            SequenceExecutionKind::MixedFloating
+        );
+        let mut r_mix = BitReader::new(
+            SliceByteSource::new(b"F:x,A:z,F:y"),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc_mix = ParserEngine::new(&mix_f_sir, &mut r_mix)
+            .parse_document()
+            .expect("mixed floating parse");
+        let names: Vec<&str> = doc_mix
+            .root
+            .as_ref()
+            .unwrap()
+            .children
+            .iter()
+            .map(|InfosetNode::Element(c)| c.name.local_name.as_str())
+            .collect();
+        // Canonical schema order places floating `f` occurrences before anchored `a`.
+        assert_eq!(names, vec!["f", "f", "a"]);
+    }
+}
+
+/// `SIR-GATE-14b` (`M05` normative matrix, OGF GFD.240 §5.3.1 & §16.1):
+/// Exhaustively verifies declared `CardinalityKind` vs. `occursCountKind` acquisition and
+/// validation semantics (`fixed`, `implicit`, `parsed`, `expression`), `dfdl:occursIndex()`
+/// inheritance/indexing, ordered & unordered sequences, parse & unparse, and infix separator
+/// behavior (`anyEmpty` & `never`).
+#[test]
+fn sir_gate_14_m05_cardinality_and_occurs_count_kind_normative_matrix() {
+    use dfdl_core::infoset::state::ElementState;
+    use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
+    use dfdl_core::infoset::DfdlValue;
+    use dfdl_core::io::{BitWriter, VecByteSink};
+    use dfdl_core::kernel::ValidationMode;
+    use dfdl_sir::semantic::CardinalityKind;
+    use dfdl_sir::types::{
+        FailureType, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind, TestKind,
+    };
+
+    let parse_with_mode =
+        |sir: &dfdl_sir::semantic::SemanticSchema, bytes: &[u8], mode: ValidationMode| {
+            let mut r = BitReader::new(
+                SliceByteSource::new(bytes),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let mut eng = ParserEngine::new(sir, &mut r);
+            eng.set_validation_mode(mode);
+            eng.parse_document_with_diagnostics()
+        };
+
+    let unparse_with_mode =
+        |sir: &dfdl_sir::semantic::SemanticSchema, doc: &InfosetDocument, mode: ValidationMode| {
+            let mut w = BitWriter::new(
+                VecByteSink::new(),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let mut eng = dfdl_unparser::UnparserEngine::new(sir, &mut w);
+            eng.set_validation_mode(mode);
+            let res = eng.unparse_document_with_diagnostics(doc);
+            let _ = w.flush();
+            let bytes = w.into_sink().into_vec();
+            res.map(|(_, errs)| (bytes, errs))
+        };
+
+    // 1. Verify all 5 requested declared cardinality bounds.
+    assert_eq!(
+        CardinalityKind::from_bounds(0, Some(0)),
+        CardinalityKind::Prohibited
+    );
+    assert_eq!(
+        CardinalityKind::from_bounds(0, Some(1)),
+        CardinalityKind::OptionalScalar
+    );
+    assert_eq!(
+        CardinalityKind::from_bounds(1, Some(1)),
+        CardinalityKind::RequiredScalar
+    );
+    assert_eq!(
+        CardinalityKind::from_bounds(2, Some(2)),
+        CardinalityKind::FixedArray
+    );
+    assert_eq!(
+        CardinalityKind::from_bounds(0, None),
+        CardinalityKind::UnboundedArray
+    );
+
+    // 2. `maxOccurs = 0` under `fixed` and `implicit`: 0 occurrences parsed/written;
+    //    unparsing 1 present infoset child MUST fail with `DFDLErrorKind::Unparse`.
+    for ock in [OccursCountKind::Fixed, OccursCountKind::Implicit] {
+        let mut sb = SchemaBuilder::new();
+        let z = sb
+            .add_term_with_props(
+                QName::local("z"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("z"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 0,
+                    max_occurs: Some(0),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    length_kind: LengthKind::Implicit,
+                    occurs_count_kind: ock,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let a = sb
+            .add_term_with_props(
+                QName::local("a"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("a"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    length_kind: LengthKind::Implicit,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seq = sb
+            .add_term(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![z, a],
+                }),
+            )
+            .unwrap();
+        let root = sb
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb.set_root(root);
+        let sir = sb.build_semantic().expect("max0 fixed/implicit sir");
+        assert!(sir.verify_self_invariants().is_ok());
+
+        let (doc, errs) = parse_with_mode(&sir, &[0x77], ValidationMode::Full).unwrap();
+        assert!(errs.is_empty(), "ock={ock:?}: {errs:?}");
+        assert_eq!(doc.root.as_ref().unwrap().children.len(), 1);
+
+        let mut ok_root = InfosetElement::complex(QName::local("root"));
+        ok_root
+            .children
+            .push(InfosetNode::Element(InfosetElement::simple(
+                QName::local("a"),
+                ElementState::Value(DfdlValue::UnsignedByte(0x77)),
+            )));
+        let (bytes, u_errs) = unparse_with_mode(
+            &sir,
+            &InfosetDocument::with_root(ok_root),
+            ValidationMode::Full,
+        )
+        .unwrap();
+        assert_eq!(bytes, vec![0x77]);
+        assert!(u_errs.is_empty());
+
+        let mut bad_root = InfosetElement::complex(QName::local("root"));
+        bad_root
+            .children
+            .push(InfosetNode::Element(InfosetElement::simple(
+                QName::local("z"),
+                ElementState::Value(DfdlValue::UnsignedByte(0x01)),
+            )));
+        bad_root
+            .children
+            .push(InfosetNode::Element(InfosetElement::simple(
+                QName::local("a"),
+                ElementState::Value(DfdlValue::UnsignedByte(0x77)),
+            )));
+        let err = unparse_with_mode(
+            &sir,
+            &InfosetDocument::with_root(bad_root),
+            ValidationMode::Off,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, DFDLErrorKind::Unparse, "ock={ock:?}");
+    }
+
+    // 3. `maxOccurs = 0` under `parsed` (ordered & unordered):
+    //    speculatively parses & unparses 2 occurrences with 0 errors when `ValidationMode::Off`,
+    //    and records `ValidationError` when `ValidationMode::Full`.
+    for seq_k in [SequenceKind::Ordered, SequenceKind::Unordered] {
+        let mut sb = SchemaBuilder::new();
+        let p = sb
+            .add_term_with_props(
+                QName::local("p"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("p"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 0,
+                    max_occurs: Some(0),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Delimited,
+                    occurs_count_kind: OccursCountKind::Parsed,
+                    initiator_prop: Some(DfdlProp::Constant(String::from("P:"))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seq = sb
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence { members: vec![p] }),
+                ResolvedProperties {
+                    sequence_kind: seq_k,
+                    representation: Representation::Text,
+                    separator_prop: Some(DfdlProp::Constant(String::from(","))),
+                    separator_position: SeparatorPosition::Infix,
+                    separator_suppression_policy: SeparatorSuppressionPolicy::AnyEmpty,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let root = sb
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb.set_root(root);
+        let sir = sb.build_semantic().expect("max0 parsed sir");
+        assert!(sir.verify_self_invariants().is_ok());
+
+        let p_occ = sir.semantic_term(p).unwrap().occurrence().unwrap();
+        assert_eq!(p_occ.cardinality, CardinalityKind::Prohibited);
+        assert!(!p_occ.is_array);
+
+        let (doc_off, errs_off) = parse_with_mode(&sir, b"P:x,P:y", ValidationMode::Off).unwrap();
+        assert!(errs_off.is_empty(), "seq={seq_k:?} off: {errs_off:?}");
+        assert_eq!(doc_off.root.as_ref().unwrap().children.len(), 2);
+
+        let (doc_full, errs_full) =
+            parse_with_mode(&sir, b"P:x,P:y", ValidationMode::Full).unwrap();
+        assert_eq!(doc_full.root.as_ref().unwrap().children.len(), 2);
+        assert!(
+            errs_full
+                .iter()
+                .any(|e| e.kind == DFDLErrorKind::Validation),
+            "seq={seq_k:?} expected ValidationError on maxOccurs=0 parsed: {errs_full:?}"
+        );
+
+        let (u_bytes_off, u_errs_off) =
+            unparse_with_mode(&sir, &doc_off, ValidationMode::Off).unwrap();
+        assert_eq!(u_bytes_off, b"P:x,P:y");
+        assert!(u_errs_off.is_empty());
+
+        let (u_bytes_full, u_errs_full) =
+            unparse_with_mode(&sir, &doc_off, ValidationMode::Full).unwrap();
+        assert_eq!(u_bytes_full, b"P:x,P:y");
+        assert!(
+            u_errs_full
+                .iter()
+                .any(|e| e.kind == DFDLErrorKind::Validation),
+            "seq={seq_k:?} expected unparse ValidationError on maxOccurs=0 parsed: {u_errs_full:?}"
+        );
+    }
+
+    // 4. `maxOccurs = 0` under `expression`: acquires `occursCount` (0 or 1);
+    //    `occursCount=1` succeeds with `ValidationMode::Off` and reports `ValidationError` in `Full`.
+    for occ_count_expr in ["0", "1"] {
+        let mut sb = SchemaBuilder::new();
+        let ex = sb
+            .add_term_with_props(
+                QName::local("ex"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("ex"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 0,
+                    max_occurs: Some(0),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    length_kind: LengthKind::Implicit,
+                    occurs_count_kind: OccursCountKind::Expression,
+                    occurs_count_prop: Some(DfdlProp::Expression(Box::new(
+                        dfdl_hir::DfdlPropExpr {
+                            raw: format!("{{ {occ_count_expr} }}"),
+                            ast: dfdl_core::expr::parse_expr(occ_count_expr).unwrap(),
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seq = sb
+            .add_term(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence { members: vec![ex] }),
+            )
+            .unwrap();
+        let root = sb
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb.set_root(root);
+        let sir = sb.build_semantic().expect("max0 expr sir");
+        assert!(sir.verify_self_invariants().is_ok());
+
+        let input: &[u8] = if occ_count_expr == "1" { &[0x55] } else { &[] };
+        let (doc_off, errs_off) = parse_with_mode(&sir, input, ValidationMode::Off).unwrap();
+        assert!(errs_off.is_empty());
+        assert_eq!(
+            doc_off.root.as_ref().unwrap().children.len(),
+            occ_count_expr.parse::<usize>().unwrap()
+        );
+
+        let (_, errs_full) = parse_with_mode(&sir, input, ValidationMode::Full).unwrap();
+        if occ_count_expr == "1" {
+            assert!(
+                errs_full
+                    .iter()
+                    .any(|e| e.kind == DFDLErrorKind::Validation),
+                "expected ValidationError for maxOccurs=0 with occursCount=1: {errs_full:?}"
+            );
+        } else {
+            assert!(errs_full.is_empty());
+        }
+    }
+
+    // 5. `dfdl:occursIndex()`:
+    //    - `2..2` (`FixedArray`) and `0..unbounded` (`UnboundedArray`) produce 1-based 1, 2.
+    //    - Inside array occurrence #2, `1..1` (`RequiredScalar`), `0..1` (`OptionalScalar`), and
+    //      `0..0` (`Prohibited` under `expression` with `occursCount="{ 1 }"`) keep `occursIndex() == 2`.
+    {
+        let mut sb = SchemaBuilder::new();
+        let make_idx_assert = |expected: &str| -> Vec<dfdl_sir::common::CompiledAssert> {
+            let expr = format!("dfdl:occursIndex() eq {expected}");
+            vec![dfdl_sir::common::CompiledAssert {
+                test_kind: TestKind::Expression,
+                test_expr: format!("{{ {expr} }}"),
+                test_ast: Some(dfdl_core::expr::parse_expr(&expr).unwrap()),
+                compiled_regex: None,
+                message: None,
+                failure_type: FailureType::ProcessingError,
+            }]
+        };
+        let req_s = sb
+            .add_term_with_props(
+                QName::local("req_s"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("req_s"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    length_kind: LengthKind::Implicit,
+                    asserts: make_idx_assert("xs:unsignedByte(.)"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let opt_s = sb
+            .add_term_with_props(
+                QName::local("opt_s"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("opt_s"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 0,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    length_kind: LengthKind::Implicit,
+                    asserts: make_idx_assert("xs:unsignedByte(.)"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let proh_s = sb
+            .add_term_with_props(
+                QName::local("proh_s"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("proh_s"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 0,
+                    max_occurs: Some(0),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    length_kind: LengthKind::Implicit,
+                    occurs_count_kind: OccursCountKind::Expression,
+                    occurs_count_prop: Some(DfdlProp::Expression(Box::new(
+                        dfdl_hir::DfdlPropExpr {
+                            raw: String::from("{ 1 }"),
+                            ast: dfdl_core::expr::parse_expr("1").unwrap(),
+                        },
+                    ))),
+                    asserts: make_idx_assert("xs:unsignedByte(.)"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let inner_seq = sb
+            .add_term(
+                QName::local("inner_seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![req_s, opt_s, proh_s],
+                }),
+            )
+            .unwrap();
+        let fixed_arr = sb
+            .add_term_with_props(
+                QName::local("fixed_arr"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("fixed_arr"),
+                    type_ir: CompiledType::Complex(inner_seq),
+                    min_occurs: 2,
+                    max_occurs: Some(2),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    occurs_count_kind: OccursCountKind::Fixed,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let unb_idx = sb
+            .add_term_with_props(
+                QName::local("unb_idx"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("unb_idx"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 0,
+                    max_occurs: None,
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    length_kind: LengthKind::Implicit,
+                    occurs_count_kind: OccursCountKind::Parsed,
+                    asserts: make_idx_assert("xs:unsignedByte(.)"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let outer_seq = sb
+            .add_term(
+                QName::local("outer_seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![fixed_arr, unb_idx],
+                }),
+            )
+            .unwrap();
+        let root = sb
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(outer_seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb.set_root(root);
+        let sir = sb.build_semantic().expect("occursIndex sir");
+        assert!(sir.verify_self_invariants().is_ok());
+
+        let (doc, errs) =
+            parse_with_mode(&sir, &[1, 1, 1, 2, 2, 2, 1, 2], ValidationMode::Off).unwrap();
+        assert!(errs.is_empty());
+        assert_eq!(doc.root.as_ref().unwrap().children.len(), 4);
+
+        let mut sb_u = SchemaBuilder::new();
+        let oi_ovc = sb_u
+            .add_term_with_props(
+                QName::local("oi"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("oi"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 2,
+                    max_occurs: Some(2),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    length_kind: LengthKind::Implicit,
+                    occurs_count_kind: OccursCountKind::Fixed,
+                    output_value_calc_prop: Some(DfdlProp::Expression(Box::new(
+                        dfdl_hir::DfdlPropExpr {
+                            raw: String::from("{ dfdl:occursIndex() }"),
+                            ast: dfdl_core::expr::parse_expr("dfdl:occursIndex()").unwrap(),
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seq_u = sb_u
+            .add_term(
+                QName::local("seq_u"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![oi_ovc],
+                }),
+            )
+            .unwrap();
+        let root_u = sb_u
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq_u),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb_u.set_root(root_u);
+        let sir_u = sb_u.build_semantic().expect("unparse occursIndex sir");
+        assert!(sir_u.verify_self_invariants().is_ok());
+        let doc_u = InfosetDocument::with_root(InfosetElement::complex(QName::local("root")));
+        let (bytes_u, errs_u) = unparse_with_mode(&sir_u, &doc_u, ValidationMode::Off).unwrap();
+        assert_eq!(bytes_u, vec![1, 2]);
+        assert!(errs_u.is_empty());
+    }
+
+    // 6. Separators (`infix` `,` with `separatorSuppressionPolicy="never"` and `"anyEmpty"`).
+    {
+        // 6a: `0..0` `parsed` with `never` and input `"A"` (0 occurrences of `p`).
+        let mut sb_np = SchemaBuilder::new();
+        let p = sb_np
+            .add_term_with_props(
+                QName::local("p"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("p"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 0,
+                    max_occurs: Some(0),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Delimited,
+                    occurs_count_kind: OccursCountKind::Parsed,
+                    initiator_prop: Some(DfdlProp::Constant(String::from("P:"))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let tail = sb_np
+            .add_term_with_props(
+                QName::local("tail"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("tail"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Delimited,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seq = sb_np
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![p, tail],
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    separator_prop: Some(DfdlProp::Constant(String::from(","))),
+                    separator_position: SeparatorPosition::Infix,
+                    separator_suppression_policy: SeparatorSuppressionPolicy::Never,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let root = sb_np
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb_np.set_root(root);
+        let sir_np = sb_np.build_semantic().expect("0..0 parsed never sir");
+        assert!(sir_np.verify_self_invariants().is_ok());
+        let (doc_np, errs_np) = parse_with_mode(&sir_np, b"A", ValidationMode::Off).unwrap();
+        assert!(errs_np.is_empty());
+        assert_eq!(doc_np.root.as_ref().unwrap().children.len(), 1);
+
+        // 6b: `0..1` `implicit` with `never` MUST still reject missing separator on input `"A"`.
+        let mut sb_opt = SchemaBuilder::new();
+        let o = sb_opt
+            .add_term_with_props(
+                QName::local("o"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("o"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 0,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Delimited,
+                    occurs_count_kind: OccursCountKind::Implicit,
+                    initiator_prop: Some(DfdlProp::Constant(String::from("O:"))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let tail2 = sb_opt
+            .add_term_with_props(
+                QName::local("tail"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("tail"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Delimited,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seq2 = sb_opt
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![o, tail2],
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    separator_prop: Some(DfdlProp::Constant(String::from(","))),
+                    separator_position: SeparatorPosition::Infix,
+                    separator_suppression_policy: SeparatorSuppressionPolicy::Never,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let root2 = sb_opt
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq2),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb_opt.set_root(root2);
+        let sir_opt = sb_opt.build_semantic().expect("0..1 implicit never sir");
+        assert!(sir_opt.verify_self_invariants().is_ok());
+        assert!(parse_with_mode(&sir_opt, b"A", ValidationMode::Off).is_err());
+
+        // 6c: `0..0` `implicit` with `anyEmpty` emits/consumes 0 separators alongside siblings.
+        let mut sb_imp = SchemaBuilder::new();
+        let z = sb_imp
+            .add_term_with_props(
+                QName::local("z"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("z"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 0,
+                    max_occurs: Some(0),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Delimited,
+                    occurs_count_kind: OccursCountKind::Implicit,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let s1 = sb_imp
+            .add_term_with_props(
+                QName::local("s1"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("s1"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Delimited,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let s2 = sb_imp
+            .add_term_with_props(
+                QName::local("s2"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("s2"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Delimited,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seq3 = sb_imp
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![s1, z, s2],
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    separator_prop: Some(DfdlProp::Constant(String::from(","))),
+                    separator_position: SeparatorPosition::Infix,
+                    separator_suppression_policy: SeparatorSuppressionPolicy::AnyEmpty,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let root3 = sb_imp
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq3),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb_imp.set_root(root3);
+        let sir_imp = sb_imp.build_semantic().expect("0..0 implicit sep sir");
+        assert!(sir_imp.verify_self_invariants().is_ok());
+        let (doc_imp, errs_imp) = parse_with_mode(&sir_imp, b"a,b", ValidationMode::Full).unwrap();
+        assert!(errs_imp.is_empty());
+        assert_eq!(doc_imp.root.as_ref().unwrap().children.len(), 2);
+        let (u_imp, u_errs_imp) =
+            unparse_with_mode(&sir_imp, &doc_imp, ValidationMode::Full).unwrap();
+        assert_eq!(u_imp, b"a,b");
+        assert!(u_errs_imp.is_empty());
+    }
+}
+
+/// `SIR-GATE-15` (`M06`/`M07`): Verifies centralized `implicit_binary_bit_width`,
+/// `SemanticTerm::fixed_binary_bit_width`, and `TermAnalysis::static_length_flags`.
+#[test]
+fn sir_gate_15_physical_length_flags_and_fixed_binary_bit_width() {
+    use dfdl_sir::semantic::{implicit_binary_bit_width, StaticLengthFlags};
+
+    assert_eq!(implicit_binary_bit_width(DfdlSimpleType::Byte), Some(8));
+    assert_eq!(
+        implicit_binary_bit_width(DfdlSimpleType::UnsignedByte),
+        Some(8)
+    );
+    assert_eq!(implicit_binary_bit_width(DfdlSimpleType::Short), Some(16));
+    assert_eq!(
+        implicit_binary_bit_width(DfdlSimpleType::UnsignedShort),
+        Some(16)
+    );
+    assert_eq!(implicit_binary_bit_width(DfdlSimpleType::Boolean), Some(32));
+    assert_eq!(implicit_binary_bit_width(DfdlSimpleType::Int), Some(32));
+    assert_eq!(
+        implicit_binary_bit_width(DfdlSimpleType::UnsignedInt),
+        Some(32)
+    );
+    assert_eq!(implicit_binary_bit_width(DfdlSimpleType::Float), Some(32));
+    assert_eq!(implicit_binary_bit_width(DfdlSimpleType::Long), Some(64));
+    assert_eq!(
+        implicit_binary_bit_width(DfdlSimpleType::UnsignedLong),
+        Some(64)
+    );
+    assert_eq!(implicit_binary_bit_width(DfdlSimpleType::Double), Some(64));
+    assert_eq!(implicit_binary_bit_width(DfdlSimpleType::Decimal), None);
+    assert_eq!(implicit_binary_bit_width(DfdlSimpleType::String), None);
+
+    let mut sb = SchemaBuilder::new();
+    let add_elem =
+        |sb: &mut SchemaBuilder, name: &str, st: DfdlSimpleType, props: ResolvedProperties| {
+            sb.add_term_with_props(
+                QName::local(name),
+                TermKind::Element(CompiledElement {
+                    name: QName::local(name),
+                    type_ir: CompiledType::Simple(st),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                props,
+            )
+            .unwrap()
+        };
+    let bin_imp = add_elem(
+        &mut sb,
+        "bin_imp",
+        DfdlSimpleType::Short,
+        ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Implicit,
+            ..Default::default()
+        },
+    );
+    let bin_exp_bits = add_elem(
+        &mut sb,
+        "bin_exp_bits",
+        DfdlSimpleType::UnsignedInt,
+        ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length_units: LengthUnits::Bits,
+            length: Some(5),
+            ..Default::default()
+        },
+    );
+    let txt_chars = add_elem(
+        &mut sb,
+        "txt_chars",
+        DfdlSimpleType::String,
+        ResolvedProperties {
+            representation: Representation::Text,
+            length_kind: LengthKind::Explicit,
+            length_units: LengthUnits::Characters,
+            length: Some(4),
+            ..Default::default()
+        },
+    );
+    let mut num_pat_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Explicit,
+        length_units: LengthUnits::Bytes,
+        length: Some(4),
+        ..Default::default()
+    };
+    num_pat_props.text_number_extras_mut().text_number_pattern = Some(String::from("0000"));
+    let txt_num_pat = add_elem(&mut sb, "txt_num_pat", DfdlSimpleType::Int, num_pat_props);
+    let bin_delim = add_elem(
+        &mut sb,
+        "bin_delim",
+        DfdlSimpleType::Int,
+        ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Implicit,
+            initiator_prop: Some(DfdlProp::Constant(String::from("X"))),
+            ..Default::default()
+        },
+    );
+    let seq_id = sb
+        .add_term(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![bin_imp, bin_exp_bits, txt_chars, txt_num_pat, bin_delim],
+            }),
+        )
+        .unwrap();
+    let root_id = sb
+        .add_term(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    sb.set_root(root_id);
+    let sir = sb.build_semantic().expect("s16 sir");
+    assert!(sir.verify_self_invariants().is_ok());
+
+    let t_imp = sir.semantic_term(bin_imp).unwrap();
+    assert_eq!(t_imp.fixed_binary_bit_width(), Some(16));
+    assert!(t_imp
+        .analysis
+        .static_length_flags
+        .contains(StaticLengthFlags::IMPLICIT_VALUE_INDEPENDENT));
+
+    let t_exp = sir.semantic_term(bin_exp_bits).unwrap();
+    assert_eq!(t_exp.fixed_binary_bit_width(), Some(5));
+    assert!(t_exp
+        .analysis
+        .static_length_flags
+        .contains(StaticLengthFlags::EXPLICIT_VALUE_INDEPENDENT_STATIC_ENC));
+
+    let t_txt = sir.semantic_term(txt_chars).unwrap();
+    assert_eq!(t_txt.fixed_binary_bit_width(), None);
+    assert!(t_txt
+        .analysis
+        .static_length_flags
+        .contains(StaticLengthFlags::EXPLICIT_VALUE_INDEPENDENT_IF_FIXED_CHAR_ENC));
+
+    let t_pat = sir.semantic_term(txt_num_pat).unwrap();
+    assert_eq!(t_pat.analysis.static_length_flags, StaticLengthFlags::NONE);
+
+    let t_delim = sir.semantic_term(bin_delim).unwrap();
+    assert_eq!(t_delim.fixed_binary_bit_width(), None);
+    assert!(!t_delim
+        .analysis
+        .static_length_flags
+        .is_fixed_binary_reservable());
+
+    // Executable unparse check: compare `fixed_binary_bit_width()` against actual bits written.
+    {
+        use dfdl_core::infoset::state::ElementState;
+        use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
+        use dfdl_core::infoset::DfdlValue;
+        use dfdl_core::io::{BitWriter, VecByteSink};
+
+        let check_bits = |name: &str,
+                          st: DfdlSimpleType,
+                          props: ResolvedProperties,
+                          val: DfdlValue,
+                          expected_bits: usize| {
+            let mut sb_b = SchemaBuilder::new();
+            let id = sb_b
+                .add_term_with_props(
+                    QName::local(name),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local(name),
+                        type_ir: CompiledType::Simple(st),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    props,
+                )
+                .unwrap();
+            sb_b.set_root(id);
+            let b_sir = sb_b.build_semantic().expect("bit width sir");
+            assert!(b_sir.verify_self_invariants().is_ok());
+            assert_eq!(
+                b_sir.semantic_term(id).unwrap().fixed_binary_bit_width(),
+                Some(expected_bits)
+            );
+            let doc = InfosetDocument::with_root(InfosetElement::simple(
+                QName::local(name),
+                ElementState::Value(val),
+            ));
+            let mut w = BitWriter::new(
+                VecByteSink::new(),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            dfdl_unparser::UnparserEngine::new(&b_sir, &mut w)
+                .unparse_document(&doc)
+                .expect("unparse fixed bits");
+            assert_eq!(w.position().0, expected_bits, "field '{name}' bits written");
+        };
+
+        check_bits(
+            "s16",
+            DfdlSimpleType::Short,
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                ..Default::default()
+            },
+            DfdlValue::Short(0x1234),
+            16,
+        );
+        // Verify non-byte-aligned `u5` (5 bits) packs directly beside `u3` (3 bits) = 8 bits total
+        // (document completion pads a standalone 5-bit root to the next byte boundary).
+        {
+            let mut sb_pack = SchemaBuilder::new();
+            let u5 = sb_pack
+                .add_term_with_props(
+                    QName::local("u5"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("u5"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        representation: Representation::Binary,
+                        length_kind: LengthKind::Explicit,
+                        length_units: LengthUnits::Bits,
+                        length: Some(5),
+                        alignment: 1,
+                        alignment_units: dfdl_sir::types::AlignmentUnits::Bits,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let u3 = sb_pack
+                .add_term_with_props(
+                    QName::local("u3"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("u3"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        representation: Representation::Binary,
+                        length_kind: LengthKind::Explicit,
+                        length_units: LengthUnits::Bits,
+                        length: Some(3),
+                        alignment: 1,
+                        alignment_units: dfdl_sir::types::AlignmentUnits::Bits,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let seq = sb_pack
+                .add_term(
+                    QName::local("seq"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: vec![u5, u3],
+                    }),
+                )
+                .unwrap();
+            let root = sb_pack
+                .add_term(
+                    QName::local("root"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("root"),
+                        type_ir: CompiledType::Complex(seq),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            sb_pack.set_root(root);
+            let p_sir = sb_pack.build_semantic().expect("u5+u3 sir");
+            assert!(p_sir.verify_self_invariants().is_ok());
+            assert_eq!(
+                p_sir.semantic_term(u5).unwrap().fixed_binary_bit_width(),
+                Some(5)
+            );
+            assert_eq!(
+                p_sir.semantic_term(u3).unwrap().fixed_binary_bit_width(),
+                Some(3)
+            );
+            let mut root_el = InfosetElement::complex(QName::local("root"));
+            root_el
+                .children
+                .push(InfosetNode::Element(InfosetElement::simple(
+                    QName::local("u5"),
+                    ElementState::Value(DfdlValue::UnsignedInt(0x15)),
+                )));
+            root_el
+                .children
+                .push(InfosetNode::Element(InfosetElement::simple(
+                    QName::local("u3"),
+                    ElementState::Value(DfdlValue::UnsignedInt(0x05)),
+                )));
+            let doc = InfosetDocument::with_root(root_el);
+            let mut w = BitWriter::new(
+                VecByteSink::new(),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            dfdl_unparser::UnparserEngine::new(&p_sir, &mut w)
+                .unparse_document(&doc)
+                .expect("unparse u5+u3");
+            assert_eq!(w.position().0, 8);
+            w.flush().expect("flush");
+            assert_eq!(w.into_sink().into_vec(), vec![(0x15u8 << 3) | 0x05u8]);
+        }
+
+        // OVC forward-reference measurement test exercising `has_value_independent_bit_width`
+        // through `StaticLengthFlags` (`hdr` = `dfdl:contentLength(../payload, 'bytes')`).
+        let mut sb_ovc = SchemaBuilder::new();
+        let hdr = sb_ovc
+            .add_term_with_props(
+                QName::local("hdr"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("hdr"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedShort),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    length_kind: LengthKind::Implicit,
+                    output_value_calc_prop: Some(DfdlProp::Expression(Box::new(
+                        dfdl_hir::DfdlPropExpr {
+                            raw: String::from("{ dfdl:contentLength(../payload, 'bytes') }"),
+                            ast: dfdl_core::expr::parse_expr(
+                                "dfdl:contentLength(../payload, 'bytes')",
+                            )
+                            .unwrap(),
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let payload = sb_ovc
+            .add_term_with_props(
+                QName::local("payload"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("payload"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Delimited,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seq = sb_ovc
+            .add_term(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![hdr, payload],
+                }),
+            )
+            .unwrap();
+        let root = sb_ovc
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb_ovc.set_root(root);
+        let ovc_sir = sb_ovc.build_semantic().expect("ovc measure sir");
+        assert!(ovc_sir.verify_self_invariants().is_ok());
+        assert!(ovc_sir
+            .semantic_term(hdr)
+            .unwrap()
+            .analysis
+            .static_length_flags
+            .contains(StaticLengthFlags::IMPLICIT_VALUE_INDEPENDENT));
+
+        let mut root_el = InfosetElement::complex(QName::local("root"));
+        root_el
+            .children
+            .push(InfosetNode::Element(InfosetElement::simple(
+                QName::local("payload"),
+                ElementState::Value(DfdlValue::String(String::from("hello"))),
+            )));
+        let doc = InfosetDocument::with_root(root_el);
+        let mut w = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_unparser::UnparserEngine::new(&ovc_sir, &mut w)
+            .unparse_document(&doc)
+            .expect("ovc forward unparse");
+        w.flush().expect("flush");
+        assert_eq!(w.into_sink().into_vec(), b"\x00\x05hello");
+    }
+}
+
+/// `SIR-GATE-20`: Pins 64-bit struct size budgets for hot SIR metadata types so future
+/// compilation migrations cannot silently bloat per-term memory on embedded targets.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn sir_gate_20_sir_struct_size_budgets() {
+    use core::mem::size_of;
+    use dfdl_sir::semantic::{
+        CardinalityKind, CompiledExprEntry, FramingPlan, OccurrencePlan, SchemaCapabilities,
+        SemanticTerm, SequenceExecutionKind, SequenceMemberPlan, SequencePlan, StaticLengthFlags,
+        StopValuePlan, TermAnalysis,
+    };
+
+    eprintln!(
+        "SIR sizes (64-bit): SchemaCapabilities={} TermAnalysis={} OccurrencePlan={} SequencePlan={} SequenceMemberPlan={} FramingPlan={} StopValuePlan={} CompiledExprEntry={} SemanticTerm={}",
+        size_of::<SchemaCapabilities>(),
+        size_of::<TermAnalysis>(),
+        size_of::<OccurrencePlan>(),
+        size_of::<SequencePlan>(),
+        size_of::<SequenceMemberPlan>(),
+        size_of::<FramingPlan>(),
+        size_of::<StopValuePlan>(),
+        size_of::<CompiledExprEntry>(),
+        size_of::<SemanticTerm>(),
+    );
+    assert_eq!(size_of::<SchemaCapabilities>(), 2);
+    assert_eq!(size_of::<SequenceExecutionKind>(), 1);
+    assert_eq!(size_of::<CardinalityKind>(), 1);
+    assert_eq!(size_of::<StaticLengthFlags>(), 1);
+    assert!(
+        size_of::<TermAnalysis>() <= 56,
+        "TermAnalysis grew to {} B",
+        size_of::<TermAnalysis>()
+    );
+    assert!(
+        size_of::<OccurrencePlan>() <= 56,
+        "OccurrencePlan grew to {} B",
+        size_of::<OccurrencePlan>()
+    );
+    assert!(
+        size_of::<SequencePlan>() <= 112,
+        "SequencePlan grew to {} B",
+        size_of::<SequencePlan>()
+    );
+    assert!(
+        size_of::<SequenceMemberPlan>() <= 32,
+        "SequenceMemberPlan grew to {} B",
+        size_of::<SequenceMemberPlan>()
+    );
+    assert!(
+        size_of::<FramingPlan>() <= 144,
+        "FramingPlan grew to {} B",
+        size_of::<FramingPlan>()
+    );
+    assert!(
+        size_of::<StopValuePlan>() <= 24,
+        "StopValuePlan grew to {} B",
+        size_of::<StopValuePlan>()
+    );
+    assert!(
+        size_of::<CompiledExprEntry>() <= 216,
+        "CompiledExprEntry grew to {} B",
+        size_of::<CompiledExprEntry>()
+    );
+    assert!(
+        size_of::<SemanticTerm>() <= 424,
+        "SemanticTerm grew to {} B",
+        size_of::<SemanticTerm>()
+    );
 }

@@ -230,6 +230,72 @@ pub enum DefaultSynthesisKind {
     EmptyComplex,
 }
 
+/// Declared XSD occurrence cardinality classification (`M05`, OGF GFD.240 §5.3.1).
+///
+/// Represents **declared** multiplicity only (array iff `maxOccurs > 1` or `unbounded`), with
+/// zero duplicated bounds inside variants (`#[repr(u8)]`, `size_of == 1`).
+/// Physical acquisition vs. validation behavior for `maxOccurs = 0` stays owned by
+/// [`OccurrencePlan::occurs_count_kind`] per GFD.240 §16.1:
+/// - `fixed` / `implicit`: acquire/emit 0 occurrences.
+/// - `parsed`: acquire speculatively and validate bounds only when validation is enabled.
+/// - `expression`: evaluate `dfdl:occursCount` and validate bounds per §16.1.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardinalityKind {
+    /// `maxOccurs == Some(0)` — element is declared prohibited (never an array per §5.3.1).
+    Prohibited,
+    /// `minOccurs == 1 && maxOccurs == Some(1)` — strictly single required scalar.
+    RequiredScalar,
+    /// `minOccurs == 0 && maxOccurs == Some(1)` — optional scalar element.
+    OptionalScalar,
+    /// `maxOccurs == Some(n)` with `n > 1` and `minOccurs == n` — fixed-size array.
+    FixedArray,
+    /// `maxOccurs == Some(n)` with `n > 1` and `minOccurs < n` — bounded variable-size array.
+    BoundedArray,
+    /// `maxOccurs == None` (`unbounded`) — unbounded array.
+    UnboundedArray,
+}
+
+impl CardinalityKind {
+    /// Classifies XSD `(min_occurs, max_occurs)` bounds into a normalized cardinality variant.
+    #[inline]
+    #[must_use]
+    pub const fn from_bounds(min_occurs: usize, max_occurs: Option<usize>) -> Self {
+        match max_occurs {
+            Some(0) => Self::Prohibited,
+            Some(1) if min_occurs == 1 => Self::RequiredScalar,
+            Some(1) => Self::OptionalScalar,
+            Some(n) if min_occurs == n => Self::FixedArray,
+            Some(_) => Self::BoundedArray,
+            None => Self::UnboundedArray,
+        }
+    }
+
+    /// Returns `true` when `maxOccurs == 0`.
+    #[inline]
+    #[must_use]
+    pub const fn is_prohibited(self) -> bool {
+        matches!(self, Self::Prohibited)
+    }
+
+    /// Returns `true` when `minOccurs == 1 && maxOccurs == Some(1)`.
+    #[inline]
+    #[must_use]
+    pub const fn is_scalar(self) -> bool {
+        matches!(self, Self::RequiredScalar)
+    }
+
+    /// Returns `true` when multiple occurrences are permitted (`maxOccurs > 1` or `unbounded`).
+    #[inline]
+    #[must_use]
+    pub const fn is_array(self) -> bool {
+        matches!(
+            self,
+            Self::FixedArray | Self::BoundedArray | Self::UnboundedArray
+        )
+    }
+}
+
 /// Precomputed occurrence semantics for an element term shared by parser and unparser loops.
 ///
 /// Replaces repeated runtime inspection of `minOccurs`, `maxOccurs`, `occursCountKind`,
@@ -261,8 +327,11 @@ pub struct OccurrencePlan {
     ///
     /// Scalar elements bypass array-loop overhead and ignore `Parsed`/`StopValue` modes.
     pub is_scalar: bool,
-    /// `true` when `maxOccurs != Some(1)` (multiple occurrences permitted, optional array, or unbounded).
+    /// `true` when `maxOccurs > 1` or `maxOccurs` is `unbounded` (DFDL §16.1; `maxOccurs = 0` is `false`).
     pub is_array: bool,
+    /// Declared 1-byte cardinality classification matching `min_occurs` and `max_occurs`
+    /// (GFD.240 §5.3.1; `occurs_count_kind` owns §16.1 acquisition semantics) (`M05`).
+    pub cardinality: CardinalityKind,
     /// `true` when `occursCountKind == Parsed && !is_scalar`.
     ///
     /// Indicates the parser probes occurrences speculatively until backtrack or limit.
@@ -529,6 +598,28 @@ pub struct UnorderedSequenceMeta {
     pub floating_member_indices: alloc::boxed::Box<[usize]>,
 }
 
+/// Precomputed dispatch classification for sequence parsing (`M03`, DFDL 1.0 §14.1–§14.4).
+///
+/// Priority order when conditions overlap:
+/// 1. `Unordered` when `dfdl:sequenceKind="unordered"`.
+/// 2. `EmptyStatements` when `members.is_empty()`.
+/// 3. `AllFloating` when `has_floating_members` and every represented member is floating.
+/// 4. `MixedFloating` when `has_floating_members` and at least one represented member is anchored.
+/// 5. `Ordered` otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SequenceExecutionKind {
+    /// Ordered sequence with zero direct members (statement container only).
+    EmptyStatements,
+    /// Unordered sequence (`dfdl:sequenceKind="unordered"`).
+    Unordered,
+    /// Ordered sequence with floating members where every represented member is floating.
+    AllFloating,
+    /// Ordered sequence mixing anchored and floating represented members.
+    MixedFloating,
+    /// Standard ordered sequence without floating members.
+    Ordered,
+}
+
 /// Precomputed group-level execution plan for an `xs:sequence` node.
 ///
 /// Summarizes separator configuration, member-level lookahead flags, and optional `Phase B`
@@ -559,6 +650,8 @@ pub struct SequencePlan {
     pub is_empty_statement_sequence: bool,
     /// `true` when at least one direct element member declares `dfdl:floating="yes"` (GFD.240 §14.4).
     pub has_floating_members: bool,
+    /// Precomputed 1-byte dispatch classification eliminating runtime floating-member scans (`M03`).
+    pub execution_kind: SequenceExecutionKind,
     /// Precomputed plan entries aligned 1:1 with `CompiledSequence::members`.
     pub members: Vec<SequenceMemberPlan>,
     /// Precomputed canonical element order and floating indices for unordered/floating sequences (`P2`).

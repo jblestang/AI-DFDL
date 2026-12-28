@@ -284,6 +284,78 @@ impl EffectFlags {
     }
 }
 
+/// Returns the DFDL §12.3.2 / §13.10 implicit wire bit width for fixed-width binary simple types.
+///
+/// Centralizes the standard 8/16/32/64-bit table shared by lowering and unparser reservation logic
+/// (`M06`). Variable-width or arbitrary-precision types (`xs:decimal`, `xs:integer`, `xs:string`,
+/// `xs:hexBinary`, calendars) return `None`.
+#[inline]
+#[must_use]
+pub const fn implicit_binary_bit_width(st: dfdl_infoset::DfdlSimpleType) -> Option<usize> {
+    use dfdl_infoset::DfdlSimpleType;
+    match st {
+        DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => Some(8),
+        DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => Some(16),
+        DfdlSimpleType::Boolean
+        | DfdlSimpleType::Int
+        | DfdlSimpleType::UnsignedInt
+        | DfdlSimpleType::Float => Some(32),
+        DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong | DfdlSimpleType::Double => Some(64),
+        _ => None,
+    }
+}
+
+/// Compact 1-byte bitmask of static length/reservation facts stored on [`TermAnalysis`] (`M06`/`M07`).
+///
+/// Fits into the existing trailing alignment byte of `TermAnalysis` (`size_of == 56` unchanged).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StaticLengthFlags(u8);
+
+impl StaticLengthFlags {
+    /// No static length/value-independence flag proved.
+    pub const NONE: Self = Self(0);
+    /// Explicit constant length in `bits`/`bytes`, excluding text calendars and ICU `textNumberPattern`.
+    pub const EXPLICIT_VALUE_INDEPENDENT_STATIC_ENC: Self = Self(1 << 0);
+    /// Explicit constant length in `characters`, excluding `xs:hexBinary`, text calendars, and
+    /// ICU `textNumberPattern` (value-independent iff effective runtime encoding is fixed-width).
+    pub const EXPLICIT_VALUE_INDEPENDENT_IF_FIXED_CHAR_ENC: Self = Self(1 << 1);
+    /// Binary simple type with a fixed implicit bit width (`implicit_binary_bit_width(st).is_some()`).
+    pub const IMPLICIT_BINARY_FIXED_WIDTH: Self = Self(1 << 2);
+    /// `lengthKind="implicit"` binary simple type with a fixed value-independent bit width.
+    pub const IMPLICIT_VALUE_INDEPENDENT: Self = Self(1 << 3);
+    /// Pure binary simple element without initiator/terminator whose bit width can be reserved
+    /// directly via `SemanticTerm::fixed_binary_bit_width`.
+    pub const FIXED_BINARY_RESERVABLE: Self = Self(1 << 4);
+
+    /// Returns a flag set containing the bitwise union of `self` and `other`.
+    #[inline]
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Returns `true` when every bit in `other` is set in `self`.
+    #[inline]
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Returns `true` when `FIXED_BINARY_RESERVABLE` is set.
+    #[inline]
+    #[must_use]
+    pub const fn is_fixed_binary_reservable(self) -> bool {
+        self.contains(Self::FIXED_BINARY_RESERVABLE)
+    }
+
+    /// Returns the raw packed `u8` bitmask for invariant verification and diagnostics.
+    #[inline]
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+}
+
 /// Precomputed semantic facts for a single `CompiledTerm`.
 ///
 /// Computed once during `SemanticLowerer` lowering and attached to every `SemanticTerm`.
@@ -323,6 +395,8 @@ pub struct TermAnalysis {
     pub constant_content_and_value_bits: Option<usize>,
     /// `true` when this term is an empty statement-only sequence or a `GroupRef` resolving to one (`Lot S5`).
     pub is_empty_statement_sequence: bool,
+    /// Precomputed 1-byte static length/reservation bitmask (`M06`/`M07`).
+    pub static_length_flags: StaticLengthFlags,
 }
 
 /// Named-field constructor bundle for [`TermAnalysis::from_parts`].
@@ -350,6 +424,8 @@ pub struct TermAnalysisParts {
     pub constant_content_and_value_bits: Option<usize>,
     /// `true` when this term is an empty statement-only sequence or a `GroupRef` resolving to one (`Lot S5`).
     pub is_empty_statement_sequence: bool,
+    /// Precomputed 1-byte static length/reservation bitmask (`M06`/`M07`).
+    pub static_length_flags: StaticLengthFlags,
 }
 
 impl TermAnalysis {
@@ -385,6 +461,7 @@ impl TermAnalysis {
             can_be_empty_on_unparse: parts.can_be_empty_on_unparse,
             constant_content_and_value_bits: parts.constant_content_and_value_bits,
             is_empty_statement_sequence: parts.is_empty_statement_sequence,
+            static_length_flags: parts.static_length_flags,
         }
     }
 
@@ -403,6 +480,7 @@ impl TermAnalysis {
             can_be_empty_on_unparse: false,
             constant_content_and_value_bits: None,
             is_empty_statement_sequence: false,
+            static_length_flags: StaticLengthFlags::NONE,
         }
     }
 

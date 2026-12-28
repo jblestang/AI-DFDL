@@ -18,17 +18,6 @@ impl<'a> UnparserEngine<'a> {
         key: &'static str,
         allow_empty: bool,
     ) -> DFDLResult<String> {
-        let needs_full_path = precompiled_ast
-            .or_else(|| {
-                self.core.current_term_id.and_then(|tid| {
-                    let prop_key = dfdl_sir::semantic::DynamicPropertyKey::from_dfdl_name(key)?;
-                    self.core.schema.term_expr_ast(
-                        tid,
-                        dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key),
-                    )
-                })
-            })
-            .is_none_or(|ast| ast.needs_full_current_path());
         if !dfdl_core::expr::is_expression(raw) {
             let lit = match dfdl_core::expr::PropertySyntax::parse(raw) {
                 dfdl_core::expr::PropertySyntax::Literal(l) => l,
@@ -36,6 +25,17 @@ impl<'a> UnparserEngine<'a> {
             };
             return Ok(String::from(lit));
         }
+        let needs_full_path = self
+            .core
+            .current_term_id
+            .and_then(|tid| {
+                let prop_key = dfdl_sir::semantic::DynamicPropertyKey::from_dfdl_name(key)?;
+                self.core.schema.term_expr_entry(
+                    tid,
+                    dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key),
+                )
+            })
+            .is_none_or(|entry| entry.needs_infoset_doc);
         let schema = self.core.schema;
         let term_id = self.core.current_term_id;
         let mut ctx = self.try_make_expr_context_opt(needs_full_path)?;

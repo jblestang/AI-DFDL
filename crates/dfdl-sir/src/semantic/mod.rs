@@ -105,7 +105,10 @@ pub use crate::common::compute_dual_grouping_sizes;
 // live in `dfdl-hir::lowering::tests`.
 
 // Flat public facade re-exporting core SIR plan types, handles, and capability entry points.
-pub use analysis::{BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis};
+pub use analysis::{
+    implicit_binary_bit_width, BitLengthBounds, EffectFlags, Presence, Requirement,
+    StaticLengthFlags, TermAnalysis,
+};
 pub use calendar::{
     BcdFieldKind, BcdFieldSlot, BcdNumericLayout, CalendarPlan, CalendarPlanId,
     CompiledBinaryEpoch, CompiledTimeZone,
@@ -148,10 +151,10 @@ pub use lowering::{
     SchemaCapabilities, SemanticSchema, SemanticSchemaParts, SemanticTerm, SemanticTermKind,
 };
 pub use sequence::{
-    separator_obligation, DefaultSynthesisKind, FixedBinaryFieldStep,
+    separator_obligation, CardinalityKind, DefaultSynthesisKind, FixedBinaryFieldStep,
     FixedBinaryIneligibilityReason, FixedBinaryScalarCodec, FixedBinarySequencePlan,
-    OccurrencePlan, OccurrenceReprState, SeparatorContext, SeparatorObligation, SequenceMemberPlan,
-    SequencePlan, UnorderedSequenceMeta,
+    OccurrencePlan, OccurrenceReprState, SeparatorContext, SeparatorObligation,
+    SequenceExecutionKind, SequenceMemberPlan, SequencePlan, UnorderedSequenceMeta,
 };
 pub use static_rules::{
     validate_binary_calendar_framing, validate_binary_length_constraints_core,

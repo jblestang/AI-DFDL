@@ -71,13 +71,8 @@ pub use arena::{parse_into_arena, parse_into_arena_with_reference_year};
 #[inline]
 #[must_use]
 pub fn schema_needs_tree_builder_for_sink(schema: &SemanticSchema) -> bool {
-    if !schema.expr_inventory().is_empty() {
-        return true;
-    }
-    schema.terms_iter().any(|t| {
-        t.extended_framing(schema)
-            .is_some_and(|e| e.occurs_stop_value_plan.is_some())
-    })
+    // O(1) read of precomputed `SchemaCapabilities::NEEDS_INFOSET_TREE` (`M01`).
+    schema.capabilities().needs_infoset_tree()
 }
 
 /// Parses a DFDL document from a [`BitReader<B>`] into an owned [`InfosetDocument`].
@@ -374,8 +369,9 @@ impl<'a> dfdl_kernel::shared::runtime::VarStmtHost<'a, dfdl_expression::Function
         &mut self,
         term_id: NodeId,
         ast: &dfdl_core::expr::ExprAst,
+        needs_infoset_doc: bool,
     ) -> DFDLResult<DfdlValue> {
-        let current_path = if ast.needs_infoset_doc() {
+        let current_path = if needs_infoset_doc {
             self.builder.try_current_path_for_element(self.elem_name)?
         } else {
             dfdl_core::types::InfosetPath::root()
@@ -1067,11 +1063,19 @@ impl<'a> ParserEngine<'a> {
             return Ok(static_val.map(alloc::borrow::Cow::Borrowed));
         }
         let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key);
-        // Evaluate compiled expression AST if this property was authored as `{ ... }`.
-        if let Some(ast) = self.core.schema.term_expr_ast(term.id, origin) {
-            let ns = self.core.schema.term_origin_namespaces(term.id, origin);
-            let evaluated = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
-            return Ok(Some(alloc::borrow::Cow::Owned(evaluated)));
+        // Evaluate compiled expression entry if this property was authored as `{ ... }`.
+        if let Some(entry) = self.core.schema.term_expr_entry(term.id, origin) {
+            if let Some(ast) = entry.ast.as_ref() {
+                let ns = self.core.schema.term_origin_namespaces(term.id, origin);
+                let evaluated = self.evaluate_ast_at(
+                    ast,
+                    entry.needs_infoset_doc,
+                    builder,
+                    elem_name,
+                    Some(ns),
+                )?;
+                return Ok(Some(alloc::borrow::Cow::Owned(evaluated)));
+            }
         }
         // Otherwise borrow the static schema string directly with zero heap allocation.
         Ok(static_val.map(alloc::borrow::Cow::Borrowed))
@@ -1629,7 +1633,9 @@ impl<'a> ParserEngine<'a> {
             term,
             reads_byte_order,
             false,
-            |_origin, ast, ns| self.evaluate_ast_at(ast, builder, elem_name, Some(ns)),
+            |_origin, ast, needs_doc, ns| {
+                self.evaluate_ast_at(ast, needs_doc, builder, elem_name, Some(ns))
+            },
         )?;
         if let Some(bo) = res.byte_order {
             self.dynamic_overrides.byte_order = Some(bo);

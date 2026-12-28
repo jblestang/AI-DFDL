@@ -224,7 +224,13 @@ pub fn compile_stop_value_plan(
         })
         .collect::<alloc::vec::Vec<_>>()
         .into_boxed_slice();
-    StopValuePlan { alternatives }
+    let allows_empty_string = alternatives
+        .iter()
+        .any(|alt| alt.is_es || alt.decoded_text.is_empty());
+    StopValuePlan {
+        alternatives,
+        allows_empty_string,
+    }
 }
 
 /// Lowers rare runtime framing properties from a [`crate::ir::CompiledTerm`], compiling

@@ -172,7 +172,7 @@ impl<'a> UnparserEngine<'a> {
     ///
     /// Dynamic expressions are evaluated with the term's in-scope XML namespace bindings from
     /// `term_origin_namespaces` and an expression context optionally carrying the full current
-    /// infoset path (`ast.needs_full_current_path()`).
+    /// infoset path (`entry.needs_infoset_doc`).
     ///
     /// # Normative References
     ///
@@ -195,13 +195,20 @@ impl<'a> UnparserEngine<'a> {
         }
         let origin = ExprOrigin::DynamicProperty(DynamicPropertyKey::BinaryFloatRep);
         // Evaluate compiled XPath/DFDL expression if `binaryFloatRep` is dynamic.
-        if let Some(ast) = self.core.schema.term_expr_ast(term.id, origin) {
-            let schema = self.core.schema;
-            let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
-            ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, origin);
-            let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
-            let s = alloc::format!("{}", val);
-            dfdl_sir::common::parse_binary_float_rep(&s)
+        if let Some(entry) = self.core.schema.term_expr_entry(term.id, origin) {
+            if let Some(ast) = entry.ast.as_ref() {
+                let schema = self.core.schema;
+                let mut ctx = self.try_make_expr_context_opt(entry.needs_infoset_doc)?;
+                ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, origin);
+                let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
+                let s = alloc::format!("{}", val);
+                dfdl_sir::common::parse_binary_float_rep(&s)
+            } else {
+                Ok(term
+                    .binary_format(self.core.schema)
+                    .map(|b| b.binary_float_rep)
+                    .unwrap_or_default())
+            }
         } else {
             // Otherwise read the static property (defaults to IEEE-754 if omitted).
             Ok(term

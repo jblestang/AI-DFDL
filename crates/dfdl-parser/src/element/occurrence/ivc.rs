@@ -95,195 +95,201 @@ impl<'a> ParserEngine<'a> {
         builder: &mut dyn ParseInfosetSink,
         is_hidden: bool,
     ) -> DFDLResult<bool> {
-        // Resolve precompiled SIR AST or surface deferred lowering-time SDE (`SIR-01`).
-        let ivc_ast_opt = self
+        // Resolve precompiled SIR entry or surface deferred lowering-time SDE (`SIR-01`).
+        let ivc_entry_opt = self
             .core
             .schema
-            .resolve_term_expr(term.id, ExprOrigin::InputValueCalc)?
-            .and_then(|e| e.ast.as_ref());
+            .resolve_term_expr(term.id, ExprOrigin::InputValueCalc)?;
 
-        if let Some(ast) = ivc_ast_opt {
-            // Wrap value evaluation, coercion, validation, infoset push, and `setVariable` in a
-            // single closure so non-fatal errors can still trigger an expression discriminator.
-            let ivc_res: DFDLResult<()> = (|| {
-                let raw_val = {
-                    // Only materialize the full `InfosetPath` (including this element's own name)
-                    // when the AST navigates relative/contextual paths; path-independent ASTs
-                    // evaluate cheaply against `InfosetPath::root()`.
-                    let current_path = if ast.needs_full_current_path() {
-                        let mut path = builder.try_current_path()?;
-                        path.try_push(&term.name.local_name)?;
-                        path
-                    } else {
-                        dfdl_core::types::InfosetPath::root()
-                    };
-                    // Evaluate the IVC expression with `term.id` active and its origin-specific
-                    // lexical namespace bindings (`AUD-L03`).
-                    let ns = self
-                        .core
-                        .schema
-                        .term_origin_namespaces(term.id, ExprOrigin::InputValueCalc);
-                    self.with_expr_context(builder, &current_path, Some(term.id), Some(ns), |ctx| {
-                        dfdl_expression::eval_expr(ast, ctx)
-                    })
-                }
-                .map_err(|e| {
-                    // Never downgrade fatal non-SDE errors (`ImplementationLimit`, `TypeError`,
-                    // `InternalInvariant`) into backtrackable `Parse` errors (`AUD-F03`).
-                    if e.is_fatal() && e.kind != DFDLErrorKind::SchemaDefinition {
-                        return e;
-                    }
-                    // Attach the element name for diagnostics unless the error message already names it.
-                    let err_str = alloc::format!("{}", e);
-                    let with_elem = if err_str.contains(&term.name.local_name) {
-                        err_str
-                    } else {
-                        alloc::format!("{} on element '{}'", err_str, term.name.local_name)
-                    };
-                    // Circular references and `NotSimpleValue` type errors are always fatal
-                    // `SchemaDefinition` errors (`R3-M03`). Missing node / OOB index / no-value
-                    // errors promote to RSDE only when `compat_ivc_infoset_rsde` is enabled
-                    // (`Compat` / Apache Daffodil TDML); under `StrictDfdl10` they remain
-                    // backtrackable `Parse` Processing Errors per GFD.240 §9.3.1 and §23.5.3.
-                    let compat_rsde = self.core.schema.compat_ivc_infoset_rsde();
-                    let is_always_sde = matches!(
-                        e.class(),
-                        dfdl_core::ErrorClass::Expression(
-                            dfdl_core::ExprKind::CircularReference
-                                | dfdl_core::ExprKind::NotSimpleValue
+        if let Some(ivc_entry) = ivc_entry_opt {
+            if let Some(ast) = ivc_entry.ast.as_ref() {
+                // Wrap value evaluation, coercion, validation, infoset push, and `setVariable` in a
+                // single closure so non-fatal errors can still trigger an expression discriminator.
+                let ivc_res: DFDLResult<()> = (|| {
+                    let raw_val = {
+                        // Only materialize the full `InfosetPath` (including this element's own name)
+                        // when precompiled SIR flags infoset access (`M02`).
+                        let current_path = if ivc_entry.needs_infoset_doc {
+                            let mut path = builder.try_current_path()?;
+                            path.try_push(&term.name.local_name)?;
+                            path
+                        } else {
+                            dfdl_core::types::InfosetPath::root()
+                        };
+                        // Evaluate the IVC expression with `term.id` active and its origin-specific
+                        // lexical namespace bindings (`AUD-L03`).
+                        let ns = self
+                            .core
+                            .schema
+                            .term_origin_namespaces(term.id, ExprOrigin::InputValueCalc);
+                        self.with_expr_context(
+                            builder,
+                            &current_path,
+                            Some(term.id),
+                            Some(ns),
+                            |ctx| dfdl_expression::eval_expr(ast, ctx),
                         )
-                    );
-                    let is_compat_rsde = compat_rsde
-                        && matches!(
+                    }
+                    .map_err(|e| {
+                        // Never downgrade fatal non-SDE errors (`ImplementationLimit`, `TypeError`,
+                        // `InternalInvariant`) into backtrackable `Parse` errors (`AUD-F03`).
+                        if e.is_fatal() && e.kind != DFDLErrorKind::SchemaDefinition {
+                            return e;
+                        }
+                        // Attach the element name for diagnostics unless the error message already names it.
+                        let err_str = alloc::format!("{}", e);
+                        let with_elem = if err_str.contains(&term.name.local_name) {
+                            err_str
+                        } else {
+                            alloc::format!("{} on element '{}'", err_str, term.name.local_name)
+                        };
+                        // Circular references and `NotSimpleValue` type errors are always fatal
+                        // `SchemaDefinition` errors (`R3-M03`). Missing node / OOB index / no-value
+                        // errors promote to RSDE only when `compat_ivc_infoset_rsde` is enabled
+                        // (`Compat` / Apache Daffodil TDML); under `StrictDfdl10` they remain
+                        // backtrackable `Parse` Processing Errors per GFD.240 §9.3.1 and §23.5.3.
+                        let compat_rsde = self.core.schema.compat_ivc_infoset_rsde();
+                        let is_always_sde = matches!(
                             e.class(),
                             dfdl_core::ErrorClass::Expression(
-                                dfdl_core::ExprKind::MissingNode
-                                    | dfdl_core::ExprKind::ArrayIndexOutOfRange
-                                    | dfdl_core::ExprKind::NodeHasNoValue
+                                dfdl_core::ExprKind::CircularReference
+                                    | dfdl_core::ExprKind::NotSimpleValue
                             )
                         );
-                    // Promote `SchemaDefinition` and infoset RSDEs to fatal `SchemaDefinition` with
-                    // element context, preserving Level-2 subtypes via `with_kind_and_message`.
-                    if e.kind == DFDLErrorKind::SchemaDefinition || is_always_sde || is_compat_rsde
-                    {
-                        let msg = if with_elem.starts_with("Schema Definition Error")
-                            || with_elem.starts_with("Runtime Schema Definition Error")
+                        let is_compat_rsde = compat_rsde
+                            && matches!(
+                                e.class(),
+                                dfdl_core::ErrorClass::Expression(
+                                    dfdl_core::ExprKind::MissingNode
+                                        | dfdl_core::ExprKind::ArrayIndexOutOfRange
+                                        | dfdl_core::ExprKind::NodeHasNoValue
+                                )
+                            );
+                        // Promote `SchemaDefinition` and infoset RSDEs to fatal `SchemaDefinition` with
+                        // element context, preserving Level-2 subtypes via `with_kind_and_message`.
+                        if e.kind == DFDLErrorKind::SchemaDefinition
+                            || is_always_sde
+                            || is_compat_rsde
                         {
-                            with_elem
+                            let msg = if with_elem.starts_with("Schema Definition Error")
+                                || with_elem.starts_with("Runtime Schema Definition Error")
+                            {
+                                with_elem
+                            } else {
+                                alloc::format!("Schema Definition Error: {}", with_elem)
+                            };
+                            e.with_kind_and_message(DFDLErrorKind::SchemaDefinition, msg)
+                                .with_element_context()
                         } else {
-                            alloc::format!("Schema Definition Error: {}", with_elem)
-                        };
-                        e.with_kind_and_message(DFDLErrorKind::SchemaDefinition, msg)
-                            .with_element_context()
-                    } else {
-                        // Non-RSDE expression errors (e.g., arithmetic/cast/lookup failures) remain
-                        // backtrackable `Parse` errors with projected Level-2 subtype.
-                        e.with_kind_and_message(DFDLErrorKind::Parse, with_elem)
-                    }
-                })?;
-                // Validate and coerce the expression result into the target element's simple type.
-                let value = match &term.kind {
-                    SemanticTermKind::SimpleElement { simple_type, .. } => {
-                        // When strict expression coercion is enforced, reject implicit narrowing or
-                        // cross-family conversions that require an explicit XPath constructor/cast.
-                        if !self.options.allow_expression_result_coercion {
-                            validate_expression_result_coercion(&raw_val, simple_type)?;
+                            // Non-RSDE expression errors (e.g., arithmetic/cast/lookup failures) remain
+                            // backtrackable `Parse` errors with projected Level-2 subtype.
+                            e.with_kind_and_message(DFDLErrorKind::Parse, with_elem)
                         }
-                        // `xs:positiveInteger` is lowered as `Integer`/`NonNegativeInteger` plus a
-                        // `minExclusive="0"` facet, so pass that flag to enforce `> 0` bounds.
-                        let is_pos_int = term.is_positive_integer();
-                        coerce_and_validate_ivc_value_with_positive(
-                            &raw_val,
-                            simple_type,
-                            is_pos_int,
-                        )?
-                    }
-                    SemanticTermKind::ComplexElement { .. } => {
-                        // DFDL §17 forbids `dfdl:inputValueCalc` on complex elements.
-                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidAnnotationPlacement,
+                    })?;
+                    // Validate and coerce the expression result into the target element's simple type.
+                    let value = match &term.kind {
+                        SemanticTermKind::SimpleElement { simple_type, .. } => {
+                            // When strict expression coercion is enforced, reject implicit narrowing or
+                            // cross-family conversions that require an explicit XPath constructor/cast.
+                            if !self.options.allow_expression_result_coercion {
+                                validate_expression_result_coercion(&raw_val, simple_type)?;
+                            }
+                            // `xs:positiveInteger` is lowered as `Integer`/`NonNegativeInteger` plus a
+                            // `minExclusive="0"` facet, so pass that flag to enforce `> 0` bounds.
+                            let is_pos_int = term.is_positive_integer();
+                            coerce_and_validate_ivc_value_with_positive(
+                                &raw_val,
+                                simple_type,
+                                is_pos_int,
+                            )?
+                        }
+                        SemanticTermKind::ComplexElement { .. } => {
+                            // DFDL §17 forbids `dfdl:inputValueCalc` on complex elements.
+                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidAnnotationPlacement,
                             "Schema Definition Error: dfdl:inputValueCalc cannot be used on complex elements",
                         ));
-                    }
-                    // Fallback arm for non-element term variants (should not occur for IVC).
-                    _ => raw_val,
-                };
-                // Run XSD facet and `fixed` value checks when validation is enabled (`Limited` or `Full`).
-                // Validation errors are recorded non-fatally in `self.validation_errors`.
-                if self.core.validation_mode != ValidationMode::Off {
-                    let vplan = self.require_validation_plan(term.id)?;
-                    let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
-                    let check_fixed = vplan.has_fixed_constraint;
-                    if check_facets {
-                        // Pass `None` as byte position because IVC elements consume no wire bytes.
-                        let dropped = self.core.schema.push_facet_validation_errors(
-                            term,
-                            &value,
-                            &term.name,
-                            None,
-                            &mut self.core.diagnostics.errors,
-                        )?;
-                        // Track any diagnostics dropped if the validation vector hit capacity.
-                        self.core.diagnostics.errors_dropped =
-                            self.core.diagnostics.errors_dropped.saturating_add(dropped);
-                    }
-                    if check_fixed {
-                        if let Some(st) = term.simple_type() {
-                            // `push_fixed_value_validation_error` returns `false` if the bounded
-                            // validation error list could not accept the diagnostic.
-                            if !self.core.schema.push_fixed_value_validation_error(
+                        }
+                        // Fallback arm for non-element term variants (should not occur for IVC).
+                        _ => raw_val,
+                    };
+                    // Run XSD facet and `fixed` value checks when validation is enabled (`Limited` or `Full`).
+                    // Validation errors are recorded non-fatally in `self.validation_errors`.
+                    if self.core.validation_mode != ValidationMode::Off {
+                        let vplan = self.require_validation_plan(term.id)?;
+                        let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
+                        let check_fixed = vplan.has_fixed_constraint;
+                        if check_facets {
+                            // Pass `None` as byte position because IVC elements consume no wire bytes.
+                            let dropped = self.core.schema.push_facet_validation_errors(
                                 term,
                                 &value,
-                                st,
                                 &term.name,
                                 None,
                                 &mut self.core.diagnostics.errors,
-                            ) {
-                                self.core.diagnostics.errors_dropped =
-                                    self.core.diagnostics.errors_dropped.saturating_add(1);
+                            )?;
+                            // Track any diagnostics dropped if the validation vector hit capacity.
+                            self.core.diagnostics.errors_dropped =
+                                self.core.diagnostics.errors_dropped.saturating_add(dropped);
+                        }
+                        if check_fixed {
+                            if let Some(st) = term.simple_type() {
+                                // `push_fixed_value_validation_error` returns `false` if the bounded
+                                // validation error list could not accept the diagnostic.
+                                if !self.core.schema.push_fixed_value_validation_error(
+                                    term,
+                                    &value,
+                                    st,
+                                    &term.name,
+                                    None,
+                                    &mut self.core.diagnostics.errors,
+                                ) {
+                                    self.core.diagnostics.errors_dropped =
+                                        self.core.diagnostics.errors_dropped.saturating_add(1);
+                                }
+                            }
+                        }
+                    }
+                    // Emit the calculated simple value into the infoset stream with resolved visibility.
+                    builder.push_event_with_hidden(
+                        InfosetEvent::SimpleValue {
+                            name: term.name.clone(),
+                            value,
+                        },
+                        is_hidden,
+                    )?;
+                    // Execute `dfdl:setVariable` statements after the element value is materialized so
+                    // variable expressions may reference the newly pushed value.
+                    if term.stmt_flags.has_set_variables() {
+                        self.execute_set_variables(term, builder, Some(&term.name.local_name))?;
+                    }
+                    Ok(())
+                })();
+                // On a non-fatal IVC failure, still run any expression discriminator so a fatal
+                // discriminator error (such as an SDE/RSDE inside the discriminator) overrides it.
+                if let Err(ref orig_err) = ivc_res {
+                    if !orig_err.is_fatal() && term.stmt_flags.has_expr_discriminator() {
+                        if let Err(disc_err) =
+                            self.evaluate_discriminator(term, Some(&term.name.local_name), builder)
+                        {
+                            // Ignore non-fatal discriminator failures so `orig_err` remains primary.
+                            if disc_err.is_fatal() {
+                                return Err(disc_err);
                             }
                         }
                     }
                 }
-                // Emit the calculated simple value into the infoset stream with resolved visibility.
-                builder.push_event_with_hidden(
-                    InfosetEvent::SimpleValue {
-                        name: term.name.clone(),
-                        value,
-                    },
-                    is_hidden,
-                )?;
-                // Execute `dfdl:setVariable` statements after the element value is materialized so
-                // variable expressions may reference the newly pushed value.
-                if term.stmt_flags.has_set_variables() {
-                    self.execute_set_variables(term, builder, Some(&term.name.local_name))?;
+                // Propagate any IVC evaluation, coercion, or `setVariable` error before post-statements.
+                ivc_res?;
+                // DFDL §9.5.1: Expression discriminators must execute before expression asserts.
+                if term.stmt_flags.has_expr_discriminator() {
+                    self.evaluate_discriminator(term, Some(&term.name.local_name), builder)?;
                 }
-                Ok(())
-            })();
-            // On a non-fatal IVC failure, still run any expression discriminator so a fatal
-            // discriminator error (such as an SDE/RSDE inside the discriminator) overrides it.
-            if let Err(ref orig_err) = ivc_res {
-                if !orig_err.is_fatal() && term.stmt_flags.has_expr_discriminator() {
-                    if let Err(disc_err) =
-                        self.evaluate_discriminator(term, Some(&term.name.local_name), builder)
-                    {
-                        // Ignore non-fatal discriminator failures so `orig_err` remains primary.
-                        if disc_err.is_fatal() {
-                            return Err(disc_err);
-                        }
-                    }
+                // Evaluate expression `<dfdl:assert>` statements after discriminator resolution.
+                if term.stmt_flags.has_expr_asserts() {
+                    self.evaluate_asserts(term, Some(&term.name.local_name), builder)?;
                 }
+                return Ok(true);
             }
-            // Propagate any IVC evaluation, coercion, or `setVariable` error before post-statements.
-            ivc_res?;
-            // DFDL §9.5.1: Expression discriminators must execute before expression asserts.
-            if term.stmt_flags.has_expr_discriminator() {
-                self.evaluate_discriminator(term, Some(&term.name.local_name), builder)?;
-            }
-            // Evaluate expression `<dfdl:assert>` statements after discriminator resolution.
-            if term.stmt_flags.has_expr_asserts() {
-                self.evaluate_asserts(term, Some(&term.name.local_name), builder)?;
-            }
-            return Ok(true);
         }
         // Term does not carry `dfdl:inputValueCalc`; let the caller parse a wire occurrence.
         Ok(false)

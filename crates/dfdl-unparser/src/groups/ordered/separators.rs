@@ -94,7 +94,12 @@ impl<'a> UnparserEngine<'a> {
                 )? {
                     Some(entry) => {
                         if let Some(ref sir_ast) = entry.ast {
-                            self.eval_dynamic_separator_ast(ctx, sir_ast, start_m_idx)
+                            self.eval_dynamic_separator_ast(
+                                ctx,
+                                sir_ast,
+                                entry.needs_infoset_doc,
+                                start_m_idx,
+                            )
                         } else {
                             Ok((None, true))
                         }
@@ -146,6 +151,7 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         ctx: &SequenceUnparseArgs<'s>,
         ast: &dfdl_core::expr::ExprAst,
+        needs_infoset_doc: bool,
         start_m_idx: usize,
     ) -> DFDLResult<(Option<Cow<'s, str>>, bool)>
     where
@@ -156,9 +162,9 @@ impl<'a> UnparserEngine<'a> {
         let prev_arr = self.core.in_array_context;
         self.core.current_occurs_index = ctx.seq_occurs_index;
         self.core.in_array_context = ctx.seq_in_array_context;
-        // Request full current infoset path only when the compiled AST accesses relative paths.
+        // Request full current infoset path only when precompiled SIR requires it (`M02`).
         let eval_res = {
-            let mut expr_ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
+            let mut expr_ctx = self.try_make_expr_context_opt(needs_infoset_doc)?;
             dfdl_expression::eval_expr(ast, &mut expr_ctx)
         };
         // Always restore the prior array context before inspecting or propagating `eval_res`.

@@ -1174,11 +1174,11 @@ impl<'a> UnparserEngine<'a> {
                     ))));
                 }
             }
-            if let Some(ref ast) = entry.ast {
+            if entry.ast.is_some() {
                 let schema = self.core.schema;
                 let force_general = self.core.fused_telemetry.force_general_exec;
-                // Construct expression context only requesting full `current_path` if the AST uses it.
-                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
+                // Construct expression context only requesting full `current_path` when SIR requires it (`M02`).
+                let mut ctx = self.try_make_expr_context_opt(entry.needs_infoset_doc)?;
                 ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, origin);
                 let val = dfdl_expression::eval_compiled_expr(entry, &mut ctx, force_general)?;
                 return Ok(Some(alloc::borrow::Cow::Owned(value_into_string(val))));
@@ -1214,67 +1214,33 @@ impl<'a> UnparserEngine<'a> {
         term: &SemanticTerm,
         eff_enc: &dfdl_core::encoding::EncodingKind,
     ) -> bool {
-        // Check `lengthKind="explicit"` with a statically known constant length.
-        if self.eff_length_kind(term) == LengthKind::Explicit
-            && self.eff_explicit_length_const(term).is_some()
-        {
-            // Variable-width character encodings (UTF-8 or variable UTF-16) vary byte length per code point.
-            if term.framing.length_units == LengthUnits::Characters
-                && (eff_enc.is_variable_width()
-                    || (eff_enc.is_utf16() && term.framing.utf16_width == Utf16Width::Variable))
-            {
-                return false;
+        use dfdl_sir::semantic::StaticLengthFlags;
+        // O(1) read of precomputed `TermAnalysis::static_length_flags` combined with dynamic
+        // `MeasureStrip` and effective runtime encoding (`M07`).
+        let flags = term.analysis.static_length_flags;
+        match self.control.measure_strip {
+            MeasureStrip::Text { keep_len: false } => false,
+            MeasureStrip::HexBinary => {
+                matches!(
+                    term.framing.length_kind,
+                    LengthKind::Explicit | LengthKind::Implicit
+                ) && flags.contains(StaticLengthFlags::IMPLICIT_BINARY_FIXED_WIDTH)
             }
-            if let Some(st) = term.simple_type() {
-                // `xs:hexBinary` with `lengthUnits="characters"` is disallowed/value-dependent.
-                if st == dfdl_core::infoset::DfdlSimpleType::HexBinary
-                    && term.framing.length_units == LengthUnits::Characters
+            MeasureStrip::None | MeasureStrip::Text { keep_len: true } => {
+                if flags.contains(StaticLengthFlags::IMPLICIT_VALUE_INDEPENDENT)
+                    || flags.contains(StaticLengthFlags::EXPLICIT_VALUE_INDEPENDENT_STATIC_ENC)
                 {
-                    return false;
-                }
-                // Calendar text formats and ICU `textNumberPattern` formats can change output width by value.
-                if term.framing.representation == Representation::Text
-                    && (matches!(
-                        st,
-                        dfdl_core::infoset::DfdlSimpleType::Date
-                            | dfdl_core::infoset::DfdlSimpleType::Time
-                            | dfdl_core::infoset::DfdlSimpleType::DateTime
-                    ) || term
-                        .text_format(self.core.schema)
-                        .and_then(|tf| tf.text_number_pattern.as_deref())
-                        .is_some())
+                    true
+                } else if flags
+                    .contains(StaticLengthFlags::EXPLICIT_VALUE_INDEPENDENT_IF_FIXED_CHAR_ENC)
                 {
-                    return false;
+                    !eff_enc.is_variable_width()
+                        && !(eff_enc.is_utf16() && term.framing.utf16_width == Utf16Width::Variable)
+                } else {
+                    false
                 }
             }
-            return true;
         }
-        // Check `lengthKind="implicit"` binary primitives with fixed IEEE-754 / two's-complement bit widths.
-        if self.eff_length_kind(term) == LengthKind::Implicit
-            && term.framing.representation == Representation::Binary
-        {
-            // Only fixed-width binary scalars (1-bit/byte-aligned bool, 8/16/32/64-bit ints,
-            // 32/64-bit IEEE-754 floats) have value-independent lengths; variable binary decimals,
-            // packed/BCD numbers, and strings/hexBinary are excluded.
-            if let Some(st) = term.simple_type() {
-                return matches!(
-                    st,
-                    dfdl_core::infoset::DfdlSimpleType::Boolean
-                        | dfdl_core::infoset::DfdlSimpleType::Byte
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedByte
-                        | dfdl_core::infoset::DfdlSimpleType::Short
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedShort
-                        | dfdl_core::infoset::DfdlSimpleType::Int
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedInt
-                        | dfdl_core::infoset::DfdlSimpleType::Long
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedLong
-                        | dfdl_core::infoset::DfdlSimpleType::Float
-                        | dfdl_core::infoset::DfdlSimpleType::Double
-                );
-            }
-        }
-        // All other combinations (Delimited, Prefixed, Pattern, Complex, etc.) depend on value/content.
-        false
     }
 
     /// Returns a borrowed reference to the effective character encoding for `term`,
@@ -1396,8 +1362,8 @@ impl<'a> UnparserEngine<'a> {
             term,
             reads_byte_order,
             true,
-            |_origin, ast, ns| {
-                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
+            |_origin, ast, needs_doc, ns| {
+                let mut ctx = self.try_make_expr_context_opt(needs_doc)?;
                 ctx.in_scope_namespaces = ns;
                 let val = dfdl_expression::eval_expr(ast, &mut ctx)?;
                 Ok(value_into_string(val))
@@ -3590,15 +3556,16 @@ impl<'a> UnparserEngine<'a> {
         }
         let mut is_measurement_placeholder = false;
         let schema = self.core.schema;
-        // Resolve precompiled SIR OVC AST or surface deferred lowering-time SDE (`SIR-01`).
-        let Some(sir_ast) = schema
-            .resolve_term_expr(term.id, ExprOrigin::OutputValueCalc)?
-            .and_then(|e| e.ast.as_ref())
+        // Resolve precompiled SIR OVC entry or surface deferred lowering-time SDE (`SIR-01`).
+        let Some(ovc_entry) = schema.resolve_term_expr(term.id, ExprOrigin::OutputValueCalc)?
         else {
             return Ok(None);
         };
+        let Some(sir_ast) = ovc_entry.ast.as_ref() else {
+            return Ok(None);
+        };
         let eval_res = {
-            let mut ctx = self.try_make_expr_context_opt(sir_ast.needs_full_current_path())?;
+            let mut ctx = self.try_make_expr_context_opt(ovc_entry.needs_infoset_doc)?;
             ctx.in_scope_namespaces =
                 schema.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
             dfdl_expression::eval_expr(sir_ast, &mut ctx)

@@ -68,9 +68,8 @@ use dfdl_core::infoset::tree::{InfosetElement, InfosetNode};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_sir::semantic::{EffectFlags, SemanticSchema, SemanticTermKind, SequenceMemberPlan};
 use dfdl_sir::types::{
-    EmptyValueDelimiterPolicy, EscapeKind, GenerateEscapeBlock, LengthKind, LengthUnits, NilKind,
-    NilValueDelimiterPolicy, NodeId, OccursCountKind, Representation, SeparatorSuppressionPolicy,
-    SequenceKind,
+    EmptyValueDelimiterPolicy, EscapeKind, GenerateEscapeBlock, LengthKind, NilKind,
+    NilValueDelimiterPolicy, NodeId, OccursCountKind, SeparatorSuppressionPolicy, SequenceKind,
 };
 
 use crate::UnparserEngine;
@@ -1158,56 +1157,10 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (Explicit and Implicit Lengths)
     /// - [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228) (Unparser Suspensions)
     pub(crate) fn fixed_term_bit_width(schema: &SemanticSchema, term_id: NodeId) -> Option<usize> {
-        let term = schema.semantic_term(term_id)?;
-        // Complex elements have no single scalar bit width here.
-        if let Some(st) = term.simple_type() {
-            // Only pure binary scalars without initiator/terminator framing have a constant bit width.
-            if term.framing.representation == Representation::Binary
-                && term.framing.initiator.is_none()
-                && term.framing.terminator.is_none()
-            {
-                if term.framing.length_kind == LengthKind::Explicit {
-                    if let Some(len) = term.framing.explicit_length {
-                        // Prefer per-character bit width when available, falling back to encoding unit bits.
-                        let unit_bits = usize::from(
-                            term.framing
-                                .encoding_char_bits
-                                .unwrap_or(term.framing.encoding_unit_bits),
-                        );
-                        // Scale static length from `lengthUnits` into raw bits using saturating arithmetic.
-                        return Some(match term.framing.length_units {
-                            LengthUnits::Bits => len,
-                            LengthUnits::Bytes => len.saturating_mul(8),
-                            LengthUnits::Characters => len.saturating_mul(unit_bits),
-                        });
-                    }
-                } else if term.framing.length_kind == LengthKind::Implicit {
-                    // Fixed-width binary primitives map directly to their standard bit widths;
-                    // variable/arbitrary-precision types (e.g., `Decimal`, `Integer`, `String`) return `None`.
-                    return match st {
-                        // 8-bit fixed binary scalar types.
-                        dfdl_core::infoset::DfdlSimpleType::Byte
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedByte => Some(8),
-                        // 16-bit fixed binary integer types.
-                        dfdl_core::infoset::DfdlSimpleType::Short
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedShort => Some(16),
-                        // 32-bit fixed binary boolean (DFDL §13.10), integer, and IEEE-754 float.
-                        dfdl_core::infoset::DfdlSimpleType::Boolean
-                        | dfdl_core::infoset::DfdlSimpleType::Int
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedInt
-                        | dfdl_core::infoset::DfdlSimpleType::Float => Some(32),
-                        // 64-bit fixed binary integer and IEEE-754 double-precision float.
-                        dfdl_core::infoset::DfdlSimpleType::Long
-                        | dfdl_core::infoset::DfdlSimpleType::UnsignedLong
-                        | dfdl_core::infoset::DfdlSimpleType::Double => Some(64),
-                        // Arbitrary-length or non-fixed types cannot reserve a fixed bit slot.
-                        _ => None,
-                    };
-                }
-            }
-        }
-        // Non-binary, delimited, dynamic-length, or non-fixed types cannot reserve a fixed bit span.
-        None
+        // Delegate to centralized SIR helper backed by `implicit_binary_bit_width` (`M06`).
+        schema
+            .semantic_term(term_id)
+            .and_then(|t| t.fixed_binary_bit_width())
     }
 
     /// Returns `true` when complex infoset element `parent` with inner model group `group_id`

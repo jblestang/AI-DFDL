@@ -1025,11 +1025,16 @@ pub fn try_lower_with_options(
             || entry.deps.uses_dynamic_property_fn
             || entry.ast.as_ref().is_some_and(expr_ast_uses_length_fn)
     });
+    let has_occurs_stop_value = extended_framing
+        .iter()
+        .any(|ef| ef.occurs_stop_value_plan.is_some());
+    let needs_infoset_tree = !expr_inventory.is_empty() || has_occurs_stop_value;
     let capabilities = SchemaCapabilities::from_flags(
         has_hidden_groups,
         has_length_fn_exprs,
         has_dynamic_bo_enc_or_unsignaled_utf,
-    );
+    )
+    .with_needs_infoset_tree(needs_infoset_tree);
 
     // Built-in `dfdl:*` predefined variables occupy the first 4 slots; user variables (`len > 4`),
     // variable-mutating statements, layers, unparsed expressions, or `$var` references

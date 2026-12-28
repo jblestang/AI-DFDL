@@ -52,9 +52,12 @@ pub fn lower_occurrence_plan(
     can_be_empty_on_unparse: bool,
 ) -> OccurrencePlan {
     let props = &term.properties;
-    // Classify scalar vs. array multiplicity using XSD minOccurs/maxOccurs.
-    let is_scalar = elem.min_occurs == 1 && elem.max_occurs == Some(1);
-    let is_array = elem.max_occurs != Some(1);
+    // Classify declared scalar vs. array multiplicity per GFD.240 §5.3.1 (`M05`).
+    // `maxOccurs = 0` is `Prohibited` (not an array); §16.1 acquisition stays on `occurs_count_kind`.
+    let cardinality =
+        dfdl_sir::semantic::CardinalityKind::from_bounds(elem.min_occurs, elem.max_occurs);
+    let is_scalar = cardinality.is_scalar();
+    let is_array = cardinality.is_array();
     let occurs_count_kind = props.occurs_count_kind;
     // Extract constant occursCount; dynamic expressions evaluate at runtime instead.
     let occurs_count_constant = match props.occurs_count_prop.as_ref() {
@@ -96,6 +99,7 @@ pub fn lower_occurrence_plan(
         occurs_count_constant,
         is_scalar,
         is_array,
+        cardinality,
         is_parsed,
         is_stop_value,
         is_simple_repr,
@@ -377,6 +381,24 @@ pub fn sequence_plan_try_lower_with_budget(
         None
     };
 
+    // M03: Precompute 1-byte sequence dispatch classification using explicit overlap priority.
+    let execution_kind = if props.sequence_kind == SequenceKind::Unordered {
+        dfdl_sir::semantic::SequenceExecutionKind::Unordered
+    } else if seq.members.is_empty() {
+        dfdl_sir::semantic::SequenceExecutionKind::EmptyStatements
+    } else if has_floating_members {
+        if members
+            .iter()
+            .all(|m| !m.has_representation || m.is_floating)
+        {
+            dfdl_sir::semantic::SequenceExecutionKind::AllFloating
+        } else {
+            dfdl_sir::semantic::SequenceExecutionKind::MixedFloating
+        }
+    } else {
+        dfdl_sir::semantic::SequenceExecutionKind::Ordered
+    };
+
     Ok(SequencePlan {
         kind: props.sequence_kind,
         separator,
@@ -385,6 +407,7 @@ pub fn sequence_plan_try_lower_with_budget(
         initiated_content: props.initiated_content,
         is_empty_statement_sequence: seq.members.is_empty(),
         has_floating_members,
+        execution_kind,
         members,
         unordered_meta,
         fixed_binary,

@@ -111,22 +111,20 @@ impl<'a> ParserEngine<'a> {
             return Ok(alloc::borrow::Cow::Borrowed(static_raw.unwrap_or("")));
         }
         let origin = dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key);
-        // Resolve precompiled runtime expression AST or surface deferred lowering-time SDE (`SIR-01`).
-        if let Some(ast) = self
-            .core
-            .schema
-            .resolve_term_expr(term.id, origin)?
-            .and_then(|e| e.ast.as_ref())
-        {
-            let ns = self.core.schema.term_origin_namespaces(term.id, origin);
-            let val = self.evaluate_ast_at(ast, builder, None, Some(ns))?;
-            // Validate DFDL character entities and property-specific constraints at runtime
-            // because dynamic expressions bypass static schema-compile literal validation.
-            dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
-                prop_key.as_dfdl_name(),
-                &val,
-            )?;
-            return Ok(alloc::borrow::Cow::Owned(val));
+        // Resolve precompiled runtime expression entry or surface deferred lowering-time SDE (`SIR-01`).
+        if let Some(entry) = self.core.schema.resolve_term_expr(term.id, origin)? {
+            if let Some(ast) = entry.ast.as_ref() {
+                let ns = self.core.schema.term_origin_namespaces(term.id, origin);
+                let val =
+                    self.evaluate_ast_at(ast, entry.needs_infoset_doc, builder, None, Some(ns))?;
+                // Validate DFDL character entities and property-specific constraints at runtime
+                // because dynamic expressions bypass static schema-compile literal validation.
+                dfdl_core::properties::entities::validate_dfdl_property_entities_evaluated(
+                    prop_key.as_dfdl_name(),
+                    &val,
+                )?;
+                return Ok(alloc::borrow::Cow::Owned(val));
+            }
         }
         // Static property fast path: borrow directly without heap allocation.
         Ok(alloc::borrow::Cow::Borrowed(static_raw.unwrap_or("")))
@@ -135,7 +133,7 @@ impl<'a> ParserEngine<'a> {
     /// Evaluates a pre-compiled `ExprAst` in the current parser execution context and coerces the
     /// result to a string.
     ///
-    /// Materializes a full `InfosetPath` only when `ast.needs_infoset_doc()` is true, avoiding
+    /// Materializes a full `InfosetPath` only when `needs_infoset_doc` is true, avoiding
     /// path construction overhead for expressions that reference only constants or variables.
     ///
     /// # Arguments
@@ -163,12 +161,13 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn evaluate_ast_at(
         &mut self,
         ast: &dfdl_core::expr::ast::ExprAst,
+        needs_infoset_doc: bool,
         builder: &dyn ParseInfosetSink,
         elem_name: Option<&str>,
         namespaces: Option<&[(alloc::string::String, alloc::string::String)]>,
     ) -> DFDLResult<String> {
-        // Skip constructing the current element InfosetPath if the AST never accesses the infoset.
-        let current_path = if ast.needs_infoset_doc() {
+        // Skip constructing the current element InfosetPath if precompiled SIR proves no infoset access (`M02`).
+        let current_path = if needs_infoset_doc {
             builder.try_current_path_for_element(elem_name)?
         } else {
             dfdl_core::types::InfosetPath::root()
@@ -233,7 +232,8 @@ impl<'a> ParserEngine<'a> {
             // `{ expr }`: parse inner XPath text and evaluate in the parser's expression context.
             dfdl_core::expr::PropertySyntax::Expression(inner) => {
                 let ast = dfdl_core::expr::parse_expr(inner)?;
-                self.evaluate_ast_at(&ast, builder, elem_name, namespaces)
+                let needs_doc = ast.needs_infoset_doc();
+                self.evaluate_ast_at(&ast, needs_doc, builder, elem_name, namespaces)
             }
         }
     }

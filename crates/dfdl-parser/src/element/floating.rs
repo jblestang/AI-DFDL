@@ -71,11 +71,8 @@ impl<'a> ParserEngine<'a> {
         builder: &mut dyn ParseInfosetSink,
         sep_opts: UnorderedSeqSepOpts<'_>,
     ) -> DFDLResult<()> {
-        let all_represented_floating = seq
-            .members
-            .iter()
-            .all(|m| !self.core.schema.term_has_representation(m.member_id) || m.is_floating);
-        if all_represented_floating {
+        // Use precomputed `SequenceExecutionKind` instead of scanning `seq.members` per call (`M03`).
+        if seq.execution_kind == dfdl_sir::semantic::SequenceExecutionKind::AllFloating {
             return self.parse_unordered_sequence(seq_term, seq, builder, sep_opts);
         }
 
