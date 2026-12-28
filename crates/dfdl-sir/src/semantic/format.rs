@@ -224,9 +224,14 @@ pub enum CompiledPadSpec {
 
 impl CompiledPadSpec {
     /// Parses a raw DFDL pad property string into a typed `Char` or `RawByte` specification.
+    ///
+    /// Fast-paths entity-free strings (e.g. `" "`, `"0"`) without heap allocation.
     #[inline]
     #[must_use]
     pub fn parse(raw: &str) -> Self {
+        if !raw.contains('%') {
+            return Self::Char(raw.chars().next().unwrap_or(' '));
+        }
         if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(raw) {
             Self::RawByte(rb)
         } else {

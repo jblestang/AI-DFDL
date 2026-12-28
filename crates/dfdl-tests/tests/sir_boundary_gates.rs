@@ -1922,21 +1922,28 @@ fn r01_static_text_boolean_1000_occurs_lazy_sde_and_dynamic() {
         .map(|i| if i % 2 == 0 { b'1' } else { b'0' })
         .collect();
     let mut ref_doc = None;
-    for (label, sir, force_gen) in [
-        ("A_ref_gen", &ref_sir, true),
-        ("C_opt_gen", &opt_sir, true),
-        ("D_opt_spec", &opt_sir, false),
+    for (label, sir, force_gen, expected_revals) in [
+        ("A_ref_gen", &ref_sir, true, 1000),
+        ("B_ref_spec", &ref_sir, false, 1000),
+        ("C_opt_gen", &opt_sir, true, 1000),
+        ("D_opt_spec", &opt_sir, false, 0),
     ] {
         let mut r = BitReader::new(
             SliceByteSource::new(&data),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let doc = ParserEngine::new(sir, &mut r)
-            .with_force_general_exec(force_gen)
+        let mut parser = ParserEngine::new(sir, &mut r).with_force_general_exec(force_gen);
+        let doc = parser
             .parse_document()
             .unwrap_or_else(|e| panic!("{label} failed: {e}"));
+        let revals = parser.runtime_bool_revalidations();
+        drop(parser);
         assert_eq!(r.position().0, 8000, "{label} bit count");
+        assert_eq!(
+            revals, expected_revals,
+            "{label} runtime_bool_revalidations mismatch"
+        );
         if let Some(ref prev) = ref_doc {
             assert_eq!(&doc, prev, "{label} infoset mismatch");
         } else {
@@ -1944,8 +1951,77 @@ fn r01_static_text_boolean_1000_occurs_lazy_sde_and_dynamic() {
         }
     }
 
-    // 2. Dynamic text boolean expression still evaluates and validates at runtime.
+    // 1b. Static invalid text boolean (equal-length mismatch) raises deferred SDE lazily at bit 0,
+    //     and does NOT fail when placed on an untaken choice branch.
+    let mut sb_bad = SchemaBuilder::new();
+    let bad_bool_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Explicit,
+        length_units: LengthUnits::Characters,
+        length: Some(4),
+        text_pad_kind: TextPadKind::None,
+        text_trim_kind: TextTrimKind::None,
+        boolean: Some(Box::new(dfdl_hir::ir::BooleanProperties {
+            text_boolean_true_rep_prop: Some(DfdlProp::constant(String::from("true"))),
+            text_boolean_false_rep_prop: Some(DfdlProp::constant(String::from("no"))),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let bad_bool_root = sb_bad
+        .add_term_with_props(
+            QName::local("badFlag"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("badFlag"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Boolean),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            bad_bool_props,
+        )
+        .unwrap();
+    sb_bad.set_root(bad_bool_root);
+    let bad_bool_sir = sb_bad.build_semantic().expect("lazy compile must succeed");
+    let mut r_bad = BitReader::new(
+        SliceByteSource::new(b"true"),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let bad_err = ParserEngine::new(&bad_bool_sir, &mut r_bad)
+        .parse_document()
+        .unwrap_err();
+    assert_eq!(bad_err.kind, DFDLErrorKind::SchemaDefinition);
+    assert_eq!(
+        r_bad.position().0,
+        0,
+        "error must occur before reading payload"
+    );
+
+    // 2. T1: Genuinely dynamic text boolean backed by external variables across 2 sessions
+    //    on the SAME compiled SIR (`Y`/`N` then `T`/`F`).
+    use dfdl_core::expr::variables::VariableDirection;
+    use dfdl_core::infoset::state::ElementState;
+    use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement};
+    use dfdl_core::infoset::DfdlValue;
+    use dfdl_core::io::{BitWriter, VecByteSink};
+
     let mut sb_dyn = SchemaBuilder::new();
+    sb_dyn.define_variable_full(
+        QName::local("trueTok"),
+        DfdlSimpleType::String,
+        Some(DfdlValue::String(String::from("Y"))),
+        VariableDirection::Both,
+        true,
+    );
+    sb_dyn.define_variable_full(
+        QName::local("falseTok"),
+        DfdlSimpleType::String,
+        Some(DfdlValue::String(String::from("N"))),
+        VariableDirection::Both,
+        true,
+    );
     let dyn_b = sb_dyn
         .add_term_with_props(
             QName::local("flag"),
@@ -1967,14 +2043,14 @@ fn r01_static_text_boolean_1000_occurs_lazy_sde_and_dynamic() {
                 boolean: Some(Box::new(dfdl_hir::ir::BooleanProperties {
                     text_boolean_true_rep_prop: Some(DfdlProp::Expression(Box::new(
                         DfdlPropExpr {
-                            raw: String::from("{ 'Y' }"),
-                            ast: parse_expr("'Y'").unwrap(),
+                            raw: String::from("{ $trueTok }"),
+                            ast: parse_expr("$trueTok").unwrap(),
                         },
                     ))),
                     text_boolean_false_rep_prop: Some(DfdlProp::Expression(Box::new(
                         DfdlPropExpr {
-                            raw: String::from("{ 'N' }"),
-                            ast: parse_expr("'N'").unwrap(),
+                            raw: String::from("{ $falseTok }"),
+                            ast: parse_expr("$falseTok").unwrap(),
                         },
                     ))),
                     ..Default::default()
@@ -1985,21 +2061,79 @@ fn r01_static_text_boolean_1000_occurs_lazy_sde_and_dynamic() {
         .unwrap();
     sb_dyn.set_root(dyn_b);
     let dyn_sir = sb_dyn.build_semantic().expect("dyn bool sir");
-    let mut r_dyn = BitReader::new(
+    let dyn_mask = dyn_sir
+        .semantic_term(dyn_b)
+        .expect("dyn bool term")
+        .framing
+        .dynamic_props;
+    assert!(dyn_mask.contains(dfdl_sir::semantic::DynamicPropertyKey::TextBooleanTrueRep));
+    assert!(dyn_mask.contains(dfdl_sir::semantic::DynamicPropertyKey::TextBooleanFalseRep));
+
+    // Session 1: Y/N -> b"Y" parses as true.
+    let mut r_s1 = BitReader::new(
         SliceByteSource::new(b"Y"),
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let doc_dyn = ParserEngine::new(&dyn_sir, &mut r_dyn)
-        .parse_document()
-        .expect("dyn bool parse");
+    let mut p_s1 = ParserEngine::new(&dyn_sir, &mut r_s1);
+    p_s1.set_external_variable("trueTok", "Y").unwrap();
+    p_s1.set_external_variable("falseTok", "N").unwrap();
+    let doc_s1 = p_s1.parse_document().expect("session 1 parse");
+    assert_eq!(p_s1.runtime_bool_revalidations(), 1);
     assert_eq!(
-        doc_dyn.root.as_ref().and_then(|e| match &e.state {
-            dfdl_core::infoset::state::ElementState::Value(v) => Some(v),
+        doc_s1.root.as_ref().and_then(|e| match &e.state {
+            ElementState::Value(v) => Some(v),
             _ => None,
         }),
-        Some(&dfdl_core::infoset::DfdlValue::Boolean(true))
+        Some(&DfdlValue::Boolean(true))
     );
+
+    // Session 2 on SAME SIR: T/F -> stale b"Y" rejected, b"T" parses as true, unparse emits b"T".
+    let mut r_s2_stale = BitReader::new(
+        SliceByteSource::new(b"Y"),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut p_s2_stale = ParserEngine::new(&dyn_sir, &mut r_s2_stale);
+    p_s2_stale.set_external_variable("trueTok", "T").unwrap();
+    p_s2_stale.set_external_variable("falseTok", "F").unwrap();
+    assert_eq!(
+        p_s2_stale.parse_document().unwrap_err().kind,
+        DFDLErrorKind::Parse
+    );
+
+    let mut r_s2 = BitReader::new(
+        SliceByteSource::new(b"T"),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut p_s2 = ParserEngine::new(&dyn_sir, &mut r_s2);
+    p_s2.set_external_variable("trueTok", "T").unwrap();
+    p_s2.set_external_variable("falseTok", "F").unwrap();
+    let doc_s2 = p_s2.parse_document().expect("session 2 parse");
+    assert_eq!(
+        doc_s2.root.as_ref().and_then(|e| match &e.state {
+            ElementState::Value(v) => Some(v),
+            _ => None,
+        }),
+        Some(&DfdlValue::Boolean(true))
+    );
+
+    let mut w_s2 = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut u_s2 = dfdl_unparser::UnparserEngine::new(&dyn_sir, &mut w_s2);
+    u_s2.set_external_variable("trueTok", "T").unwrap();
+    u_s2.set_external_variable("falseTok", "F").unwrap();
+    u_s2.unparse_document(&InfosetDocument::with_root(InfosetElement::simple(
+        QName::local("flag"),
+        ElementState::Value(DfdlValue::Boolean(true)),
+    )))
+    .expect("session 2 unparse");
+    w_s2.flush().expect("flush");
+    assert_eq!(w_s2.into_sink().into_vec().as_slice(), b"T");
 }
 
 /// `R04` + `R05`: Binary calendar `binarySeconds` unparse reuses `CompiledBinaryEpoch::tz_offset_minutes`
@@ -2128,4 +2262,365 @@ fn r04_r05_binary_calendar_epoch_offset_and_iana_dst() {
     )
     .0;
     assert_eq!(explicit_override, summer_base);
+
+    // T3: parse AND unparse roundtrip with epoch `1970-01-01T05:30:00+05:30` for 0, -1, +1.
+    let build_cal_sir = |epoch: &str, tz: &str, observe_dst: bool| {
+        let mut sb = SchemaBuilder::new();
+        let e_id = sb
+            .add_term_with_props(
+                QName::local("ts"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("ts"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::DateTime),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    byte_order: ByteOrder::BigEndian,
+                    length_kind: LengthKind::Explicit,
+                    length_units: LengthUnits::Bytes,
+                    length: Some(4),
+                    calendar: Some(Box::new(dfdl_hir::ir::CalendarProperties {
+                        binary_calendar_rep: BinaryCalendarRep::BinarySeconds,
+                        binary_calendar_epoch: Some(String::from(epoch)),
+                        calendar_time_zone_prop: (!tz.is_empty())
+                            .then(|| DfdlProp::constant(String::from(tz))),
+                        calendar_observe_dst: observe_dst,
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        sb.set_root(e_id);
+        sb.build_semantic().expect("cal sir")
+    };
+    let t3_sir = build_cal_sir("1970-01-01T05:30:00+05:30", "UTC", true);
+    for raw_sec in [-1i32, 0i32, 1i32] {
+        let bytes = raw_sec.to_be_bytes();
+        let mut r = BitReader::new(
+            SliceByteSource::new(&bytes),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let parsed = ParserEngine::new(&t3_sir, &mut r)
+            .parse_document()
+            .expect("t3 parse");
+        let mut w = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_unparser::UnparserEngine::new(&t3_sir, &mut w)
+            .unparse_document(&parsed)
+            .expect("t3 unparse");
+        w.flush().expect("flush");
+        assert_eq!(w.into_sink().into_vec().as_slice(), bytes.as_slice());
+    }
+
+    // R05 DST transitions: spring-forward gap and fall-back fold in America/New_York
+    // must produce identical offsets under general and specialized execution.
+    let ny_sir = build_cal_sir("1970-01-01T00:00:00Z", "America/New_York", true);
+    let run_unparse = |sir: &dfdl_sir::semantic::SemanticSchema, val: &str, force_gen: bool| {
+        let doc = InfosetDocument::with_root(InfosetElement::simple(
+            QName::local("ts"),
+            ElementState::Value(DfdlValue::DateTime(String::from(val).into())),
+        ));
+        let mut w = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_unparser::UnparserEngine::new(sir, &mut w)
+            .with_force_general_exec(force_gen)
+            .unparse_document(&doc)
+            .expect("dst unparse");
+        w.flush().expect("flush");
+        let b = w.into_sink().into_vec();
+        i32::from_be_bytes([b[0], b[1], b[2], b[3]])
+    };
+    let utc_sir = build_cal_sir("1970-01-01T00:00:00Z", "UTC", true);
+    // Gap `2023-03-12T02:30:00` resolves laxly to post-gap EDT (-04:00 = +4h from UTC).
+    let gap_gen = run_unparse(&ny_sir, "2023-03-12T02:30:00", true);
+    let gap_spec = run_unparse(&ny_sir, "2023-03-12T02:30:00", false);
+    let gap_utc = run_unparse(&utc_sir, "2023-03-12T02:30:00Z", false);
+    assert_eq!(gap_gen, gap_spec);
+    assert_eq!(gap_spec - gap_utc, 4 * 3600);
+    // Fold `2023-11-05T01:30:00` selects earlier (pre-fold) EDT (-04:00 = +4h from UTC).
+    let fold_gen = run_unparse(&ny_sir, "2023-11-05T01:30:00", true);
+    let fold_spec = run_unparse(&ny_sir, "2023-11-05T01:30:00", false);
+    let fold_utc = run_unparse(&utc_sir, "2023-11-05T01:30:00Z", false);
+    assert_eq!(fold_gen, fold_spec);
+    assert_eq!(fold_spec - fold_utc, 4 * 3600);
+}
+
+/// `T2` (`R03`): Verifies actual emitted bytes for `%NL;` separators under UTF-8 LF/CRLF,
+/// UTF-16BE LF/CRLF, and a dynamic external `$nlVar` switching LF/CRLF on the same SIR.
+#[test]
+fn r03_t2_output_new_line_bytes_utf8_utf16_and_dynamic() {
+    use dfdl_core::encoding::EncodingKind;
+    use dfdl_core::expr::parse_expr;
+    use dfdl_core::expr::variables::VariableDirection;
+    use dfdl_core::infoset::state::ElementState;
+    use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement};
+    use dfdl_core::infoset::DfdlValue;
+    use dfdl_core::io::{BitWriter, VecByteSink};
+    use dfdl_sir::types::DfdlPropExpr;
+
+    let make_doc = || {
+        let mut root = InfosetElement::complex(QName::local("root"));
+        root.children.push(dfdl_core::infoset::InfosetNode::Element(
+            InfosetElement::simple(
+                QName::local("a"),
+                ElementState::Value(DfdlValue::String(String::from("x"))),
+            ),
+        ));
+        root.children.push(dfdl_core::infoset::InfosetNode::Element(
+            InfosetElement::simple(
+                QName::local("b"),
+                ElementState::Value(DfdlValue::String(String::from("y"))),
+            ),
+        ));
+        InfosetDocument::with_root(root)
+    };
+    let build_nl_sir = |enc: EncodingKind, nl_prop: DfdlProp<String>, dynamic_var: bool| {
+        let mut sb = SchemaBuilder::new();
+        if dynamic_var {
+            sb.define_variable_full(
+                QName::local("nlVar"),
+                DfdlSimpleType::String,
+                Some(DfdlValue::String(String::from("%LF;"))),
+                VariableDirection::Both,
+                true,
+            );
+        }
+        let a_id = sb
+            .add_term_with_props(
+                QName::local("a"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("a"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    encoding: enc,
+                    encoding_prop: DfdlProp::constant(enc),
+                    length_kind: LengthKind::Explicit,
+                    length_units: LengthUnits::Characters,
+                    length: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let b_id = sb
+            .add_term_with_props(
+                QName::local("b"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("b"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    encoding: enc,
+                    encoding_prop: DfdlProp::constant(enc),
+                    length_kind: LengthKind::Explicit,
+                    length_units: LengthUnits::Characters,
+                    length: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut seq_props = ResolvedProperties {
+            representation: Representation::Text,
+            encoding: enc,
+            encoding_prop: DfdlProp::constant(enc),
+            separator_prop: Some(DfdlProp::constant(String::from("%NL;"))),
+            ..Default::default()
+        };
+        seq_props.ext_mut().output_new_line_prop = Some(nl_prop);
+        let seq_id = sb
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![a_id, b_id],
+                }),
+                seq_props,
+            )
+            .unwrap();
+        let root_id = sb
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq_id),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        sb.set_root(root_id);
+        sb.build_semantic().expect("nl sir")
+    };
+    let emit = |sir: &dfdl_sir::semantic::SemanticSchema, nl_var: Option<&str>| {
+        let mut w = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut u = dfdl_unparser::UnparserEngine::new(sir, &mut w);
+        if let Some(v) = nl_var {
+            u.set_external_variable("nlVar", v).unwrap();
+        }
+        u.unparse_document(&make_doc()).expect("nl unparse");
+        w.flush().expect("flush");
+        w.into_sink().into_vec()
+    };
+
+    assert_eq!(
+        emit(
+            &build_nl_sir(
+                EncodingKind::Utf8,
+                DfdlProp::constant(String::from("%LF;")),
+                false
+            ),
+            None
+        ),
+        b"x\ny"
+    );
+    assert_eq!(
+        emit(
+            &build_nl_sir(
+                EncodingKind::Utf8,
+                DfdlProp::constant(String::from("%CR;%LF;")),
+                false
+            ),
+            None
+        ),
+        b"x\r\ny"
+    );
+    assert_eq!(
+        emit(
+            &build_nl_sir(
+                EncodingKind::Utf16Be,
+                DfdlProp::constant(String::from("%LF;")),
+                false
+            ),
+            None
+        ),
+        &[0x00, b'x', 0x00, 0x0A, 0x00, b'y']
+    );
+    assert_eq!(
+        emit(
+            &build_nl_sir(
+                EncodingKind::Utf16Be,
+                DfdlProp::constant(String::from("%CR;%LF;")),
+                false
+            ),
+            None
+        ),
+        &[0x00, b'x', 0x00, 0x0D, 0x00, 0x0A, 0x00, b'y']
+    );
+
+    let dyn_sir = build_nl_sir(
+        EncodingKind::Utf8,
+        DfdlProp::Expression(Box::new(DfdlPropExpr {
+            raw: String::from("{ $nlVar }"),
+            ast: parse_expr("$nlVar").unwrap(),
+        })),
+        true,
+    );
+    assert_eq!(emit(&dyn_sir, Some("%LF;")), b"x\ny");
+    assert_eq!(emit(&dyn_sir, Some("%CR;%LF;")), b"x\r\ny");
+}
+
+/// `T5` (`R10`): Verifies identical parse/unparse for `%SP;` entity vs literal `' '`
+/// and verbatim preservation of raw byte pad `%#r00;`.
+#[test]
+fn r10_t5_pad_entity_literal_and_raw_byte_roundtrip() {
+    use dfdl_core::infoset::state::ElementState;
+    use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement};
+    use dfdl_core::infoset::DfdlValue;
+    use dfdl_core::io::{BitWriter, VecByteSink};
+    use dfdl_sir::types::{TextJustification, TextPadKind, TextTrimKind};
+
+    let roundtrip = |pad_char: &str, expected_bytes: &[u8]| {
+        let mut sb = SchemaBuilder::new();
+        let e_id = sb
+            .add_term_with_props(
+                QName::local("s"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("s"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Explicit,
+                    length_units: LengthUnits::Bytes,
+                    length: Some(4),
+                    text_pad_kind: TextPadKind::PadChar,
+                    text_trim_kind: TextTrimKind::PadChar,
+                    text_string_justification: TextJustification::Left,
+                    text_pad_char: String::from(pad_char),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        sb.set_root(e_id);
+        let sir = sb.build_semantic().expect("pad sir");
+
+        let doc = InfosetDocument::with_root(InfosetElement::simple(
+            QName::local("s"),
+            ElementState::Value(DfdlValue::String(String::from("ab"))),
+        ));
+        let mut w = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_unparser::UnparserEngine::new(&sir, &mut w)
+            .unparse_document(&doc)
+            .expect("pad unparse");
+        w.flush().expect("flush");
+        let bytes = w.into_sink().into_vec();
+        assert_eq!(bytes.as_slice(), expected_bytes, "pad '{pad_char}' unparse");
+
+        let mut r = BitReader::new(
+            SliceByteSource::new(expected_bytes),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let parsed = ParserEngine::new(&sir, &mut r)
+            .parse_document()
+            .expect("pad parse");
+        assert_eq!(
+            parsed.root.as_ref().and_then(|e| match &e.state {
+                ElementState::Value(v) => Some(v),
+                _ => None,
+            }),
+            Some(&DfdlValue::String(String::from("ab"))),
+            "pad '{pad_char}' parse"
+        );
+    };
+
+    roundtrip(" ", b"ab  ");
+    roundtrip("%SP;", b"ab  ");
+    roundtrip("%#r00;", b"ab\x00\x00");
 }

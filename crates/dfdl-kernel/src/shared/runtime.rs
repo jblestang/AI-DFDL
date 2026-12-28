@@ -117,6 +117,8 @@ pub struct FusedExecTelemetry {
     pub hits: usize,
     /// Number of sequence entries handled by general execution instead of a fused plan.
     pub fallbacks: usize,
+    /// Number of runtime `validate_and_decode_text_boolean_reps` calls performed (`R01`).
+    pub runtime_bool_revalidations: usize,
 }
 
 impl FusedExecTelemetry {
@@ -132,6 +134,12 @@ impl FusedExecTelemetry {
         self.fallbacks = self.fallbacks.saturating_add(1);
     }
 
+    /// Increments the runtime text-boolean revalidation counter with saturation (`R01`).
+    #[inline]
+    pub fn record_bool_revalidation(&mut self) {
+        self.runtime_bool_revalidations = self.runtime_bool_revalidations.saturating_add(1);
+    }
+
     /// Creates a fresh zeroed telemetry record inheriting `force_general_exec` from `self`.
     #[inline]
     #[must_use]
@@ -140,14 +148,18 @@ impl FusedExecTelemetry {
             force_general_exec: self.force_general_exec,
             hits: 0,
             fallbacks: 0,
+            runtime_bool_revalidations: 0,
         }
     }
 
-    /// Adds a child sub-engine's hit and fallback counters into `self`.
+    /// Adds a child sub-engine's hit, fallback, and boolean-revalidation counters into `self`.
     #[inline]
     pub fn merge_from(&mut self, other: Self) {
         self.hits = self.hits.saturating_add(other.hits);
         self.fallbacks = self.fallbacks.saturating_add(other.fallbacks);
+        self.runtime_bool_revalidations = self
+            .runtime_bool_revalidations
+            .saturating_add(other.runtime_bool_revalidations);
     }
 }
 
@@ -808,14 +820,26 @@ mod tests {
             force_general_exec: true,
             hits: 3,
             fallbacks: 1,
+            runtime_bool_revalidations: 2,
         };
         let mut child = tel.forked();
         assert!(child.force_general_exec);
-        assert_eq!((child.hits, child.fallbacks), (0, 0));
+        assert_eq!(
+            (
+                child.hits,
+                child.fallbacks,
+                child.runtime_bool_revalidations
+            ),
+            (0, 0, 0)
+        );
         child.record_hit();
         child.record_fallback();
         child.record_fallback();
+        child.record_bool_revalidation();
         tel.merge_from(child);
-        assert_eq!((tel.hits, tel.fallbacks), (4, 3));
+        assert_eq!(
+            (tel.hits, tel.fallbacks, tel.runtime_bool_revalidations),
+            (4, 3, 3)
+        );
     }
 }

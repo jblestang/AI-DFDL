@@ -696,7 +696,13 @@ impl TdmlRunner {
             let prev_failed = run_env.report.failed;
             Self::run_single_test_case(suite, tc, &mut run_env);
             if run_env.report.failed > prev_failed {
-                run_env.report.failed_cases.push(tc.name.clone());
+                let msg = run_env
+                    .report
+                    .failure_messages
+                    .last()
+                    .cloned()
+                    .unwrap_or_default();
+                run_env.report.failed_cases.push((tc.name.clone(), msg));
             }
         }
 

@@ -654,6 +654,13 @@ impl<'a> ParserEngine<'a> {
         )
     }
 
+    /// Returns the number of runtime `validate_and_decode_text_boolean_reps` calls performed (`R01`).
+    #[inline]
+    #[must_use]
+    pub const fn runtime_bool_revalidations(&self) -> usize {
+        self.core.fused_telemetry.runtime_bool_revalidations
+    }
+
     /// Forces all expressions through general `eval_expr` instead of semantic fast paths (test-only).
     ///
     /// # Arguments

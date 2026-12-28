@@ -217,6 +217,7 @@ jobs:
         env:
           TDML_STRICT_PROPS: "1"
           TDML_STRICT_MAX_FAILURES: "199"
+          TDML_STRICT_UPDATE_BASELINE: "0"
         run: cargo test --locked --release -p dfdl-tests tests::tdml_core::test_apache_daffodil_official_tdml_suite -- --exact --nocapture
 
   build:

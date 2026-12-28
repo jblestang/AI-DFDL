@@ -648,6 +648,7 @@ impl<'a> ParserEngine<'a> {
                     let tr = tf.and_then(|t| t.text_boolean_true_rep.as_deref());
                     let fr = tf.and_then(|t| t.text_boolean_false_rep.as_deref());
                     let enc = self.core.schema.encoding(term.framing.encoding_id);
+                    self.core.fused_telemetry.record_bool_revalidation();
                     let _ = dfdl_core::properties::entities::validate_and_decode_text_boolean_reps(
                         tr,
                         fr,
@@ -672,6 +673,7 @@ impl<'a> ParserEngine<'a> {
                     .encoding
                     .as_ref()
                     .unwrap_or_else(|| self.core.schema.encoding(term.framing.encoding_id));
+                self.core.fused_telemetry.record_bool_revalidation();
                 let _ = dfdl_core::properties::entities::validate_and_decode_text_boolean_reps(
                     tr,
                     fr,

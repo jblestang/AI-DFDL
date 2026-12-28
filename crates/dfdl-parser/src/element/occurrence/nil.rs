@@ -1331,8 +1331,31 @@ impl<'a> ParserEngine<'a> {
             is_delimited,
             sub_byte_malformed,
         } = opts;
-        let (pad_char_str, eff_nil_trim) = self.nil_pad_char_and_trim(term);
-        let pad_raw_byte = dfdl_core::properties::parse_raw_byte_entity(pad_char_str);
+        let mut pad_buf = [0u8; 4];
+        let (pad_char_str, pad_raw_byte, eff_nil_trim) = match term.simple_type() {
+            Some(st) => {
+                let trim = if !self.core.fused_telemetry.force_general_exec {
+                    term.effective_trim_kind()
+                } else {
+                    TextFormatPlan::effective_trim_kind(
+                        term.framing.text_trim_kind,
+                        term.text_format(self.core.schema),
+                        term.calendar_plan(self.core.schema),
+                        st,
+                    )
+                };
+                match term.effective_pad_spec(self.core.schema, st) {
+                    dfdl_sir::semantic::CompiledPadSpec::RawByte(rb) => ("", Some(rb), trim),
+                    dfdl_sir::semantic::CompiledPadSpec::Char(ch) => {
+                        (&*ch.encode_utf8(&mut pad_buf), None, trim)
+                    }
+                }
+            }
+            None => {
+                let (s, trim) = self.nil_pad_char_and_trim(term);
+                (s, dfdl_core::properties::parse_raw_byte_entity(s), trim)
+            }
+        };
         // Sub-byte encodings were already decoded to UTF-8 in `read_nil_text_sub_byte`.
         let (raw_dec_res, raw_malformed) = if self.eff_encoding_char_bits_sir(term).is_some() {
             (

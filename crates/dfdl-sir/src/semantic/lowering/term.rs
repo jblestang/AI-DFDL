@@ -548,7 +548,15 @@ impl SemanticTerm {
         let extras = tf.and_then(|t| t.static_extras.as_deref());
         let fallback = extras
             .and_then(|e| e.string_pad_spec)
-            .or_else(|| tf.map(|t| CompiledPadSpec::parse(t.text_pad_char.as_str())))
+            .or_else(|| {
+                tf.map(|t| {
+                    if t.text_pad_char == " " {
+                        CompiledPadSpec::Char(' ')
+                    } else {
+                        CompiledPadSpec::parse(t.text_pad_char.as_str())
+                    }
+                })
+            })
             .unwrap_or(CompiledPadSpec::Char(' '));
         if simple_type.is_numeric() {
             extras

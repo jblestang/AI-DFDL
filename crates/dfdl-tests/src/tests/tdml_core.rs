@@ -626,8 +626,8 @@ fn run_apache_daffodil_official_tdml_suite_impl(override_file_filter: Option<&st
     let mut total_passed = 0usize;
     let mut total_xfailed = 0usize;
     let mut total_failed = 0usize;
-    let mut actual_failed_ids: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::new();
+    let mut actual_failed_map: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
     let mut total_cases = 0usize;
     let mut suites_executed = 0usize;
     let mut known_malformed_skipped = 0usize;
@@ -786,8 +786,11 @@ fn run_apache_daffodil_official_tdml_suite_impl(override_file_filter: Option<&st
             total_passed = total_passed.saturating_add(report.passed);
             total_xfailed = total_xfailed.saturating_add(report.xfailed);
             total_failed = total_failed.saturating_add(report.failed);
-            for case_name in &report.failed_cases {
-                actual_failed_ids.insert(format!("{}::{}", rel_path, case_name));
+            for (case_name, fmsg) in &report.failed_cases {
+                actual_failed_map.insert(
+                    format!("{}::{}", rel_path, case_name),
+                    String::from(classify_tdml_failure_category(fmsg)),
+                );
             }
             total_cases = total_cases.saturating_add(report.total);
             suites_executed = suites_executed.saturating_add(1);
@@ -1437,9 +1440,18 @@ fn run_apache_daffodil_official_tdml_suite_impl(override_file_filter: Option<&st
         total_passed > 0,
         "Passed 0 test cases from Apache Daffodil section TDML files"
     );
+    // Refuse baseline regeneration under ANY active case or file filter.
+    let strict_props = std::env::var("TDML_STRICT_PROPS").as_deref() == Ok("1");
+    let update_baseline = std::env::var("TDML_STRICT_UPDATE_BASELINE").as_deref() == Ok("1");
+    if update_baseline {
+        assert!(
+            strict_props && file_filter.is_none() && test_filter.is_none(),
+            "Refusing TDML_STRICT_UPDATE_BASELINE=1 without TDML_STRICT_PROPS=1 or under an active TDML_FILTER/TDML_FILE_FILTER"
+        );
+    }
     // Enforce strict zero-failure and accounting gates on unfiltered runs and the `multiFile.tdml` smoke run.
     // Reporter-coverage runs (`conformance_reporter_test.tdml`) and ad-hoc filtered runs skip these gates.
-    if (override_file_filter.is_none() && test_filter.is_none())
+    if (file_filter.is_none() && test_filter.is_none())
         || override_file_filter == Some("section06/namespaces/multiFile.tdml")
     {
         // Every TDML file must be readable and valid XML (except the allowlisted malformed fixtures).
@@ -1453,53 +1465,43 @@ fn run_apache_daffodil_official_tdml_suite_impl(override_file_filter: Option<&st
             "Unexpected TDML XML parse errors: {:?}",
             xml_parse_errors
         );
-        // Strict-property TDML gate: enforce nominative baseline (`strict_tdml_baseline.txt`)
+        // Strict-property TDML gate: enforce nominative + category baseline (`strict_tdml_baseline.txt`)
         // plus optional `TDML_STRICT_MAX_FAILURES` ceiling when `TDML_STRICT_PROPS=1`.
-        let strict_props = std::env::var("TDML_STRICT_PROPS").as_deref() == Ok("1");
-        if strict_props && override_file_filter.is_none() {
+        if strict_props && file_filter.is_none() && test_filter.is_none() {
             let baseline_path =
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("strict_tdml_baseline.txt");
-            if std::env::var("TDML_STRICT_UPDATE_BASELINE").as_deref() == Ok("1") {
+            if update_baseline {
                 let mut content = String::from(
-                    "# Strict-property TDML nominative baseline (sorted <rel_path>::<case_name>)\n",
+                    "# Strict-property TDML nominative baseline (sorted <rel_path>::<case_name>\\t<category>)\n",
                 );
-                for id in &actual_failed_ids {
+                for (id, cat) in &actual_failed_map {
                     content.push_str(id);
+                    content.push('\t');
+                    content.push_str(cat);
                     content.push('\n');
                 }
                 std::fs::write(&baseline_path, content)
                     .expect("failed to write strict_tdml_baseline.txt");
                 eprintln!(
-                    "Updated {} with {} strict-TDML failure IDs.",
+                    "Updated {} with {} strict-TDML failure entries.",
                     baseline_path.display(),
-                    actual_failed_ids.len()
+                    actual_failed_map.len()
                 );
             } else {
                 let raw = std::fs::read_to_string(&baseline_path)
                     .expect("failed to read strict_tdml_baseline.txt");
-                let baseline_ids: std::collections::BTreeSet<String> = raw
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                    .map(String::from)
-                    .collect();
-                let unexpected_new: Vec<&String> =
-                    actual_failed_ids.difference(&baseline_ids).collect();
-                let newly_passing: Vec<&String> =
-                    baseline_ids.difference(&actual_failed_ids).collect();
-                if !newly_passing.is_empty() {
-                    eprintln!(
-                        "Strict TDML: {} baseline case(s) now pass (consider tightening baseline): {:?}",
-                        newly_passing.len(),
-                        newly_passing.iter().take(10).collect::<Vec<_>>()
-                    );
+                match verify_strict_tdml_baseline(&actual_failed_map, &raw, total_cases, 4680) {
+                    Ok(newly_passing) => {
+                        if !newly_passing.is_empty() {
+                            eprintln!(
+                                "Strict TDML: {} baseline case(s) no longer fail (consider tightening baseline): {:?}",
+                                newly_passing.len(),
+                                newly_passing.iter().take(10).collect::<Vec<_>>()
+                            );
+                        }
+                    }
+                    Err(err_msg) => panic!("{}", err_msg),
                 }
-                assert!(
-                    unexpected_new.is_empty(),
-                    "Unexpected NEW strict-TDML failures not in strict_tdml_baseline.txt ({} new): {:?}",
-                    unexpected_new.len(),
-                    unexpected_new
-                );
             }
             if let Some(max_failures) = std::env::var("TDML_STRICT_MAX_FAILURES")
                 .ok()
@@ -1925,4 +1927,149 @@ fn test_toplevel_annotation_invalid_02_case() {
     );
     // Confirm every executed case passed directly.
     assert_eq!(report.passed, report.total);
+}
+
+/// Classifies a TDML failure message into its canonical baseline category label.
+fn classify_tdml_failure_category(msg: &str) -> &'static str {
+    if msg.contains("failed schema compilation") {
+        "schema_compile"
+    } else if msg.contains("unexpectedly failed parse") {
+        "parse_error"
+    } else if msg.contains("expected parse error but succeeded")
+        || msg.contains("expected unparse error but succeeded")
+    {
+        "expected_error_not_raised"
+    } else if msg.contains("infoset mismatch") {
+        "infoset_mismatch"
+    } else if msg.contains("unparse failed") || msg.contains("unparse output bytes mismatch") {
+        "unparse_failure"
+    } else if msg.contains("error message mismatch") || msg.contains("validation error mismatch") {
+        "error_msg_mismatch"
+    } else {
+        "other"
+    }
+}
+
+/// Verifies strict-TDML failures against a sorted `<id>\t<category>` nominative baseline.
+///
+/// Rejects corpus shrinkage (`executed_cases < min_cases`), any new failure ID absent from
+/// `baseline_raw`, and any failure whose category shifted relative to the baseline.
+/// Returns the list of baseline IDs that no longer fail.
+fn verify_strict_tdml_baseline(
+    actual: &std::collections::BTreeMap<String, String>,
+    baseline_raw: &str,
+    executed_cases: usize,
+    min_cases: usize,
+) -> Result<Vec<String>, String> {
+    if executed_cases < min_cases {
+        return Err(format!(
+            "Strict TDML corpus shrinkage detected: executed {} cases (< minimum {})",
+            executed_cases, min_cases
+        ));
+    }
+    let mut baseline: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for line in baseline_raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let (id, cat) = line.split_once('\t').unwrap_or((line, ""));
+        baseline.insert(String::from(id), String::from(cat));
+    }
+    let unexpected_new: Vec<&String> = actual
+        .keys()
+        .filter(|id| !baseline.contains_key(*id))
+        .collect();
+    if !unexpected_new.is_empty() {
+        return Err(format!(
+            "Unexpected NEW strict-TDML failure(s) not in strict_tdml_baseline.txt ({}): {:?}",
+            unexpected_new.len(),
+            unexpected_new
+        ));
+    }
+    let category_changed: Vec<String> = actual
+        .iter()
+        .filter_map(|(id, actual_cat)| {
+            let base_cat = baseline.get(id)?;
+            (base_cat != actual_cat)
+                .then(|| format!("{id}: baseline '{base_cat}' -> actual '{actual_cat}'"))
+        })
+        .collect();
+    if !category_changed.is_empty() {
+        return Err(format!(
+            "Strict-TDML failure category change(s) detected ({}): {:?}",
+            category_changed.len(),
+            category_changed
+        ));
+    }
+    Ok(baseline
+        .keys()
+        .filter(|id| !actual.contains_key(*id))
+        .cloned()
+        .collect())
+}
+
+/// `T4`: Nominative + category strict-TDML verifier rejects substitutions, category shifts,
+/// and corpus shrinkage while reporting healed baseline entries.
+#[test]
+fn test_strict_tdml_baseline_verifier_rejects_substitution_category_change_and_shrinkage() {
+    use std::collections::BTreeMap;
+
+    let baseline = "\
+# Strict-property TDML nominative baseline
+suiteA.tdml::case1\tschema_compile
+suiteA.tdml::case2\terror_msg_mismatch
+";
+    // 1. Exact match -> Ok(empty).
+    let mut exact = BTreeMap::new();
+    exact.insert(
+        String::from("suiteA.tdml::case1"),
+        String::from("schema_compile"),
+    );
+    exact.insert(
+        String::from("suiteA.tdml::case2"),
+        String::from("error_msg_mismatch"),
+    );
+    assert_eq!(
+        verify_strict_tdml_baseline(&exact, baseline, 4689, 4680),
+        Ok(Vec::new())
+    );
+
+    // 2. Substitution of case2 -> case3 (same total count 2) must fail.
+    let mut substituted = BTreeMap::new();
+    substituted.insert(
+        String::from("suiteA.tdml::case1"),
+        String::from("schema_compile"),
+    );
+    substituted.insert(
+        String::from("suiteA.tdml::case3"),
+        String::from("error_msg_mismatch"),
+    );
+    let sub_err = verify_strict_tdml_baseline(&substituted, baseline, 4689, 4680).unwrap_err();
+    assert!(sub_err.contains("Unexpected NEW strict-TDML failure"));
+
+    // 3. Category change on existing case1 must fail.
+    let mut cat_shift = exact.clone();
+    cat_shift.insert(
+        String::from("suiteA.tdml::case1"),
+        String::from("parse_error"),
+    );
+    let cat_err = verify_strict_tdml_baseline(&cat_shift, baseline, 4689, 4680).unwrap_err();
+    assert!(cat_err.contains("category change"));
+
+    // 4. Corpus shrinkage (executed < minimum) must fail.
+    let shrink_err = verify_strict_tdml_baseline(&exact, baseline, 100, 4680).unwrap_err();
+    assert!(shrink_err.contains("corpus shrinkage"));
+
+    // 5. Healed case returns its ID in Ok(...).
+    let mut healed = BTreeMap::new();
+    healed.insert(
+        String::from("suiteA.tdml::case1"),
+        String::from("schema_compile"),
+    );
+    assert_eq!(
+        verify_strict_tdml_baseline(&healed, baseline, 4689, 4680),
+        Ok(vec![String::from("suiteA.tdml::case2")])
+    );
 }

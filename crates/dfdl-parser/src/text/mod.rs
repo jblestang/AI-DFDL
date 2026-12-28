@@ -7,7 +7,7 @@
 //!    or delimited fields, handles `escapeBlock` / `escapeCharacter` schemes (`escape`)
 //!    and delimiter lookahead (`delim_scan`), and decodes bytes or sub-byte codes to UTF-8.
 //! 2. **Scalar Decoding (`parse_scalar`, `zoned`)**: Trims padding according to
-//!    `dfdl:textTrimKind` and the type-specific pad character from `pad_char_for_type`,
+//!    `dfdl:textTrimKind` and `SemanticTerm::effective_pad_spec`,
 //!    evaluates dynamic DFDL properties, and converts the text into a typed `DfdlValue`.
 //!
 //! # Key Invariants
@@ -40,66 +40,9 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::DFDLResult;
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, ParseInfosetSink};
-use dfdl_sir::semantic::{SemanticSchema, SemanticTerm};
+use dfdl_sir::semantic::SemanticTerm;
 
 use super::ParserEngine;
-
-/// Selects the effective text pad character property for `simple_type`.
-///
-/// Looks up the type-specific pad character property on `term` (numeric, calendar, or
-/// boolean) and falls back to `textStringPadCharacter` (`TextFormatPlan::text_pad_char`),
-/// defaulting to `" "` if `term` has no attached text format plan.
-///
-/// # Arguments
-///
-/// - `simple_type`: Logical XSD simple type (`DfdlSimpleType`) driving property selection.
-/// - `schema`: Compiled `SemanticSchema` owning the format and calendar property tables.
-/// - `term`: `SemanticTerm` whose pre-resolved `TextFormatPlan` and `CalendarPlan` are queried.
-///
-/// # Returns
-///
-/// Borrowed pad specification `&'s str` valid for the lifetime of `schema`. Depending on the
-/// schema definition, this may be a decoded Unicode string or an unresolved raw-byte entity
-/// such as `"%#r00;"`.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (Padding and Trimming)
-/// - [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163) (`dfdl:textStringPadCharacter`)
-/// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) (`dfdl:textNumberPadCharacter`)
-/// - [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173) (`dfdl:textCalendarPadCharacter`)
-/// - [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176) (`dfdl:textBooleanPadCharacter`)
-#[inline]
-pub(super) fn pad_char_for_type<'s>(
-    simple_type: DfdlSimpleType,
-    schema: &'s SemanticSchema,
-    term: &SemanticTerm,
-) -> &'s str {
-    // Resolve the generic text pad character (`textStringPadCharacter`, default `" "`) as fallback.
-    let tf = term.text_format(schema);
-    let fallback = tf.map_or(" ", |t| t.text_pad_char.as_str());
-    // Dispatch by simple-type family so each XSD category honors its dedicated DFDL pad property.
-    if simple_type.is_numeric() {
-        // Numeric types (`xs:int`, `xs:decimal`, `xs:float`, etc.) prefer `textNumberPadCharacter`.
-        tf.and_then(|t| t.text_number_pad_character.as_deref())
-            .unwrap_or(fallback)
-    } else if matches!(
-        simple_type,
-        DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime
-    ) {
-        // Calendar types query the separate `CalendarPlan` for `textCalendarPadCharacter`.
-        term.calendar_plan(schema)
-            .and_then(|c| c.text_calendar_pad_character.as_deref())
-            .unwrap_or(fallback)
-    } else if simple_type == DfdlSimpleType::Boolean {
-        // Boolean elements check `textBooleanPadCharacter` before falling back.
-        tf.and_then(|t| t.text_boolean_pad_character.as_deref())
-            .unwrap_or(fallback)
-    } else {
-        // String, hexBinary, and remaining types use `textStringPadCharacter` directly.
-        fallback
-    }
-}
 
 impl<'a> ParserEngine<'a> {
     /// Parses a text scalar value using a precomputed `PhysicalCodecPlan`.

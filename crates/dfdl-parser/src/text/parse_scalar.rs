@@ -280,32 +280,29 @@ fn trim_scalar_text<'a>(
     already_trimmed: bool,
     trim_kind: TextTrimKind,
 ) -> &'a str {
-    // Resolve the type-specific pad character (e.g. `textNumberPadCharacter` for numbers)
-    // and check whether it uses a raw-byte entity such as `%#r00;`.
-    let pad_char_str = super::pad_char_for_type(simple_type, schema, term);
-    let pad_raw_byte = dfdl_core::properties::parse_raw_byte_entity(pad_char_str);
-    // Raw-byte pad entities are handled at byte level during framing; avoid char-level trimming.
-    // Likewise, skip redundant trimming if framing already stripped pad characters.
-    if already_trimmed || pad_raw_byte.is_some() {
+    // Skip redundant trimming when framing already stripped pad characters.
+    if already_trimmed {
         return raw_val_str;
     }
+    // Resolve pre-parsed type-specific pad spec (`Char` or `RawByte`, `R10`) so entity-encoded
+    // pads like `%SP;` match their decoded Unicode scalar rather than literal entity text (`T5`).
+    let pad_ch = match term.effective_pad_spec(schema, simple_type) {
+        dfdl_sir::semantic::CompiledPadSpec::RawByte(_) => return raw_val_str,
+        dfdl_sir::semantic::CompiledPadSpec::Char(ch) => ch,
+    };
     // Strip matching pad characters from the head, tail, or both ends per `textTrimKind`.
-    // `TextTrimKind::PadChar` trims both ends symmetrically using the resolved pad character set.
     let trimmed = match trim_kind {
         TextTrimKind::None => raw_val_str,
-        TextTrimKind::Head => raw_val_str.trim_start_matches(|c: char| pad_char_str.contains(c)),
-        TextTrimKind::Tail => raw_val_str.trim_end_matches(|c: char| pad_char_str.contains(c)),
-        TextTrimKind::Both | TextTrimKind::PadChar => {
-            raw_val_str.trim_matches(|c: char| pad_char_str.contains(c))
-        }
+        TextTrimKind::Head => raw_val_str.trim_start_matches(pad_ch),
+        TextTrimKind::Tail => raw_val_str.trim_end_matches(pad_ch),
+        TextTrimKind::Both | TextTrimKind::PadChar => raw_val_str.trim_matches(pad_ch),
     };
     // Preserve a single `"0"` when numeric zero-padding consumed every `'0'` in a non-empty field
     // (for example, `"0000"` with `textNumberPadCharacter="0"` represents numeric zero, not empty).
-    let zero_pad = pad_raw_byte.map_or_else(|| pad_char_str.contains('0'), |rb| rb == b'0');
     if simple_type.is_numeric()
         && trimmed.is_empty()
         && !raw_val_str.is_empty()
-        && zero_pad
+        && pad_ch == '0'
         && raw_val_str.bytes().all(|b| b == b'0')
     {
         "0"
