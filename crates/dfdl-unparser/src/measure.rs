@@ -853,7 +853,7 @@ fn measure_element_content_core(
     if let Some(c) = cache {
         *unparser.content_length_cache.borrow_mut() = c.borrow().clone();
     }
-    unparser.doc = doc;
+    unparser.infoset = doc.map(crate::UnparseInfoset::Document);
     unparser.base_path = path.clone();
     // Execute `dfdl:newVariableInstance` in the parent path context per DFDL §7.7.2 before entering `term`.
     // Evaluating NVI defaultValue expressions in the parent scope avoids self-reference cycles.
@@ -1188,7 +1188,8 @@ fn measure_element_content_core(
                     }
                 } else {
                     // Unparse complex element's model group (children, separators, alignments).
-                    unparser.unparse_term(*child_id, elem)?;
+                    unparser
+                        .unparse_term(*child_id, dfdl_core::infoset::InfosetNodeRef::Tree(elem))?;
                     // Under `dfdl:contentLength`, pad explicit-length complex elements up to `explicit_bits`
                     // with `fillByte`; `dfdl:valueLength` omits this trailing unused region (§18.5.3).
                     if include_element_unused && term.framing.length_kind == LengthKind::Explicit {

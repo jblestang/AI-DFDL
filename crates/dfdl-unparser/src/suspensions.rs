@@ -607,28 +607,36 @@ impl<'a> UnparserEngine<'a> {
         }
 
         // Assemble all unparser runtime state needed by XPath / DFDL functions.
+        let doc_opt = match self.infoset {
+            Some(crate::UnparseInfoset::Document(d)) => Some(d),
+            _ => None,
+        };
         let mut ctx = dfdl_expression::ExprContext::with_variable_map(
-            self.doc,
+            doc_opt,
             &self.current_path,
             &[],
             self.core.active_variable_map.as_ref(),
-        )
-        .with_schema(self.core.schema)
-        .with_occurs_index(self.core.current_occurs_index)
-        .with_in_array(self.core.in_array_context)
-        .with_current_bit_pos(self.writer.position().0)
-        .with_namespaces(self.current_namespaces)
-        .with_ovc_values(Some(self.ovc_values.as_map()))
-        .with_unparsed_start_bits(Some(&self.unparsed_start_bits))
-        .with_content_length_cache(Some(&self.content_length_cache))
-        .with_content_length_measurer(&super::UNPARSER_CONTENT_MEASURER)
-        .with_active_measure(self.active_measure)
-        .with_function_registry_opt(self.core.function_registry)
-        .with_layer_registry_opt(self.core.layer_registry)
-        .with_limits_and_depth(self.core.limits, self.control.current_nesting_depth)
-        .with_disallow_extensions(self.core.schema.disallow_extensions())
-        .with_truncate_datetime_to_millis(self.core.schema.truncate_datetime_to_millis())
-        .for_unparsing();
+        );
+        if let Some(crate::UnparseInfoset::Arena(a)) = self.infoset {
+            ctx = ctx.with_arena(a);
+        }
+        let mut ctx = ctx
+            .with_schema(self.core.schema)
+            .with_occurs_index(self.core.current_occurs_index)
+            .with_in_array(self.core.in_array_context)
+            .with_current_bit_pos(self.writer.position().0)
+            .with_namespaces(self.current_namespaces)
+            .with_ovc_values(Some(self.ovc_values.as_map()))
+            .with_unparsed_start_bits(Some(&self.unparsed_start_bits))
+            .with_content_length_cache(Some(&self.content_length_cache))
+            .with_content_length_measurer(&super::UNPARSER_CONTENT_MEASURER)
+            .with_active_measure(self.active_measure)
+            .with_function_registry_opt(self.core.function_registry)
+            .with_layer_registry_opt(self.core.layer_registry)
+            .with_limits_and_depth(self.core.limits, self.control.current_nesting_depth)
+            .with_disallow_extensions(self.core.schema.disallow_extensions())
+            .with_truncate_datetime_to_millis(self.core.schema.truncate_datetime_to_millis())
+            .for_unparsing();
         // Attach the current schema term ID when evaluating inside a concrete term scope.
         if let Some(tid) = self.core.current_term_id {
             ctx = ctx.with_current_term(tid);

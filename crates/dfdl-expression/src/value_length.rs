@@ -188,7 +188,16 @@ pub(super) fn eval_value_or_content_length<'a>(
         || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
     // Look up the concrete infoset element; if absent during unparsing, try synthesizing
     // a transient simple element from `dfdl:outputValueCalc` so its length can be measured.
-    let val_opt = resolve_target_elem(path, &norm, is_self_ref, ctx)?;
+    let val_node_opt = resolve_target_elem(path, &norm, is_self_ref, ctx)?;
+    let owned_arena_elem = match val_node_opt {
+        Some(nr @ dfdl_core::infoset::InfosetNodeRef::Arena { .. }) => Some(nr.to_owned_element()?),
+        _ => None,
+    };
+    let val_opt: Option<&InfosetElement> = match val_node_opt {
+        Some(dfdl_core::infoset::InfosetNodeRef::Tree(el)) => Some(el),
+        Some(dfdl_core::infoset::InfosetNodeRef::Arena { .. }) => owned_arena_elem.as_ref(),
+        None => None,
+    };
     let synth_ovc_elem = if val_opt.is_none() {
         eval_ovc_for_path(ctx, &norm)?.map(|ovc_val| {
             let clean_name = norm.last_step().map(|s| s.local_name()).unwrap_or("");
@@ -603,18 +612,28 @@ fn check_enclosing_length_circularity(
         // An element is considered completed once it has a recorded location, a parsed/set
         // simple value/nil state, or materialized child nodes.
         let is_completed = ctx
-            .find_element_with_context(norm, ctx.occurs_index)
+            .find_node_with_context(norm, ctx.occurs_index)
             .or_else(|| {
                 if is_self_only || matches!(norm.steps(), [s] if s.is_self()) {
-                    ctx.builder.and_then(|b| b.last_child_element())
+                    ctx.builder
+                        .and_then(|b| b.last_child_element())
+                        .map(dfdl_core::infoset::InfosetNodeRef::Tree)
+                        .or_else(|| {
+                            ctx.arena.and_then(|arena| {
+                                arena.last_child_id().map(|id| {
+                                    dfdl_core::infoset::InfosetNodeRef::Arena { arena, id }
+                                })
+                            })
+                        })
                 } else {
                     None
                 }
             })
             .is_some_and(|elem| {
-                elem.location.is_some()
-                    || matches!(&elem.state, ElementState::Value(_) | ElementState::Nil)
-                    || !elem.children.is_empty()
+                elem.location().is_some()
+                    || elem.has_value()
+                    || elem.is_nil()
+                    || elem.has_children()
             });
         // Reject querying own length while evaluating the element's `dfdl:length` expression,
         // or before an element with dynamic/truncated length has completed.
@@ -696,9 +715,8 @@ fn resolve_target_elem<'a>(
     norm: &InfosetPath,
     is_self_ref: bool,
     ctx: &ExprContext<'a>,
-) -> DFDLResult<Option<&'a InfosetElement>> {
-    // Primary lookup honors unqualified-path-step policy; surface fatal/bounds errors immediately.
-    let val_opt = match ctx.find_element_with_policy_checked(norm, ctx.occurs_index, is_self_ref) {
+) -> DFDLResult<Option<dfdl_core::infoset::InfosetNodeRef<'a>>> {
+    let val_opt = match ctx.find_node_with_policy_checked(norm, ctx.occurs_index, is_self_ref) {
         Ok(v) => v,
         Err(e)
             if e.is_fatal()
@@ -708,28 +726,35 @@ fn resolve_target_elem<'a>(
         }
         Err(_) => None,
     }
-    // Secondary lookups cover context-relative nodes and in-progress builder self-references.
-    .or_else(|| ctx.find_element_with_context(norm, ctx.occurs_index))
+    .or_else(|| ctx.find_node_with_context(norm, ctx.occurs_index))
     .or_else(|| {
         if path.is_self_only() || matches!(norm.steps(), [s] if s.is_self()) {
-            ctx.builder.and_then(|b| b.last_child_element())
+            ctx.builder
+                .and_then(|b| b.last_child_element())
+                .map(dfdl_core::infoset::InfosetNodeRef::Tree)
+                .or_else(|| {
+                    ctx.arena.and_then(|arena| {
+                        arena
+                            .last_child_id()
+                            .map(|id| dfdl_core::infoset::InfosetNodeRef::Arena { arena, id })
+                    })
+                })
         } else {
             None
         }
     })
-    // Accept nodes with a concrete state, children, physical location, or unparsed complex schema type
-    // (empty complex elements during unparsing can still carry framing/defaults/hidden children).
     .filter(|elem| {
-        matches!(
-            &elem.state,
-            ElementState::Value(_) | ElementState::Nil | ElementState::Empty
-        ) || !elem.children.is_empty()
-            || elem.location.is_some()
+        elem.has_value()
+            || elem.is_nil()
+            || elem.is_empty_state()
+            || elem.has_children()
+            || elem.location().is_some()
             || (!ctx.is_parsing
                 && ctx.schema.is_some_and(|sch| {
                     sch.find_term_by_path(norm)
                         .or_else(|| {
-                            sch.find_term_by_name(&elem.name.local_name)
+                            elem.name()
+                                .and_then(|q| sch.find_term_by_name(&q.local_name))
                                 .and_then(|id| sch.semantic_term(id))
                         })
                         .is_some_and(|t| matches!(&t.kind, SemanticTermKind::ComplexElement { .. }))
@@ -1118,9 +1143,14 @@ fn measure_dynamic_element_length(
     // the injected `ContentLengthMeasurer` (supplied by `dfdl-unparser`).
     if !elem.children.is_empty() || target.is_complex {
         if let (Some(sch), Some(measurer)) = (ctx.schema, ctx.content_length_measurer) {
+            let arena_doc = if ctx.doc.is_none() {
+                ctx.arena.map(|a| a.to_document()).transpose()?
+            } else {
+                None
+            };
             match measurer.measure_element_content_bits(&crate::context::MeasurementRequest {
                 schema: sch,
-                doc: ctx.doc,
+                doc: ctx.doc.or(arena_doc.as_ref()),
                 elem,
                 path: target.norm,
                 vmap: ctx.variable_map,
@@ -1211,9 +1241,14 @@ fn measure_dynamic_element_length(
                 || has_always_esc_block
                 || matches!(elem.state, ElementState::Empty | ElementState::Nil);
             if should_measure {
+                let arena_doc = if ctx.doc.is_none() {
+                    ctx.arena.map(|a| a.to_document()).transpose()?
+                } else {
+                    None
+                };
                 let meas_req = crate::context::MeasurementRequest {
                     schema: sch,
-                    doc: ctx.doc,
+                    doc: ctx.doc.or(arena_doc.as_ref()),
                     elem,
                     path: target.norm,
                     vmap: ctx.variable_map,

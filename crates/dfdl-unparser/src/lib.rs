@@ -93,8 +93,9 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
-use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
+use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement};
 use dfdl_core::infoset::value::DfdlValue;
+use dfdl_core::infoset::{InfosetArena, InfosetNodeRef, ARENA_NONE};
 use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::ByteSink;
 use dfdl_core::io::VecByteSink;
@@ -279,6 +280,92 @@ pub(crate) enum MeasureStrip {
 pub(crate) type UnparsePathFrame<'a> =
     (&'a str, Option<alloc::borrow::Cow<'a, str>>, Option<usize>);
 
+/// Inline capacity for [`UnparsePathStack`] covering typical schema nesting depths
+/// with zero heap allocation in `#![no_std]` + `alloc`.
+const INLINE_PATH_STACK_CAP: usize = 16;
+
+/// Small-vector stack storing active [`UnparsePathFrame`] entries inline up to depth 16,
+/// spilling seamlessly to a `Vec` for deeper schemas.
+#[derive(Clone)]
+pub(crate) struct UnparsePathStack<'a> {
+    inline: [Option<UnparsePathFrame<'a>>; INLINE_PATH_STACK_CAP],
+    inline_len: usize,
+    spill: Vec<UnparsePathFrame<'a>>,
+}
+
+impl<'a> UnparsePathStack<'a> {
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self {
+            inline: [const { None }; INLINE_PATH_STACK_CAP],
+            inline_len: 0,
+            spill: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.inline_len.saturating_add(self.spill.len())
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.inline_len == 0 && self.spill.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, frame: UnparsePathFrame<'a>) {
+        if let Some(slot) = self.inline.get_mut(self.inline_len) {
+            *slot = Some(frame);
+            self.inline_len = self.inline_len.saturating_add(1);
+        } else {
+            self.spill.push(frame);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn pop(&mut self) -> Option<UnparsePathFrame<'a>> {
+        if !self.spill.is_empty() {
+            return self.spill.pop();
+        }
+        if self.inline_len == 0 {
+            return None;
+        }
+        let idx = self.inline_len.saturating_sub(1);
+        self.inline_len = idx;
+        self.inline.get_mut(idx).and_then(Option::take)
+    }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        for slot in self.inline.iter_mut().take(self.inline_len) {
+            *slot = None;
+        }
+        self.inline_len = 0;
+        self.spill.clear();
+    }
+
+    #[inline]
+    pub(crate) fn last(&self) -> Option<&UnparsePathFrame<'a>> {
+        if let Some(frame) = self.spill.last() {
+            return Some(frame);
+        }
+        self.inline_len
+            .checked_sub(1)
+            .and_then(|idx| self.inline.get(idx))
+            .and_then(Option::as_ref)
+    }
+
+    #[inline]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &UnparsePathFrame<'a>> {
+        self.inline
+            .iter()
+            .take(self.inline_len)
+            .filter_map(Option::as_ref)
+            .chain(self.spill.iter())
+    }
+}
+
 /// Entry on [`UnparserEngine::active_delimiters`] tracking either a resolved delimiter
 /// alternative or an unresolved forward-referenced dynamic delimiter (`SF-12`).
 #[derive(Debug, Clone)]
@@ -356,11 +443,22 @@ impl UnparseControlState {
     }
 }
 
+/// Borrowed backing infoset for [`UnparserEngine`], supporting direct zero-copy
+/// traversal of either a tree [`InfosetDocument`] or a flat [`InfosetArena`].
+#[derive(Clone, Copy)]
+pub(crate) enum UnparseInfoset<'a> {
+    /// Owned tree-backed document infoset.
+    Document(&'a InfosetDocument),
+    /// Flat arena-backed infoset pool.
+    Arena(&'a InfosetArena),
+}
+
 /// DFDL Runtime Streaming Unparser Engine.
 ///
-/// Drives schema-directed unparsing of an `InfosetDocument` into a `BitWriter<dyn ByteSink>`,
-/// maintaining infoset traversal cursors, DFDL variable state, active delimiter stacks,
-/// `dfdl:outputValueCalc` caches, suspension rollback checkpoints, and validation diagnostics.
+/// Drives schema-directed unparsing of an `InfosetDocument` or `InfosetArena` into a
+/// `BitWriter<dyn ByteSink>`, maintaining infoset traversal cursors, DFDL variable state,
+/// active delimiter stacks, `dfdl:outputValueCalc` caches, suspension rollback checkpoints,
+/// and validation diagnostics.
 ///
 /// # Normative References
 ///
@@ -375,10 +473,12 @@ pub struct UnparserEngine<'a> {
     /// Wrapped as a trait object (`dyn ByteSink + 'a`) so both production byte sinks and
     /// in-memory `VecByteSink` scratch/prefix/layer writers share the same engine methods.
     pub(crate) writer: &'a mut BitWriter<dyn ByteSink + 'a>,
-    /// Source `InfosetDocument` being unparsed, used for relative/absolute XPath expression evaluation.
+    /// Source infoset (`InfosetDocument` or `InfosetArena`) used for relative/absolute XPath evaluation.
     ///
-    /// `None` before `unparse_document_with_diagnostics` or during direct arena unparsing.
-    pub(crate) doc: Option<&'a InfosetDocument>,
+    /// `None` before `unparse_document_with_diagnostics` or `unparse_arena_root_with_diagnostics`.
+    pub(crate) infoset: Option<UnparseInfoset<'a>>,
+    /// Single-entry cache `(parent_raw, child_idx, child_raw)` keeping sequential `InfosetArena` child lookup O(1).
+    pub(crate) arena_child_cache: core::cell::Cell<(u32, usize, u32)>,
     /// Base `InfosetPath` prefix when this engine runs as a sub-unparser rooted below `/`.
     ///
     /// Combined with `path_stack` by `try_current_infoset_path` and `try_current_infoset_path_key`.
@@ -390,9 +490,9 @@ pub struct UnparserEngine<'a> {
     pub(crate) current_path: dfdl_core::types::InfosetPath,
     /// Stack of active element frames `(local_name, namespace_uri, occurs_index)` from `base_path` to the active element.
     ///
-    /// Pushed on entry to `unparse_element_with_index_internal` (after NVI evaluation) and
-    /// popped unconditionally on exit.
-    pub(crate) path_stack: Vec<UnparsePathFrame<'a>>,
+    /// Stored inline up to depth 16 (`UnparsePathStack`) for zero heap allocation on common schemas;
+    /// populated only when `SchemaCapabilities::needs_unparse_path()` is set.
+    pub(crate) path_stack: UnparsePathStack<'a>,
     /// 0-based index into the current parent `InfosetElement::children` slice during model-group consumption.
     ///
     /// Saved and reset to `0` whenever descending into a child complex element's model group.
@@ -454,9 +554,9 @@ pub struct UnparserEngine<'a> {
 #[inline]
 pub(crate) fn stack_ns_for<'a>(
     term: &'a SemanticTerm,
-    elem: &InfosetElement,
+    elem: InfosetNodeRef<'_>,
 ) -> Option<alloc::borrow::Cow<'a, str>> {
-    let elem_ns = elem.name.namespace.as_ref()?;
+    let elem_ns = elem.name()?.namespace.as_ref()?;
     // Fast path: borrow directly from the immutable schema term when namespaces match.
     if let Some(ref term_ns) = term.name.namespace {
         if term_ns == elem_ns {
@@ -555,10 +655,11 @@ impl<'a> UnparserEngine<'a> {
         Self {
             core: dfdl_kernel::shared::runtime::RuntimeCore::new(schema),
             writer,
-            doc: None,
+            infoset: None,
+            arena_child_cache: core::cell::Cell::new((ARENA_NONE, 0, ARENA_NONE)),
             base_path: dfdl_core::types::InfosetPath::root(),
             current_path: dfdl_core::types::InfosetPath::root(),
-            path_stack: Vec::new(),
+            path_stack: UnparsePathStack::new(),
             child_cursor: 0,
             active_delimiters: Vec::new(),
             current_namespaces: &[],
@@ -571,6 +672,36 @@ impl<'a> UnparserEngine<'a> {
             debug_trace: false,
             active_measure: None,
         }
+    }
+
+    /// Returns the direct child at `idx`, using `self.arena_child_cache` for O(1)
+    /// sequential traversal over flat [`InfosetArena`] sibling lists.
+    #[inline]
+    pub(crate) fn child_at<'e>(
+        &self,
+        parent: InfosetNodeRef<'e>,
+        idx: usize,
+    ) -> Option<InfosetNodeRef<'e>> {
+        parent.child_at_cached(idx, &self.arena_child_cache)
+    }
+
+    /// Returns a zero-allocation iterator over direct children starting at `start_idx`,
+    /// using `self.arena_child_cache` so sequential forward walks stay O(1).
+    #[inline]
+    pub(crate) fn children_from<'e>(
+        &self,
+        parent: InfosetNodeRef<'e>,
+        start_idx: usize,
+    ) -> dfdl_core::infoset::InfosetChildrenIter<'e> {
+        parent.children_from_cached(start_idx, &self.arena_child_cache)
+    }
+
+    /// Returns `true` when `arena` carries this schema's non-zero `schema_uid`,
+    /// enabling O(1) `ArenaNameId(term_id.0)` matching without string comparisons.
+    #[inline]
+    pub(crate) fn arena_is_schema_bound(&self, arena: &InfosetArena) -> bool {
+        let uid = self.core.schema.schema_uid();
+        uid != 0 && arena.schema_uid() == uid
     }
 
     /// Copies [`UnparseControlState`] and `debug_trace` exhaustively onto a sub-unparser (`P2`).
@@ -783,7 +914,7 @@ impl<'a> UnparserEngine<'a> {
             p.try_push_step(step.clone())?;
         }
         // Convert each lightweight `UnparsePathFrame` into a namespace-qualified `PathStep`.
-        for (seg, ns, idx) in &self.path_stack {
+        for (seg, ns, idx) in self.path_stack.iter() {
             p.try_push_step(path_step_from_stack(seg, ns.as_deref(), *idx))?;
         }
         Ok(p)
@@ -813,7 +944,7 @@ impl<'a> UnparserEngine<'a> {
         for step in self.base_path.steps() {
             self.current_path.try_push_step(step.clone())?;
         }
-        for (seg, ns, idx) in &self.path_stack {
+        for (seg, ns, idx) in self.path_stack.iter() {
             self.current_path
                 .try_push_step(path_step_from_stack(seg, ns.as_deref(), *idx))?;
         }
@@ -859,7 +990,7 @@ impl<'a> UnparserEngine<'a> {
                 .saturating_add(step.raw_target().len())
                 .saturating_add(13);
         }
-        for (seg, ns, idx) in &self.path_stack {
+        for (seg, ns, idx) in self.path_stack.iter() {
             // Reserve `/`, optional `{ns}`, local segment, and up to 22 bytes for `[usize]`.
             cap = cap
                 .saturating_add(1)
@@ -927,7 +1058,7 @@ impl<'a> UnparserEngine<'a> {
         }
 
         // Append active stack frames from the current unparser traversal.
-        for (seg, ns, idx) in &self.path_stack {
+        for (seg, ns, idx) in self.path_stack.iter() {
             write_sep(&mut out, &mut first);
             if let Some(ns_val) = ns {
                 out.push('{');
@@ -1641,17 +1772,46 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         doc: &'a InfosetDocument,
     ) -> DFDLResult<(usize, Vec<DFDLError>)> {
-        // Bind document and reset path/cursor state to the document root.
-        self.doc = Some(doc);
-        self.current_path = dfdl_core::types::InfosetPath::root();
-        self.path_stack.clear();
-        self.child_cursor = 0;
-        let root_term_id = self.core.schema.root_element_id();
-        // A valid infoset document must contain a root element node.
         let root_elem = doc.root.as_ref().ok_or_else(|| {
             DFDLError::unparse_static(
                 dfdl_core::UnparseKind::General,
                 "Cannot unparse an empty InfosetDocument with no root element",
+            )
+        })?;
+        self.infoset = Some(UnparseInfoset::Document(doc));
+        self.unparse_root_node_with_diagnostics(InfosetNodeRef::Tree(root_elem))
+    }
+
+    /// Unparses directly from a flat [`InfosetArena`] whose lifetime matches `'a`,
+    /// returning `(written_bits, validation_errors)` with zero intermediate tree rebuild.
+    pub(crate) fn unparse_arena_root_with_diagnostics(
+        &mut self,
+        arena: &'a InfosetArena,
+    ) -> DFDLResult<(usize, Vec<DFDLError>)> {
+        let root_id = arena.root().ok_or_else(|| {
+            DFDLError::unparse_static(
+                dfdl_core::UnparseKind::MissingInfosetElement,
+                "Unparse Error: InfosetArena is empty (no root element)",
+            )
+        })?;
+        self.infoset = Some(UnparseInfoset::Arena(arena));
+        self.unparse_root_node_with_diagnostics(InfosetNodeRef::Arena { arena, id: root_id })
+    }
+
+    /// Shared root validation, namespace seeding, unparse invocation, flush, and diagnostics drain.
+    fn unparse_root_node_with_diagnostics(
+        &mut self,
+        root_elem: InfosetNodeRef<'a>,
+    ) -> DFDLResult<(usize, Vec<DFDLError>)> {
+        self.arena_child_cache.set((ARENA_NONE, 0, ARENA_NONE));
+        self.current_path = dfdl_core::types::InfosetPath::root();
+        self.path_stack.clear();
+        self.child_cursor = 0;
+        let root_term_id = self.core.schema.root_element_id();
+        let root_name = root_elem.name().ok_or_else(|| {
+            DFDLError::unparse_static(
+                dfdl_core::UnparseKind::MissingInfosetElement,
+                "Unparse Error: root element node is invalid",
             )
         })?;
         // Resolve the compiled schema root element declaration.
@@ -1666,17 +1826,17 @@ impl<'a> UnparserEngine<'a> {
                 )
             })?;
         // Enforce strict root QName match between compiled schema root and infoset root.
-        if root_term.name.local_name != root_elem.name.local_name
-            || root_term.name.namespace != root_elem.name.namespace
+        if root_term.name.local_name != root_name.local_name
+            || root_term.name.namespace != root_name.namespace
         {
             // Render Clark-notation `{uri}local` QNames for diagnostic clarity.
             let expected_qname = match &root_term.name.namespace {
                 Some(ns) => alloc::format!("{{{}}}{}", ns.as_str(), root_term.name.local_name),
                 None => alloc::format!("{{}}{}", root_term.name.local_name),
             };
-            let received_qname = match &root_elem.name.namespace {
-                Some(ns) => alloc::format!("{{{}}}{}", ns.as_str(), root_elem.name.local_name),
-                None => alloc::format!("{{}}{}", root_elem.name.local_name),
+            let received_qname = match &root_name.namespace {
+                Some(ns) => alloc::format!("{{{}}}{}", ns.as_str(), root_name.local_name),
+                None => alloc::format!("{{}}{}", root_name.local_name),
             };
             let msg = alloc::format!(
                 "Unparse Error: expected element start '{}', received '{}'",
@@ -1792,7 +1952,7 @@ impl<'a> UnparserEngine<'a> {
     pub(crate) fn unparse_term(
         &mut self,
         term_id: NodeId,
-        parent_elem: &InfosetElement,
+        parent_elem: InfosetNodeRef<'_>,
     ) -> DFDLResult<()> {
         // Save enclosing scope metadata so child terms never pollute sibling evaluations.
         let prev_ns = self.current_namespaces;
@@ -1836,7 +1996,7 @@ impl<'a> UnparserEngine<'a> {
     pub(crate) fn unparse_term_internal(
         &mut self,
         term_id: NodeId,
-        parent_elem: &InfosetElement,
+        parent_elem: InfosetNodeRef<'_>,
     ) -> DFDLResult<()> {
         let term = self.core.schema.semantic_term(term_id).ok_or_else(|| {
             DFDLError::sde_static(
@@ -2021,7 +2181,7 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_indexed_element_occ(
         &mut self,
         term_id: NodeId,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
         occ: usize,
         is_array: bool,
     ) -> DFDLResult<()> {
@@ -2078,7 +2238,7 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         term_id: NodeId,
-        parent_elem: &InfosetElement,
+        parent_elem: InfosetNodeRef<'_>,
     ) -> DFDLResult<()> {
         // Extract occurrence metadata and calculation flags from the compiled element term.
         let occ = term.occurrence();
@@ -2157,7 +2317,12 @@ impl<'a> UnparserEngine<'a> {
                             self.record_synth_hidden_value(&term.name, occ, is_array, def_val)?;
                         }
                     }
-                    self.unparse_indexed_element_occ(term_id, &dummy_elem, occ, is_array)?;
+                    self.unparse_indexed_element_occ(
+                        term_id,
+                        InfosetNodeRef::Tree(&dummy_elem),
+                        occ,
+                        is_array,
+                    )?;
                 }
             } else if has_ovc {
                 // Synthesize `minOccurs` occurrences for absent OVC elements; OVC value resolves during unparse.
@@ -2170,7 +2335,12 @@ impl<'a> UnparserEngine<'a> {
                     } else {
                         InfosetElement::complex(term.name.clone())
                     };
-                    self.unparse_indexed_element_occ(term_id, &dummy_elem, occ, is_array)?;
+                    self.unparse_indexed_element_occ(
+                        term_id,
+                        InfosetNodeRef::Tree(&dummy_elem),
+                        occ,
+                        is_array,
+                    )?;
                 }
             } else if is_stop_value {
                 // StopValue array with 0 elements still emits its terminating stopValue and validates underflow.
@@ -2187,7 +2357,12 @@ impl<'a> UnparserEngine<'a> {
                 // DFDL §9.4.3: Nillable required element with `useNilForDefault="true"` synthesizes Nil.
                 let dummy_nil = InfosetElement::simple(term.name.clone(), ElementState::Nil);
                 for occ in 0..min_occurs {
-                    self.unparse_indexed_element_occ(term_id, &dummy_nil, occ, is_array)?;
+                    self.unparse_indexed_element_occ(
+                        term_id,
+                        InfosetNodeRef::Tree(&dummy_nil),
+                        occ,
+                        is_array,
+                    )?;
                 }
             } else if min_occurs > 0
                 && !matches!(
@@ -2203,7 +2378,12 @@ impl<'a> UnparserEngine<'a> {
                         ElementState::Value(def_val.clone()),
                     );
                     for occ in 0..min_occurs {
-                        self.unparse_indexed_element_occ(term_id, &dummy_def, occ, is_array)?;
+                        self.unparse_indexed_element_occ(
+                            term_id,
+                            InfosetNodeRef::Tree(&dummy_def),
+                            occ,
+                            is_array,
+                        )?;
                     }
                 }
             } else if min_occurs > 0
@@ -2216,7 +2396,12 @@ impl<'a> UnparserEngine<'a> {
                 // Synthesize defaultable complex elements (e.g., all children optional or defaultable).
                 let dummy_complex = InfosetElement::complex(term.name.clone());
                 for occ in 0..min_occurs {
-                    self.unparse_indexed_element_occ(term_id, &dummy_complex, occ, is_array)?;
+                    self.unparse_indexed_element_occ(
+                        term_id,
+                        InfosetNodeRef::Tree(&dummy_complex),
+                        occ,
+                        is_array,
+                    )?;
                 }
             } else if min_occurs > 0
                 && (eff_default.is_none() || occurs_count_kind == OccursCountKind::Expression)
@@ -2225,10 +2410,10 @@ impl<'a> UnparserEngine<'a> {
                 // Required element missing from infoset with no default strategy: emit mismatch or end-of-parent error.
                 let needed = min_occurs.saturating_sub(children_count);
                 // If another sibling element sits at `child_cursor`, report the unexpected element start.
-                if let Some(child_node) = parent_elem.children.get(self.child_cursor) {
-                    let received = match child_node {
-                        InfosetNode::Element(e) => e.name.clark_notation(),
-                    };
+                if let Some(child_node) = self.child_at(parent_elem, self.child_cursor) {
+                    let received = child_node
+                        .name()
+                        .map_or_else(String::new, |n| n.clark_notation());
                     return Err(DFDLError::unparse(dfdl_core::UnparseKind::MissingInfosetElement,
                         &alloc::format!(
                             "Unparse Error: Expected element start for '{}' (Expected {} additional), but received element (invalid) start '{}'",
@@ -2237,6 +2422,9 @@ impl<'a> UnparserEngine<'a> {
                     ));
                 }
                 // Otherwise the parent element ended prematurely before `minOccurs` could be satisfied.
+                let parent_clark = parent_elem
+                    .name()
+                    .map_or_else(String::new, |n| n.clark_notation());
                 return Err(DFDLError::unparse(dfdl_core::UnparseKind::MinOccursViolation,
                     &alloc::format!(
                         "Unparse Error: Required element '{}' (minOccurs={}) missing from infoset: Expected element start event for '{}', Expected {} additional, received element end event / received array end event for '{}'",
@@ -2244,7 +2432,7 @@ impl<'a> UnparserEngine<'a> {
                         min_occurs,
                         term.name.clark_notation(),
                         needed,
-                        parent_elem.name.clark_notation()
+                        parent_clark
                     ),
                 ));
             } else if occurs_count_kind == OccursCountKind::Parsed && min_occurs > 0 {
@@ -2271,6 +2459,9 @@ impl<'a> UnparserEngine<'a> {
                 && !has_ovc
             {
                 let needed = min_occurs.saturating_sub(children_count);
+                let parent_clark = parent_elem
+                    .name()
+                    .map_or_else(String::new, |n| n.clark_notation());
                 return Err(DFDLError::unparse(dfdl_core::UnparseKind::NilMismatch,
                     &alloc::format!(
                         "Unparse Error: Expected at least {} occurrence(s) of element '{}' (Expected element start event for '{}', Expected {} additional, received array end event / received element end event for '{}'), but found {}",
@@ -2278,7 +2469,7 @@ impl<'a> UnparserEngine<'a> {
                         term.name.local_name,
                         term.name.clark_notation(),
                         needed,
-                        parent_elem.name.clark_notation(),
+                        parent_clark,
                         children_count
                     ),
                 ));
@@ -2289,11 +2480,14 @@ impl<'a> UnparserEngine<'a> {
             } else if let Some(max) = max_occurs {
                 // Exceeding `maxOccurs` on Fixed/Implicit arrays is an unrecoverable Unparse Error.
                 if children_count > max {
+                    let parent_clark = parent_elem
+                        .name()
+                        .map_or_else(String::new, |n| n.clark_notation());
                     return Err(DFDLError::unparse(dfdl_core::UnparseKind::MissingInfosetElement,
                         &alloc::format!(
                             "Unparse Error: Expected array end event for '{}' (or expected element end for '{}'), received element start event for '{}' (found {} occurrences exceeding maxOccurs {})",
                             term.name.local_name,
-                            parent_elem.name.clark_notation(),
+                            parent_clark,
                             term.name.clark_notation(),
                             children_count,
                             max
@@ -2306,11 +2500,12 @@ impl<'a> UnparserEngine<'a> {
             self.record_occurs_bounds_validation(term, children_count);
         }
         // Serialize each present occurrence with its 0-based (mapped to 1-based) index.
-        if let Some(children_slice) = parent_elem.children.get(c_start..c_end) {
-            for (idx, child_node) in children_slice.iter().enumerate() {
-                let InfosetNode::Element(ref child_elem) = child_node;
-                self.unparse_indexed_element_occ(term_id, child_elem, idx, is_array)?;
-            }
+        for (idx, child_elem) in parent_elem
+            .children_from(c_start)
+            .take(c_end.saturating_sub(c_start))
+            .enumerate()
+        {
+            self.unparse_indexed_element_occ(term_id, child_elem, idx, is_array)?;
         }
         // Pad remaining `[children_count .. min_occurs]` occurrences using default/nil/OVC synthesis when permitted.
         if children_count < min_occurs
@@ -2345,7 +2540,12 @@ impl<'a> UnparserEngine<'a> {
             };
             if let Some(dummy) = synth_elem_template {
                 for occ in children_count..min_occurs {
-                    self.unparse_indexed_element_occ(term_id, &dummy, occ, is_array)?;
+                    self.unparse_indexed_element_occ(
+                        term_id,
+                        InfosetNodeRef::Tree(&dummy),
+                        occ,
+                        is_array,
+                    )?;
                 }
             }
         }
@@ -2443,7 +2643,7 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         seq: &SequencePlan,
-        parent_elem: &InfosetElement,
+        parent_elem: InfosetNodeRef<'_>,
         layer_name: &str,
     ) -> DFDLResult<()> {
         let Some(layer) = self.find_layer(layer_name) else {
@@ -2463,7 +2663,10 @@ impl<'a> UnparserEngine<'a> {
         let mut sub_unparser = UnparserEngine::new(self.core.schema, &mut sub_writer);
         sub_unparser.core = self.core.fork_for_subengine(true, false);
         // Mirror infoset context, path, occurrence, and side-effect flags into the sub-unparser.
-        sub_unparser.doc = self.doc;
+        sub_unparser.infoset = self.infoset;
+        sub_unparser
+            .arena_child_cache
+            .set(self.arena_child_cache.get());
         sub_unparser.base_path = self.base_path.clone();
         sub_unparser.current_path = self.current_path.clone();
         sub_unparser.path_stack = self.path_stack.clone();
@@ -2554,7 +2757,7 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         choice: &ChoicePlan,
-        parent_elem: &InfosetElement,
+        parent_elem: InfosetNodeRef<'_>,
     ) -> DFDLResult<()> {
         let framing = &term.framing;
 
@@ -2569,27 +2772,30 @@ impl<'a> UnparserEngine<'a> {
             }
         }
 
-        // Hidden choices have no visible infoset children: bypass `parent_elem.children` (DFDL §14.5).
+        // Hidden choices have no visible infoset children: bypass `parent_elem` children (DFDL §14.5).
         let current_child_opt = if term.framing.is_hidden {
             None
         } else {
-            match parent_elem.children.get(self.child_cursor) {
-                Some(InfosetNode::Element(current_child)) => Some(current_child),
-                _ => None,
-            }
+            self.child_at(parent_elem, self.child_cursor)
         };
         let chosen_branch_opt = if choice.branches.is_empty() {
             // Empty `<xs:choice/>` with zero branches emits nothing (other than choiceLength fill if explicit).
             None
         } else if let Some(current_child) = current_child_opt {
+            let child_name = current_child.name().ok_or_else(|| {
+                DFDLError::unparse_static(
+                    dfdl_core::UnparseKind::MissingInfosetElement,
+                    "Unparse Error: invalid child node in choice",
+                )
+            })?;
             // Look up the next infoset element QName in the precomputed branch dispatch table.
-            match choice.select_unparse_branch(&current_child.name) {
+            match choice.select_unparse_branch(child_name) {
                 Some(dfdl_sir::semantic::ChoiceUnparseMatch::Ambiguous { .. }) => {
                     // Two or more branches could accept the same leading element (DFDL UPA error).
                     return Err(DFDLError::sde(dfdl_core::SdeKind::General,
                         &alloc::format!(
                             "Schema Definition Error: UPA Violation: element '{}' is ambiguous across multiple choice branches",
-                            current_child.name.local_name
+                            child_name.local_name
                         ),
                     ));
                 }
@@ -2612,7 +2818,7 @@ impl<'a> UnparserEngine<'a> {
                         return Err(DFDLError::unparse(dfdl_core::UnparseKind::General,
                             &alloc::format!(
                                 "Unparse Error: Found next element '{}', expected one of branches: {}",
-                                current_child.name.clark_notation(),
+                                child_name.clark_notation(),
                                 branch_list
                             ),
                         ));
@@ -2713,7 +2919,7 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         target_id: NodeId,
-        parent_elem: &InfosetElement,
+        parent_elem: InfosetNodeRef<'_>,
     ) -> DFDLResult<()> {
         let saved_delims_len = self.active_delimiters.len();
         // Push any local terminator defined on the `<xs:group ref="..."/>` site.
@@ -3005,7 +3211,7 @@ impl<'a> UnparserEngine<'a> {
     pub(crate) fn unparse_element(
         &mut self,
         term_id: NodeId,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
     ) -> DFDLResult<()> {
         self.unparse_element_with_index(term_id, elem, None)
     }
@@ -3034,7 +3240,7 @@ impl<'a> UnparserEngine<'a> {
     pub(crate) fn unparse_element_with_index(
         &mut self,
         term_id: NodeId,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
         occurs_index: Option<usize>,
     ) -> DFDLResult<()> {
         // Snapshot outer element context before entering child/occurrence scope.
@@ -3084,7 +3290,7 @@ impl<'a> UnparserEngine<'a> {
     pub(crate) fn unparse_element_with_index_internal(
         &mut self,
         term_id: NodeId,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
         occurs_index: Option<usize>,
     ) -> DFDLResult<()> {
         let term = self.core.schema.semantic_term(term_id).ok_or_else(|| {
@@ -3122,13 +3328,15 @@ impl<'a> UnparserEngine<'a> {
             self.execute_new_variable_instances(term)?;
         }
 
-        // Push path frame and capture pre-framing bit anchor (overwritten with post-initiator
-        // anchor below once initiator is emitted; retained early in case framing/OVC fails).
-        self.path_stack.push((
-            term.name.local_name.as_str(),
-            stack_ns_for(term, elem),
-            occurs_index,
-        ));
+        // Push path frame only when the schema evaluates unparse-time expressions/statements.
+        let pushed_path = self.core.schema.capabilities().needs_unparse_path();
+        if pushed_path {
+            self.path_stack.push((
+                term.name.local_name.as_str(),
+                stack_ns_for(term, elem),
+                occurs_index,
+            ));
+        }
         // Only allocate/format path keys when the compiled schema contains `contentLength`/`valueLength` calls.
         let start_path_key = if self.core.schema.needs_unparsed_start_bits() {
             let key = self.try_current_infoset_path_key()?;
@@ -3149,7 +3357,7 @@ impl<'a> UnparserEngine<'a> {
             std::eprintln!(
                 "[UNP_START] elem={}, is_hidden={}, bit_pos={}",
                 term.name.local_name,
-                elem.is_hidden,
+                elem.is_hidden(),
                 _curr_pos
             );
         }
@@ -3185,7 +3393,7 @@ impl<'a> UnparserEngine<'a> {
 
             // Enforce infoset structural invariants: non-nillable cannot carry nil; simple cannot have children.
             if term.is_element() {
-                if elem.nil_attribute.is_some() && !term.is_nillable() {
+                if elem.nil_attribute().is_some() && !term.is_nillable() {
                     let msg = alloc::format!(
                         "Unparse Error: Element '{}' defines nil property but is not nillable",
                         term.name.local_name
@@ -3195,7 +3403,7 @@ impl<'a> UnparserEngine<'a> {
                         &msg,
                     ));
                 }
-                if term.simple_type().is_some() && !elem.children.is_empty() {
+                if term.simple_type().is_some() && elem.has_children() {
                     let msg = alloc::format!(
                         "Unparse Error: Illegal content for simple element '{}', element cannot have child elements",
                         term.name.local_name
@@ -3209,9 +3417,9 @@ impl<'a> UnparserEngine<'a> {
 
             // Resolve OVC before deciding nil/empty delimiter policies so OVC string emptiness is known.
             let ovc_resolved = self.resolve_element_ovc(term, elem)?;
-            // OVC elements are never treated as nil; otherwise check `ElementState::Nil` or `xsi:nil="true"`.
-            let is_nil = ovc_resolved.is_none()
-                && (matches!(elem.state, ElementState::Nil) || elem.nil_attribute == Some(true));
+            // OVC elements are never treated as nil; otherwise check `Nil` state or `xsi:nil="true"`.
+            let is_nil =
+                ovc_resolved.is_none() && (elem.is_nil() || elem.nil_attribute() == Some(true));
             let is_empty_rep = !is_nil
                 && self.is_empty_element_content_unparse(term, elem, ovc_resolved.as_ref())?;
             // Gate `initiator` emission on `nilValueDelimiterPolicy` (when nil) or
@@ -3248,22 +3456,16 @@ impl<'a> UnparserEngine<'a> {
                 self.unparse_ovc_element_content(term, elem, val, is_measurement_placeholder)?;
             } else if is_nil {
                 self.unparse_nilled_element_content(term, elem)?;
-            } else {
-                match &elem.state {
-                    ElementState::Value(val) => {
-                        self.unparse_valued_element_content(term, elem, val)?;
-                    }
-                    ElementState::NoValue | ElementState::Absent => {
-                        // Missing/absent value: prefer XSD default/fixed before empty fallback.
-                        self.unparse_empty_or_default_element_content(term, elem, false)?;
-                    }
-                    ElementState::Empty => {
-                        // Explicit empty element: prefer empty string/hexBinary before default.
-                        self.unparse_empty_or_default_element_content(term, elem, true)?;
-                    }
-                    // `Nil` is handled above by the `is_nil` branch.
-                    ElementState::Nil => {}
-                }
+            } else if self.try_unparse_arena_borrowed_slice(term, elem)? {
+                // Zero-alloc borrowed `xs:string` / `xs:hexBinary` fast path completed.
+            } else if let Some(val_cow) = elem.value_cow()? {
+                self.unparse_valued_element_content(term, elem, val_cow.as_ref())?;
+            } else if elem.is_no_value() || elem.is_absent() {
+                // Missing/absent value: prefer XSD default/fixed before empty fallback.
+                self.unparse_empty_or_default_element_content(term, elem, false)?;
+            } else if elem.is_empty_state() {
+                // Explicit empty element: prefer empty string/hexBinary before default.
+                self.unparse_empty_or_default_element_content(term, elem, true)?;
             }
 
             // Gate `terminator` emission symmetrically with `emit_initiator` per delimiter policy.
@@ -3303,7 +3505,9 @@ impl<'a> UnparserEngine<'a> {
         }
         // Unwind delimiter stack, element path frame, and occurrence-scoped NVI in reverse entry order.
         self.active_delimiters.truncate(saved_delims_len);
-        self.path_stack.pop();
+        if pushed_path {
+            self.path_stack.pop();
+        }
         if has_nvi {
             self.pop_new_variable_instances(term);
         }
@@ -3333,13 +3537,12 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_ivc_element(
         &mut self,
         term: &SemanticTerm,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
     ) -> DFDLResult<()> {
+        let elem_name = elem.name().unwrap_or(&term.name);
         if term.is_element() {
             // Even without physical output, non-nillable elements cannot carry `nil` in the infoset.
-            if (matches!(elem.state, ElementState::Nil) || elem.nil_attribute.is_some())
-                && !term.is_nillable()
-            {
+            if (elem.is_nil() || elem.nil_attribute().is_some()) && !term.is_nillable() {
                 let msg = alloc::format!(
                     "Unparse Error: Element '{}' defines nil property but is not nillable",
                     term.name.local_name
@@ -3351,7 +3554,7 @@ impl<'a> UnparserEngine<'a> {
             }
             if let Some(ref st) = term.simple_type() {
                 // Simple IVC elements cannot contain nested infoset child elements.
-                if !elem.children.is_empty() {
+                if elem.has_children() {
                     let msg = alloc::format!(
                         "Unparse Error: Illegal content for simple element '{}', element cannot have child elements",
                         term.name.local_name
@@ -3362,27 +3565,27 @@ impl<'a> UnparserEngine<'a> {
                     ));
                 }
                 // Validate non-nil simple value (or implicit empty/default value) even though no bits are written.
-                if !matches!(elem.state, ElementState::Nil) && elem.nil_attribute != Some(true) {
-                    let ivc_val_opt = match &elem.state {
-                        ElementState::Value(v) => Some(v.clone()),
-                        ElementState::Empty | ElementState::NoValue | ElementState::Absent => {
-                            match st {
-                                dfdl_core::infoset::DfdlSimpleType::String => {
-                                    Some(DfdlValue::String(alloc::string::String::new()))
-                                }
-                                dfdl_core::infoset::DfdlSimpleType::HexBinary => {
-                                    Some(DfdlValue::HexBinary(alloc::vec![]))
-                                }
-                                _ => term.effective_default_value().cloned(),
+                if !elem.is_nil() && elem.nil_attribute() != Some(true) {
+                    let ivc_val_opt = if let Some(val_cow) = elem.value_cow()? {
+                        Some(val_cow.into_owned())
+                    } else if elem.is_empty_state() || elem.is_no_value() || elem.is_absent() {
+                        match st {
+                            dfdl_core::infoset::DfdlSimpleType::String => {
+                                Some(DfdlValue::String(alloc::string::String::new()))
                             }
+                            dfdl_core::infoset::DfdlSimpleType::HexBinary => {
+                                Some(DfdlValue::HexBinary(alloc::vec![]))
+                            }
+                            _ => term.effective_default_value().cloned(),
                         }
-                        ElementState::Nil => None,
+                    } else {
+                        None
                     };
                     if let Some(ref val) = ivc_val_opt {
                         // Share coercion and domain validation with the normal simple-element path (`R2-M01`).
                         self.coerce_and_validate_unparse_scalar(
                             term,
-                            &elem.name.local_name,
+                            &elem_name.local_name,
                             st,
                             val,
                         )?;
@@ -3419,7 +3622,7 @@ impl<'a> UnparserEngine<'a> {
     fn prepare_element_framing_and_delims(
         &mut self,
         term: &SemanticTerm,
-        _elem: &InfosetElement,
+        _elem: InfosetNodeRef<'_>,
     ) -> DFDLResult<()> {
         // Binary numeric/boolean/calendar elements read `dfdl:byteOrder`; `HexBinary`/`String` do not
         // unless they use unsignaled UTF or inherit byte order via a prefixed length.
@@ -3593,11 +3796,12 @@ impl<'a> UnparserEngine<'a> {
     fn resolve_element_ovc(
         &mut self,
         term: &SemanticTerm,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
     ) -> DFDLResult<Option<(DfdlValue, bool)>> {
         if !self.has_ovc(term) {
             return Ok(None);
         }
+        let elem_name = elem.name().unwrap_or(&term.name);
         let mut is_measurement_placeholder = false;
         let eval_res =
             match self.resolve_and_eval_term_expr_opt(term.id, ExprOrigin::OutputValueCalc) {
@@ -3656,7 +3860,7 @@ impl<'a> UnparserEngine<'a> {
                     } else {
                         let msg = alloc::format!(
                             "Unparse Error: outputValueCalc on '{}' failed coercion: {}",
-                            elem.name.local_name,
+                            elem_name.local_name,
                             e
                         );
                         e.with_kind_and_message(DFDLErrorKind::Unparse, msg)
@@ -3675,7 +3879,7 @@ impl<'a> UnparserEngine<'a> {
                 let detail = msg_str.strip_prefix("Unparse Error: ").unwrap_or(msg_str);
                 let msg = alloc::format!(
                     "Unparse Error: element '{}' {}",
-                    elem.name.local_name,
+                    elem_name.local_name,
                     detail
                 );
                 e.with_kind_and_message(DFDLErrorKind::Unparse, msg)
@@ -3712,20 +3916,23 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_ovc_element_content(
         &mut self,
         term: &SemanticTerm,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
         val: DfdlValue,
         is_measurement_placeholder: bool,
     ) -> DFDLResult<()> {
+        let elem_name = elem.name().unwrap_or(&term.name);
         if !is_measurement_placeholder {
-            // Cache resolved OVC value so subsequent XPath expressions referencing this element observe it.
-            let key = self.try_current_infoset_path_key()?;
-            self.ovc_values.insert(key, val.clone());
+            // Cache resolved OVC value only when another unparse expression may read an OVC element.
+            if self.core.schema.capabilities().has_ovc_readers() {
+                let key = self.try_current_infoset_path_key()?;
+                self.ovc_values.insert(key, val.clone());
+            }
             // Run `dfdl:setVariable` bindings declared to evaluate after OVC resolution.
             if !self.control.suppress_stop_value_side_effects {
                 self.execute_set_variables_after_ovc(term)?;
             }
             // Validate facets and `fixed` constraints against the computed OVC value.
-            self.validate_unparse_facets_and_fixed(term, &val, &elem.name, false)?;
+            self.validate_unparse_facets_and_fixed(term, &val, elem_name, false)?;
         }
         self.unparse_simple_value_for_term(term, &val, term.simple_type())
     }
@@ -3754,10 +3961,10 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_nilled_element_content(
         &mut self,
         term: &SemanticTerm,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
     ) -> DFDLResult<()> {
         // Nilled elements are mutually exclusive with scalar values and child elements.
-        if matches!(&elem.state, ElementState::Value(_)) || !elem.children.is_empty() {
+        if elem.has_value() || elem.has_children() {
             return Err(DFDLError::unparse_static(
                 dfdl_core::UnparseKind::NilMismatch,
                 "Unparse Error: nilled element cannot have value or child content",
@@ -3879,6 +4086,140 @@ impl<'a> UnparserEngine<'a> {
         Ok(coerced)
     }
 
+    /// Attaches schema QName and source location context to an unparse error if not already present.
+    fn attach_unparse_schema_context(
+        &self,
+        term: &SemanticTerm,
+        elem_name: &dfdl_core::types::QName,
+        e: DFDLError,
+    ) -> DFDLError {
+        if e.has_schema_context() {
+            return e;
+        }
+        let qname = self.core.schema.format_element_qname(term, elem_name);
+        let loc_ctx = self
+            .core
+            .schema
+            .source_name()
+            .map_or_else(String::new, |s| alloc::format!(" Location in {}", s));
+        let wrapped_msg = alloc::format!(
+            "{} (Schema context: {}{})",
+            e.message.as_str(),
+            qname,
+            loc_ctx
+        );
+        e.wrap_message(wrapped_msg).with_schema_context()
+    }
+
+    /// Zero-alloc fast path serializing `ArenaValue::String` / `ArenaValue::HexBinary`
+    /// directly from `InfosetArena::bytes_slab()` without allocating a `DfdlValue`.
+    ///
+    /// Declines (returns `Ok(false)`) when validation is enabled, `raw_stop_bytes_override` is
+    /// pending, a deferred SDE exists, `RepType` / `Prefixed` / non-matching representation
+    /// applies, or the node is not a matching arena slice value.
+    fn try_unparse_arena_borrowed_slice(
+        &mut self,
+        term: &SemanticTerm,
+        elem: InfosetNodeRef<'_>,
+    ) -> DFDLResult<bool> {
+        let eff_len_kind = self.eff_length_kind(term);
+        if self.core.validation_mode != dfdl_core::kernel::ValidationMode::Off
+            || self.raw_stop_bytes_override.is_some()
+            || eff_len_kind == LengthKind::Prefixed
+            || self.core.schema.check_deferred_sde(term.id, false).is_err()
+        {
+            return Ok(false);
+        }
+        let InfosetNodeRef::Arena { arena, id } = elem else {
+            return Ok(false);
+        };
+        if matches!(
+            self.core.schema.codec_plan(term.id),
+            Some(dfdl_sir::semantic::PhysicalCodecPlan::RepType { .. })
+        ) {
+            return Ok(false);
+        }
+        let Some(node) = arena.node(id) else {
+            return Ok(false);
+        };
+        let dfdl_core::infoset::ArenaElementState::Value(av) = node.state else {
+            return Ok(false);
+        };
+        let elem_name = elem.name().unwrap_or(&term.name);
+        let slab = arena.bytes_slab();
+        match (term.simple_type(), av) {
+            (
+                Some(dfdl_core::infoset::DfdlSimpleType::String),
+                dfdl_core::infoset::ArenaValue::String(span),
+            ) => {
+                // Skip non-base-10 text numeric string coercion and binary-encoded string fallbacks.
+                let tf_opt = term.text_format(self.core.schema);
+                let text_base = tf_opt.map_or(10, |t| t.text_standard_base);
+                let is_plan_text = self
+                    .core
+                    .schema
+                    .codec_plan(term.id)
+                    .is_none_or(|p| p.effective_representation() == Representation::Text);
+                if !is_plan_text || text_base != 10 {
+                    return Ok(false);
+                }
+                let start = span.offset as usize;
+                let Some(end) = start.checked_add(span.len as usize) else {
+                    return Ok(false);
+                };
+                let Some(raw) = slab.get(start..end) else {
+                    return Ok(false);
+                };
+                let Ok(s) = core::str::from_utf8(raw) else {
+                    return Ok(false);
+                };
+                self.unparse_borrowed_string_for_term(s, term)
+                    .map_err(|e| self.attach_unparse_schema_context(term, elem_name, e))?;
+                Ok(true)
+            }
+            (
+                Some(dfdl_core::infoset::DfdlSimpleType::HexBinary),
+                dfdl_core::infoset::ArenaValue::HexBinary(span),
+            ) => {
+                if term.framing.length_units == LengthUnits::Characters
+                    || !matches!(
+                        eff_len_kind,
+                        LengthKind::Explicit | LengthKind::Delimited | LengthKind::EndOfParent
+                    )
+                {
+                    return Ok(false);
+                }
+                let start = span.offset as usize;
+                let Some(end) = start.checked_add(span.len as usize) else {
+                    return Ok(false);
+                };
+                let Some(bytes) = slab.get(start..end) else {
+                    return Ok(false);
+                };
+                let max_bytes = self.core.schema.max_hex_binary_length_in_bytes();
+                if let Some(max_b) = max_bytes {
+                    if bytes.len() > max_b {
+                        return Ok(false);
+                    }
+                }
+                let requested_bits_opt = self.resolve_explicit_length(term)?.map(|len| match term
+                    .framing
+                    .length_units
+                {
+                    LengthUnits::Bits => len,
+                    LengthUnits::Bytes | LengthUnits::Characters => len.saturating_mul(8),
+                });
+                if requested_bits_opt.is_some_and(|b| b % 8 != 0) {
+                    return Ok(false);
+                }
+                self.unparse_binary_hex_binary(bytes, term, requested_bits_opt)
+                    .map_err(|e| self.attach_unparse_schema_context(term, elem_name, e))?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Coerces, validates, optionally maps via `dfdlx:repType`, and serializes a simple
     /// element carrying an explicit `ElementState::Value(val)`.
     ///
@@ -3904,14 +4245,15 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_valued_element_content(
         &mut self,
         term: &SemanticTerm,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
         val: &DfdlValue,
     ) -> DFDLResult<()> {
+        let elem_name = elem.name().unwrap_or(&term.name);
         let coerced;
         let positive_int = term.is_positive_integer();
         let val_ref = if let Some(ref st) = term.simple_type() {
             coerced =
-                self.coerce_and_validate_unparse_scalar(term, &elem.name.local_name, st, val)?;
+                self.coerce_and_validate_unparse_scalar(term, &elem_name.local_name, st, val)?;
             &coerced
         } else {
             val
@@ -3925,7 +4267,7 @@ impl<'a> UnparserEngine<'a> {
             wire_plan,
         }) = self.core.schema.codec_plan(term.id)
         {
-            self.validate_unparse_facets_and_fixed(term, val_ref, &elem.name, false)?;
+            self.validate_unparse_facets_and_fixed(term, val_ref, elem_name, false)?;
             let rep_st = rep_simple_type.unwrap_or(*logical_type);
             let rep_val = Self::map_logical_to_rep_value(term, val_ref, rep_st, positive_int)?;
             return self.unparse_simple_value_with_resolved_plan(
@@ -3938,28 +4280,9 @@ impl<'a> UnparserEngine<'a> {
 
         // Standard simple element path: validate facets/fixed and emit physical value,
         // attaching schema QName & file location on error if not already present.
-        self.validate_unparse_facets_and_fixed(term, val_ref, &elem.name, true)?;
+        self.validate_unparse_facets_and_fixed(term, val_ref, elem_name, true)?;
         self.unparse_simple_value_for_term(term, val_ref, term.simple_type())
-            .map_err(|e| {
-                // Annotate error once with element QName and schema source name (`with_schema_context` prevents duplicate wrapping).
-                if !e.has_schema_context() {
-                    let qname = self.core.schema.format_element_qname(term, &elem.name);
-                    let loc_ctx = self
-                        .core
-                        .schema
-                        .source_name()
-                        .map_or_else(String::new, |s| alloc::format!(" Location in {}", s));
-                    let wrapped_msg = alloc::format!(
-                        "{} (Schema context: {}{})",
-                        e.message.as_str(),
-                        qname,
-                        loc_ctx
-                    );
-                    e.wrap_message(wrapped_msg).with_schema_context()
-                } else {
-                    e
-                }
-            })
+            .map_err(|e| self.attach_unparse_schema_context(term, elem_name, e))
     }
 
     /// Unparses an element whose infoset state is `Empty`, `NoValue`, or `Absent`.
@@ -3988,9 +4311,10 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_empty_or_default_element_content(
         &mut self,
         term: &SemanticTerm,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
         is_empty_state: bool,
     ) -> DFDLResult<()> {
+        let elem_name = elem.name().unwrap_or(&term.name);
         if !term.is_element() {
             return Ok(());
         }
@@ -4053,7 +4377,7 @@ impl<'a> UnparserEngine<'a> {
             )?;
         }
         // Record facet/`fixed` validation diagnostics (if active) and serialize the physical payload.
-        self.validate_unparse_facets_and_fixed(term, val, &elem.name, false)?;
+        self.validate_unparse_facets_and_fixed(term, val, elem_name, false)?;
         self.unparse_simple_value_for_term(term, val, st_opt)
     }
 
@@ -4227,7 +4551,7 @@ impl<'a> UnparserEngine<'a> {
     fn is_empty_element_content_unparse(
         &mut self,
         term: &SemanticTerm,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
         ovc_resolved: Option<&(DfdlValue, bool)>,
     ) -> DFDLResult<bool> {
         // DFDL §12.3.1: emptyValueDelimiterPolicy applies strictly to simple elements.
@@ -4274,11 +4598,27 @@ impl<'a> UnparserEngine<'a> {
                 _ => false,
             });
         }
-        // Otherwise inspect the infoset element's state and schema default.
-        Ok(match &elem.state {
-            ElementState::Value(DfdlValue::String(s)) => s.is_empty(),
-            ElementState::Value(DfdlValue::HexBinary(b)) => b.is_empty(),
-            ElementState::Empty => match &term.kind {
+        // Otherwise inspect the infoset element's state and schema default without allocating
+        // for `InfosetArena` slice values (`ArenaValue::String` / `HexBinary`).
+        if let InfosetNodeRef::Arena { arena, id } = elem {
+            if let Some(dfdl_core::infoset::ArenaElementState::Value(av)) =
+                arena.node(id).map(|n| n.state)
+            {
+                return Ok(match av {
+                    dfdl_core::infoset::ArenaValue::String(sp)
+                    | dfdl_core::infoset::ArenaValue::HexBinary(sp) => sp.len == 0,
+                    _ => false,
+                });
+            }
+        } else if let Some(val_cow) = elem.value_cow()? {
+            return Ok(match val_cow.as_ref() {
+                DfdlValue::String(s) => s.is_empty(),
+                DfdlValue::HexBinary(b) => b.is_empty(),
+                _ => false,
+            });
+        }
+        if elem.is_empty_state() {
+            return Ok(match &term.kind {
                 SemanticTermKind::SimpleElement { simple_type, .. } => match simple_type {
                     // Empty-state strings and hexBinary serialize as 0 bytes when unpadded.
                     dfdl_core::infoset::DfdlSimpleType::String
@@ -4288,8 +4628,10 @@ impl<'a> UnparserEngine<'a> {
                 },
                 SemanticTermKind::ComplexElement { .. } => true,
                 _ => false,
-            },
-            ElementState::NoValue | ElementState::Absent => match &term.kind {
+            });
+        }
+        if elem.is_no_value() || elem.is_absent() {
+            return Ok(match &term.kind {
                 SemanticTermKind::SimpleElement { simple_type, .. } => match simple_type {
                     // Absent strings are empty unless a non-empty schema default exists.
                     dfdl_core::infoset::DfdlSimpleType::String => {
@@ -4311,9 +4653,9 @@ impl<'a> UnparserEngine<'a> {
                     _ => term.effective_default_value().is_none(),
                 },
                 _ => false,
-            },
-            _ => false,
-        })
+            });
+        }
+        Ok(false)
     }
 
     /// Test-helper accessor indicating whether the variable map was lazily materialized.

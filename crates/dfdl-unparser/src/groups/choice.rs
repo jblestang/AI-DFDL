@@ -23,7 +23,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::tree::InfosetElement;
+use dfdl_core::infoset::InfosetNodeRef;
 use dfdl_core::io::VecByteSink;
 use dfdl_sir::semantic::{ChoicePlan, SemanticTerm};
 use dfdl_sir::types::NodeId;
@@ -46,7 +46,7 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         choice: &ChoicePlan,
-        parent_elem: &InfosetElement,
+        parent_elem: InfosetNodeRef<'_>,
         outer_saved_bit_order: dfdl_core::io::traits::BitOrder,
     ) -> DFDLResult<()> {
         let framing = &term.framing;

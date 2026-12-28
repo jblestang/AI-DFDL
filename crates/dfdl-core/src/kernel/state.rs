@@ -41,7 +41,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use crate::infoset::{DfdlValue, ElementState, InfosetBuilder, InfosetBuilderQueryExt};
+use crate::infoset::{
+    ArenaElementState, ArenaValue, DfdlValue, ElementState, InfosetArena, InfosetArenaQueryExt,
+    InfosetBuilder, InfosetBuilderQueryExt,
+};
 use crate::types::{InfosetPath, UnqualifiedPathStepPolicy};
 
 /// Monotonic process-wide counter used to assign distinct non-zero `store_id` tags
@@ -1342,6 +1345,142 @@ fn dfdl_value_to_slot_value(val: &DfdlValue) -> SlotValue {
         DfdlValue::Boolean(b) => SlotValue::Value(CompactScalar::Bool(*b)),
         // Strings, arbitrary-precision integers/decimals, blobs, and temporal values fall back to XPath.
         _ => SlotValue::UnsupportedRepresentation,
+    }
+}
+
+/// Converts a flat [`ArenaValue`] into a compact [`SlotValue`] with zero allocation.
+#[inline]
+fn arena_value_to_slot_value(val: ArenaValue) -> SlotValue {
+    match val {
+        ArenaValue::Byte(v) => SlotValue::Value(CompactScalar::Signed(i64::from(v))),
+        ArenaValue::UnsignedByte(v) => SlotValue::Value(CompactScalar::Unsigned(u64::from(v))),
+        ArenaValue::Short(v) => SlotValue::Value(CompactScalar::Signed(i64::from(v))),
+        ArenaValue::UnsignedShort(v) => SlotValue::Value(CompactScalar::Unsigned(u64::from(v))),
+        ArenaValue::Int(v) => SlotValue::Value(CompactScalar::Signed(i64::from(v))),
+        ArenaValue::UnsignedInt(v) => SlotValue::Value(CompactScalar::Unsigned(u64::from(v))),
+        ArenaValue::Long(v) => SlotValue::Value(CompactScalar::Signed(v)),
+        ArenaValue::UnsignedLong(v) => SlotValue::Value(CompactScalar::Unsigned(v)),
+        ArenaValue::Float(v) => SlotValue::Value(CompactScalar::Float32(v)),
+        ArenaValue::Double(v) => SlotValue::Value(CompactScalar::Float64(v)),
+        ArenaValue::Boolean(b) => SlotValue::Value(CompactScalar::Bool(b)),
+        _ => SlotValue::UnsupportedRepresentation,
+    }
+}
+
+/// Arena-backed [`SemanticValueView`] adapter reading live scalars directly from [`InfosetArena`].
+pub struct InfosetArenaView<'a> {
+    arena: &'a InfosetArena,
+    bindings: &'a [SlotBinding<'a>],
+    occurs_index: usize,
+    bit_pos: usize,
+}
+
+impl<'a> InfosetArenaView<'a> {
+    /// Wraps `arena` alongside path bindings mapped by `ValueSlotId`.
+    #[inline]
+    #[must_use]
+    pub const fn with_bindings(
+        arena: &'a InfosetArena,
+        bindings: &'a [SlotBinding<'a>],
+        occurs_index: usize,
+        bit_pos: usize,
+    ) -> Self {
+        Self {
+            arena,
+            bindings,
+            occurs_index,
+            bit_pos,
+        }
+    }
+}
+
+impl SemanticValueView for InfosetArenaView<'_> {
+    fn read_slot(&self, slot: ValueSlotId) -> Result<SlotValue, SlotError> {
+        let slot_idx = usize::try_from(slot.0).map_err(|_| SlotError::InvalidSlot(slot))?;
+        let binding = self
+            .bindings
+            .get(slot_idx)
+            .ok_or(SlotError::InvalidSlot(slot))?;
+        if binding
+            .path
+            .steps()
+            .iter()
+            .any(|s| s.predicate_expr.is_some() || s.index_predicate.is_some())
+        {
+            return Ok(SlotValue::UnsupportedRepresentation);
+        }
+        let norm = crate::types::normalize_plain_infoset_path(
+            binding.path,
+            binding.current_path,
+            binding.namespaces,
+            binding.policy,
+        )
+        .map_err(|_| SlotError::LookupError)?;
+        let is_self_ref = binding.path.is_self_only()
+            || norm == *binding.current_path
+            || crate::types::paths_refer_to_same_node_with_ns(
+                &norm,
+                binding.current_path,
+                binding.namespaces,
+                self.occurs_index,
+            );
+        let found = self
+            .arena
+            .find_node_with_policy_checked(
+                &norm,
+                self.occurs_index,
+                is_self_ref,
+                binding.policy,
+                binding.namespaces,
+            )
+            .map_err(|_| SlotError::LookupError)?;
+        let Some(nid) = found else {
+            return Ok(SlotValue::Unavailable);
+        };
+        let Some(node) = self.arena.node(nid) else {
+            return Ok(SlotValue::Unavailable);
+        };
+        match node.state {
+            ArenaElementState::Value(av) => Ok(arena_value_to_slot_value(av)),
+            ArenaElementState::Empty
+            | ArenaElementState::Nil
+            | ArenaElementState::NoValue
+            | ArenaElementState::Absent => Ok(SlotValue::Unavailable),
+        }
+    }
+
+    #[inline]
+    fn read_slot_scoped(
+        &self,
+        slot: ValueSlotId,
+        _filter: SlotScopeFilter,
+    ) -> Result<SlotValue, SlotError> {
+        self.read_slot(slot)
+    }
+
+    #[inline]
+    fn read_slot_with_provenance(&self, slot: ValueSlotId) -> Result<BoundSlotReading, SlotError> {
+        let value = self.read_slot(slot)?;
+        Ok(BoundSlotReading {
+            value,
+            scope: self.current_scope(),
+            occurs_index: self.occurs_index,
+        })
+    }
+
+    #[inline]
+    fn current_scope(&self) -> ScopeId {
+        ScopeId(u32::try_from(self.occurs_index).unwrap_or(u32::MAX))
+    }
+
+    #[inline]
+    fn occurs_index(&self) -> usize {
+        self.occurs_index
+    }
+
+    #[inline]
+    fn current_bit_pos(&self) -> usize {
+        self.bit_pos
     }
 }
 

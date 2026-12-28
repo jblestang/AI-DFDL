@@ -670,7 +670,8 @@ impl<'a> UnparserEngine<'a> {
             sub.core.current_term_id = Some(eval_ctx.term.id);
             sub.core.active_variable_map = self.core.active_variable_map.take();
             // Copy immutable infoset/path context and move mutable non-core maps into `sub`.
-            sub.doc = self.doc;
+            sub.infoset = self.infoset;
+            sub.arena_child_cache.set(self.arena_child_cache.get());
             sub.base_path = sub_base;
             sub.current_namespaces = &local_ns;
             sub.ovc_values = core::mem::take(&mut self.ovc_values);
@@ -1083,7 +1084,8 @@ impl<'a> UnparserEngine<'a> {
             sub.core.in_array_context = seq_in_array_context;
             sub.core.current_term_id = Some(term.id);
             sub.core.active_variable_map = self.core.active_variable_map.take();
-            sub.doc = self.doc;
+            sub.infoset = self.infoset;
+            sub.arena_child_cache.set(self.arena_child_cache.get());
             sub.base_path = sub_base;
             sub.current_namespaces = &local_ns;
             sub.ovc_values = core::mem::take(&mut self.ovc_values);
@@ -1504,11 +1506,12 @@ impl<'a> UnparserEngine<'a> {
             ) || occ_num <= m_term.min_occurs();
             // A non-nil complex element whose entire content serialized to 0 bits can suppress a
             // postfix separator under `anyEmpty` even when structurally required.
-            let allow_req_complex_any_empty = seg
-                .suspended
-                .child_elem
-                .as_ref()
-                .is_some_and(|ce| self.is_non_nil_complex_element(ce, seg.suspended.term_id));
+            let allow_req_complex_any_empty = seg.suspended.child_elem.as_ref().is_some_and(|ce| {
+                self.is_non_nil_complex_element(
+                    dfdl_core::infoset::InfosetNodeRef::Tree(ce),
+                    seg.suspended.term_id,
+                )
+            });
             match seq_args.seq.separator_policy {
                 // `never`: every occurrence keeps its separator regardless of zero-bit content.
                 SeparatorSuppressionPolicy::Never => false,
@@ -1619,8 +1622,9 @@ impl<'a> UnparserEngine<'a> {
         sub.core = self.core.fork_for_subengine(false, false);
         sub.core.current_occurs_index = ovc.context_occurs_index;
         sub.core.in_array_context = ovc.in_array_context;
-        // Restore infoset document handle, OVC base path, and namespace bindings.
-        sub.doc = self.doc;
+        // Restore infoset handle, OVC base path, and namespace bindings.
+        sub.infoset = self.infoset;
+        sub.arena_child_cache.set(self.arena_child_cache.get());
         sub.base_path = ovc.base_path.clone();
         sub.current_namespaces = &ovc.namespaces;
         // Isolate variables modified after `seg` so tail mutations do not mask `seg`'s reads/writes.
@@ -1692,7 +1696,11 @@ impl<'a> UnparserEngine<'a> {
             // `parent_child_cursor`, (c) ordered omitted/synthesized term isolated with an empty
             // synthetic parent, or (d) unordered term using the sequence parent element.
             if let Some(ref ce) = ovc.child_elem {
-                sub.unparse_element_with_index(ovc.term_id, ce, ovc.occurs_index)?;
+                sub.unparse_element_with_index(
+                    ovc.term_id,
+                    dfdl_core::infoset::InfosetNodeRef::Tree(ce),
+                    ovc.occurs_index,
+                )?;
             } else if is_nested_group {
                 sub.child_cursor = ovc.parent_child_cursor;
                 sub.unparse_term(ovc.term_id, seq_args.parent_elem)?;
@@ -1701,7 +1709,10 @@ impl<'a> UnparserEngine<'a> {
                 // unrelated siblings from `seq_args.parent_elem`.
                 let empty_parent =
                     InfosetElement::complex(dfdl_core::types::QName::local("parent"));
-                sub.unparse_term(ovc.term_id, &empty_parent)?;
+                sub.unparse_term(
+                    ovc.term_id,
+                    dfdl_core::infoset::InfosetNodeRef::Tree(&empty_parent),
+                )?;
             } else {
                 sub.unparse_term(ovc.term_id, seq_args.parent_elem)?;
             }

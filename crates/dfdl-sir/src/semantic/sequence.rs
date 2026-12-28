@@ -592,6 +592,11 @@ pub struct FixedBinarySequencePlan {
     ///
     /// Trivially `true` when the plan contains no BCD calendar steps.
     pub all_bcd_strict_compiled: bool,
+    /// `true` when every `BinaryBcdCalendar` step has a compiled `bcd_layout` and fits the
+    /// active unparse path (buffered aligned `<= 256` B, or `byte_len <= 8` unbuffered).
+    ///
+    /// Trivially `true` when the plan contains no BCD calendar steps.
+    pub all_bcd_unparse_ready: bool,
     /// Ordered scalar steps flattened across any pure nested `GroupRef`/`Sequence` wrappers.
     pub steps: Vec<FixedBinaryFieldStep>,
 }

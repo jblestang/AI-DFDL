@@ -536,6 +536,40 @@ pub fn find_element_in_tree<'a>(
 ///
 /// # Normative References
 /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+fn non_prefixed_qname_matches(
+    qname: &crate::types::QName,
+    clean_elem: &str,
+    local_target: &str,
+    policy: crate::types::UnqualifiedPathStepPolicy,
+    default_ns: Option<&str>,
+) -> bool {
+    if clean_elem != local_target {
+        return false;
+    }
+    match policy {
+        crate::types::UnqualifiedPathStepPolicy::NoNamespace => {
+            qname.namespace.is_none() && qname.prefix.is_none()
+        }
+        crate::types::UnqualifiedPathStepPolicy::DefaultNamespace => {
+            if let Some(def_uri) = default_ns {
+                qname.namespace.as_deref() == Some(def_uri)
+            } else {
+                qname.namespace.is_none() && qname.prefix.is_none()
+            }
+        }
+        crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace => {
+            if let Some(def_uri) = default_ns {
+                qname.namespace.as_deref() == Some(def_uri)
+                    || (qname.namespace.is_none() && qname.prefix.is_none())
+            } else {
+                qname.namespace.is_none() && qname.prefix.is_none()
+            }
+        }
+        _ => false,
+    }
+}
+
+#[inline]
 fn non_prefixed_step_matches(
     elem: &InfosetElement,
     clean_elem: &str,
@@ -543,34 +577,55 @@ fn non_prefixed_step_matches(
     policy: crate::types::UnqualifiedPathStepPolicy,
     default_ns: Option<&str>,
 ) -> bool {
-    // Reject immediately if the local names differ before inspecting namespace policy.
-    if clean_elem != local_target {
-        return false;
-    }
-    match policy {
-        // Strict no-namespace policy: only elements with neither namespace URI nor prefix match.
-        crate::types::UnqualifiedPathStepPolicy::NoNamespace => {
-            elem.name.namespace.is_none() && elem.name.prefix.is_none()
+    non_prefixed_qname_matches(&elem.name, clean_elem, local_target, policy, default_ns)
+}
+
+fn step_matches_qname(
+    qname: &crate::types::QName,
+    step: &crate::types::PathStep,
+    policy: crate::types::UnqualifiedPathStepPolicy,
+    default_ns: Option<&str>,
+    in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+) -> bool {
+    let clean_elem = bare_local_name(&qname.local_name);
+    match &step.target {
+        StepTarget::Wildcard => true,
+        StepTarget::Clark { uri, local, .. } => {
+            clean_elem == local.as_str() && qname.namespace.as_deref() == Some(uri.as_str())
         }
-        // Default-namespace policy: require `default_ns` when declared, else unnamespaced.
-        crate::types::UnqualifiedPathStepPolicy::DefaultNamespace => {
-            if let Some(def_uri) = default_ns {
-                elem.name.namespace.as_deref() == Some(def_uri)
+        StepTarget::QName(q) => match q.namespace.as_deref() {
+            Some(uri) => {
+                clean_elem == bare_local_name(&q.local_name)
+                    && qname.namespace.as_deref() == Some(uri)
+            }
+            None => non_prefixed_qname_matches(
+                qname,
+                clean_elem,
+                bare_local_name(&q.local_name),
+                policy,
+                default_ns,
+            ),
+        },
+        StepTarget::Prefixed { prefix, local, .. } => {
+            if clean_elem != local.as_str() || (qname.namespace.is_none() && qname.prefix.is_none())
+            {
+                return false;
+            }
+            if let Some(uri) = in_scope_namespaces
+                .iter()
+                .rev()
+                .find(|(p, _)| p == prefix)
+                .map(|(_, u)| u.as_str())
+            {
+                qname.namespace.as_deref() == Some(uri)
             } else {
-                elem.name.namespace.is_none() && elem.name.prefix.is_none()
+                qname.prefix.as_deref() == Some(prefix.as_str())
             }
         }
-        // Prefer-default policy: match either `default_ns` or no-namespace elements here;
-        // caller later narrows to `default_ns` if any default-namespace sibling matched.
-        crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace => {
-            if let Some(def_uri) = default_ns {
-                elem.name.namespace.as_deref() == Some(def_uri)
-                    || (elem.name.namespace.is_none() && elem.name.prefix.is_none())
-            } else {
-                elem.name.namespace.is_none() && elem.name.prefix.is_none()
-            }
+        StepTarget::Unprefixed(unpref) => {
+            non_prefixed_qname_matches(qname, clean_elem, unpref.as_str(), policy, default_ns)
         }
-        _ => false,
+        StepTarget::SelfNode | StepTarget::ParentNode => false,
     }
 }
 
@@ -593,6 +648,7 @@ fn non_prefixed_step_matches(
 /// # Normative References
 /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
+#[inline]
 fn step_matches_elem(
     elem: &InfosetElement,
     step: &crate::types::PathStep,
@@ -600,57 +656,7 @@ fn step_matches_elem(
     default_ns: Option<&str>,
     in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
 ) -> bool {
-    // Normalize element local name once across all `StepTarget` match arms.
-    let clean_elem = bare_local_name(&elem.name.local_name);
-    match &step.target {
-        // `*` matches every child element regardless of name or namespace.
-        StepTarget::Wildcard => true,
-        // Clark notation `{uri}local` requires exact local-name and namespace URI equality.
-        StepTarget::Clark { uri, local, .. } => {
-            clean_elem == local.as_str() && elem.name.namespace.as_deref() == Some(uri.as_str())
-        }
-        // Compiled/infoset `QName`: match strictly when namespaced, or via unqualified policy otherwise.
-        StepTarget::QName(q) => match q.namespace.as_deref() {
-            Some(uri) => {
-                clean_elem == bare_local_name(&q.local_name)
-                    && elem.name.namespace.as_deref() == Some(uri)
-            }
-            None => non_prefixed_step_matches(
-                elem,
-                clean_elem,
-                bare_local_name(&q.local_name),
-                policy,
-                default_ns,
-            ),
-        },
-        // Prefixed target `pfx:local` requires a matching local name and namespace-qualified element.
-        StepTarget::Prefixed { prefix, local, .. } => {
-            if clean_elem != local.as_str()
-                || (elem.name.namespace.is_none() && elem.name.prefix.is_none())
-            {
-                return false;
-            }
-            // Search `in_scope_namespaces` in reverse so innermost prefix shadowing wins.
-            if let Some(uri) = in_scope_namespaces
-                .iter()
-                .rev()
-                .find(|(p, _)| p == prefix)
-                .map(|(_, u)| u.as_str())
-            {
-                // When the prefix resolves to a URI, match by resolved namespace URI (prefix-agnostic).
-                elem.name.namespace.as_deref() == Some(uri)
-            } else {
-                // Fallback when no namespace table binding exists: compare lexical prefixes directly.
-                elem.name.prefix.as_deref() == Some(prefix.as_str())
-            }
-        }
-        // Unprefixed name delegates to `UnqualifiedPathStepPolicy` matching rules.
-        StepTarget::Unprefixed(unpref) => {
-            non_prefixed_step_matches(elem, clean_elem, unpref.as_str(), policy, default_ns)
-        }
-        // Self (`.`) and parent (`..`) axis steps never match child elements directly.
-        StepTarget::SelfNode | StepTarget::ParentNode => false,
-    }
+    step_matches_qname(&elem.name, step, policy, default_ns, in_scope_namespaces)
 }
 
 /// Validates a 1-based XPath step index predicate against the number of matched elements.
@@ -1229,6 +1235,423 @@ pub fn count_simple_relative_siblings(
         Some(pref_present)
     } else {
         Some(all_present)
+    }
+}
+
+/// Extension trait attaching `InfosetPath` navigation helpers onto [`InfosetArena`](crate::infoset::InfosetArena).
+pub trait InfosetArenaQueryExt {
+    /// Resolves all matching node IDs along `path` in XPath node-sequence mode.
+    fn find_nodes_sequence(
+        &self,
+        path: &InfosetPath,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> DFDLResult<Vec<crate::infoset::ArenaNodeId>>;
+
+    /// Resolves a single node ID in `self` respecting policy, namespaces, and ambiguity rules.
+    fn find_node_with_policy_checked(
+        &self,
+        path: &InfosetPath,
+        occurs_index: usize,
+        is_self_ref: bool,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> DFDLResult<Option<crate::infoset::ArenaNodeId>>;
+
+    /// Zero-allocation relative sibling count (`local`, `./local`, or `../local`), skipping `Absent` nodes.
+    fn count_simple_relative_siblings(
+        &self,
+        current_path: &InfosetPath,
+        rel_path: &InfosetPath,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> Option<usize>;
+}
+
+impl InfosetArenaQueryExt for crate::infoset::InfosetArena {
+    fn find_nodes_sequence(
+        &self,
+        path: &InfosetPath,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> DFDLResult<Vec<crate::infoset::ArenaNodeId>> {
+        find_nodes_in_arena_impl(
+            self,
+            path,
+            TreeLookupMode::Sequence,
+            policy,
+            in_scope_namespaces,
+        )
+    }
+
+    fn find_node_with_policy_checked(
+        &self,
+        path: &InfosetPath,
+        occurs_index: usize,
+        is_self_ref: bool,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> DFDLResult<Option<crate::infoset::ArenaNodeId>> {
+        find_nodes_in_arena_impl(
+            self,
+            path,
+            TreeLookupMode::Single {
+                occurs_index,
+                is_self_ref,
+            },
+            policy,
+            in_scope_namespaces,
+        )
+        .map(|mut v| v.pop())
+    }
+
+    fn count_simple_relative_siblings(
+        &self,
+        current_path: &InfosetPath,
+        rel_path: &InfosetPath,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> Option<usize> {
+        let (parent_levels, target_local) = parse_simple_relative_target(current_path, rel_path)?;
+        let ctx_steps = current_path.steps();
+        if ctx_steps.len() <= parent_levels {
+            return None;
+        }
+        let target_depth = ctx_steps.len().saturating_sub(parent_levels);
+        let root_id = self.root()?;
+        let root_name = self.node(root_id).and_then(|n| self.node_name(n))?;
+        let default_ns = in_scope_namespaces
+            .iter()
+            .rev()
+            .find(|(p, _)| p.is_empty())
+            .map(|(_, u)| u.as_str());
+
+        let first = ctx_steps.first()?;
+        if first.is_self()
+            || first.is_parent()
+            || (first.predicate_expr.is_some() && first.index_predicate.is_none())
+            || !step_matches_qname(root_name, first, policy, default_ns, in_scope_namespaces)
+        {
+            return None;
+        }
+        if first.index_predicate.is_some_and(|i| i != 1) {
+            return None;
+        }
+
+        let mut curr_id = root_id;
+        for step in ctx_steps.get(1..target_depth)? {
+            if step.is_self()
+                || step.is_parent()
+                || step.axis != crate::types::PathAxis::Child
+                || (step.predicate_expr.is_some() && step.index_predicate.is_none())
+            {
+                return None;
+            }
+            let use_pref = policy
+                == crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace
+                && default_ns.is_some()
+                && (matches!(step.target, StepTarget::Unprefixed(_))
+                    || matches!(&step.target, StepTarget::QName(q) if q.namespace.is_none()));
+            let mut all_count: usize = 0;
+            let mut pref_count: usize = 0;
+            for (_, child) in self.children(curr_id) {
+                let qn = self.node_name(child)?;
+                if step_matches_qname(qn, step, policy, default_ns, in_scope_namespaces) {
+                    all_count = all_count.saturating_add(1);
+                    if use_pref && qn.namespace.as_deref() == default_ns {
+                        pref_count = pref_count.saturating_add(1);
+                    }
+                }
+            }
+            let use_def = use_pref && pref_count > 0;
+            let eff_count = if use_def { pref_count } else { all_count };
+            let want_idx = match step.index_predicate {
+                Some(i) if i >= 1 && i <= eff_count => i.saturating_sub(1),
+                None if eff_count == 1 => 0,
+                _ => return None,
+            };
+            let mut seen: usize = 0;
+            let mut chosen = None;
+            for (cid, child) in self.children(curr_id) {
+                let qn = self.node_name(child)?;
+                if step_matches_qname(qn, step, policy, default_ns, in_scope_namespaces)
+                    && (!use_def || qn.namespace.as_deref() == default_ns)
+                {
+                    if seen == want_idx {
+                        chosen = Some(cid);
+                        break;
+                    }
+                    seen = seen.saturating_add(1);
+                }
+            }
+            curr_id = chosen?;
+        }
+
+        let mut all_present: usize = 0;
+        let mut pref_present: usize = 0;
+        let mut any_pref_total = false;
+        for (_, elem) in self.children(curr_id) {
+            let qn = self.node_name(elem)?;
+            let clean_elem = bare_local_name(&qn.local_name);
+            if non_prefixed_qname_matches(qn, clean_elem, target_local, policy, default_ns) {
+                let is_absent = matches!(elem.state, crate::infoset::ArenaElementState::Absent);
+                if qn.namespace.as_deref() == default_ns {
+                    any_pref_total = true;
+                    if !is_absent {
+                        pref_present = pref_present.saturating_add(1);
+                    }
+                }
+                if !is_absent {
+                    all_present = all_present.saturating_add(1);
+                }
+            }
+        }
+        if policy == crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace
+            && default_ns.is_some()
+            && any_pref_total
+        {
+            Some(pref_present)
+        } else {
+            Some(all_present)
+        }
+    }
+}
+
+/// Core path-resolution engine over a flat [`InfosetArena`](crate::infoset::InfosetArena),
+/// enforcing identical axis, predicate, namespace, and ambiguity rules as `find_elements_in_tree_impl`.
+fn find_nodes_in_arena_impl(
+    arena: &crate::infoset::InfosetArena,
+    path: &InfosetPath,
+    mode: TreeLookupMode,
+    policy: crate::types::UnqualifiedPathStepPolicy,
+    in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+) -> DFDLResult<Vec<crate::infoset::ArenaNodeId>> {
+    let (occurs_index, is_self_ref, allow_multi_final) = match mode {
+        TreeLookupMode::Single {
+            occurs_index,
+            is_self_ref,
+        } => (occurs_index, is_self_ref, false),
+        TreeLookupMode::Sequence => (0, false, true),
+    };
+    let Some(root_id) = arena.root() else {
+        return Ok(Vec::new());
+    };
+    let steps = path.steps();
+    if steps.is_empty() {
+        return Ok(alloc::vec![root_id]);
+    }
+    let mut stack: Vec<crate::infoset::ArenaNodeId> = Vec::new();
+    try_push(&mut stack, root_id)?;
+
+    let default_ns = in_scope_namespaces
+        .iter()
+        .rev()
+        .find(|(p, _)| p.is_empty())
+        .map(|(_, u)| u.as_str());
+
+    let mut idx: usize = 0;
+    if path.is_absolute() {
+        if let Some(first_step) = steps.first() {
+            let Some(root_name) = arena.node(root_id).and_then(|n| arena.node_name(n)) else {
+                return Ok(Vec::new());
+            };
+            if !step_matches_qname(
+                root_name,
+                first_step,
+                policy,
+                default_ns,
+                in_scope_namespaces,
+            ) {
+                return Ok(Vec::new());
+            }
+            if resolve_step_index(first_step, 1, allow_multi_final, &root_name.local_name)?
+                .is_none()
+            {
+                return Ok(Vec::new());
+            }
+            idx = 1;
+        }
+    }
+
+    while idx < steps.len() {
+        let Some(step) = steps.get(idx) else {
+            break;
+        };
+        if step.is_self() {
+            if step.target != StepTarget::SelfNode {
+                let Some(&curr_id) = stack.last() else {
+                    return Ok(Vec::new());
+                };
+                let Some(curr_name) = arena.node(curr_id).and_then(|n| arena.node_name(n)) else {
+                    return Ok(Vec::new());
+                };
+                if !step_matches_qname(curr_name, step, policy, default_ns, in_scope_namespaces) {
+                    return Ok(Vec::new());
+                }
+            }
+            if step.index_predicate.is_some_and(|p| p != 1) {
+                return Ok(Vec::new());
+            }
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if step.is_parent() {
+            if stack.len() <= 1 {
+                return Ok(Vec::new());
+            }
+            let _ = stack.pop();
+            if step.target != StepTarget::ParentNode {
+                let Some(&parent_id) = stack.last() else {
+                    return Ok(Vec::new());
+                };
+                let Some(p_name) = arena.node(parent_id).and_then(|n| arena.node_name(n)) else {
+                    return Ok(Vec::new());
+                };
+                if !step_matches_qname(p_name, step, policy, default_ns, in_scope_namespaces) {
+                    return Ok(Vec::new());
+                }
+            }
+            if step.index_predicate.is_some_and(|p| p != 1) {
+                return Ok(Vec::new());
+            }
+            idx = idx.saturating_add(1);
+            continue;
+        }
+
+        let Some(&curr_id) = stack.last() else {
+            break;
+        };
+        let mut matches: Vec<(crate::infoset::ArenaNodeId, &crate::types::QName)> = Vec::new();
+        let clean_step = step.local_name();
+
+        for (cid, node) in arena.children(curr_id) {
+            if let Some(qn) = arena.node_name(node) {
+                if step_matches_qname(qn, step, policy, default_ns, in_scope_namespaces) {
+                    try_push(&mut matches, (cid, qn))?;
+                }
+            }
+        }
+        if policy == crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace
+            && (matches!(step.target, StepTarget::Unprefixed(_))
+                || matches!(&step.target, StepTarget::QName(q) if q.namespace.is_none()))
+        {
+            if let Some(def_uri) = default_ns {
+                if matches
+                    .iter()
+                    .any(|(_, qn)| qn.namespace.as_deref() == Some(def_uri))
+                {
+                    matches.retain(|(_, qn)| qn.namespace.as_deref() == Some(def_uri));
+                }
+            }
+        }
+
+        if matches.is_empty() {
+            return Ok(Vec::new());
+        }
+        let is_last_step = idx == steps.len().saturating_sub(1);
+        let Some(explicit_index) =
+            resolve_step_index(step, matches.len(), allow_multi_final, clean_step)?
+        else {
+            return Ok(Vec::new());
+        };
+        if allow_multi_final && is_last_step {
+            if let Some(exp_idx) = explicit_index {
+                return Ok(matches
+                    .get(exp_idx.saturating_sub(1))
+                    .map(|&(id, _)| id)
+                    .into_iter()
+                    .collect());
+            }
+            return Ok(matches.into_iter().map(|(id, _)| id).collect());
+        }
+        let is_self_instance = is_self_ref && is_last_step && occurs_index > 0;
+        if matches.len() > 1 && explicit_index.is_none() && !is_self_instance {
+            let qname_desc = if let Some((_, first_qn)) = matches.first() {
+                if let Some(ref ns) = first_qn.namespace {
+                    if let Some(ref pfx) = first_qn.prefix {
+                        alloc::format!("{}:{{{}}}{}", pfx, ns.as_str(), clean_step)
+                    } else if let Some(pfx) = step.prefix() {
+                        alloc::format!("{}:{{{}}}{}", pfx, ns.as_str(), clean_step)
+                    } else {
+                        alloc::format!("{{{}}}{}", ns.as_str(), clean_step)
+                    }
+                } else {
+                    alloc::string::ToString::to_string(clean_step)
+                }
+            } else {
+                alloc::string::ToString::to_string(clean_step)
+            };
+            let msg = alloc::format!(
+                "Schema Definition Error: query-style path expression: Path step '{}' ('{}') ambiguous: matched {} elements but has no index predicate",
+                qname_desc,
+                clean_step,
+                matches.len()
+            );
+            return Err(DFDLError::sde(crate::SdeKind::ExpressionSyntax, &msg));
+        }
+        let chosen_id = if let Some(exp_idx) = explicit_index {
+            if exp_idx > 0 && exp_idx <= matches.len() {
+                matches
+                    .get(exp_idx.saturating_sub(1))
+                    .map_or(curr_id, |&(id, _)| id)
+            } else {
+                return Ok(Vec::new());
+            }
+        } else if is_last_step {
+            if occurs_index > 0 && occurs_index <= matches.len() {
+                matches
+                    .get(occurs_index.saturating_sub(1))
+                    .map_or(curr_id, |&(id, _)| id)
+            } else {
+                matches.first().map_or(curr_id, |&(id, _)| id)
+            }
+        } else {
+            matches.last().map_or(curr_id, |&(id, _)| id)
+        };
+        try_push(&mut stack, chosen_id)?;
+        idx = idx.saturating_add(1);
+    }
+    Ok(stack.pop().into_iter().collect())
+}
+
+/// Parses a simple relative sibling target (`local`, `./local`, or `../local`) into
+/// `(parent_levels_to_pop, bare_local_name)`.
+fn parse_simple_relative_target<'a>(
+    current_path: &InfosetPath,
+    rel_path: &'a InfosetPath,
+) -> Option<(usize, &'a str)> {
+    if rel_path.is_absolute() || !current_path.is_absolute() {
+        return None;
+    }
+    match rel_path.steps() {
+        [s0] => {
+            if s0.axis != crate::types::PathAxis::Child
+                || s0.index_predicate.is_some()
+                || s0.predicate_expr.is_some()
+            {
+                return None;
+            }
+            Some((0, bare_target_local(&s0.target)?))
+        }
+        [s0, s1] => {
+            if s0.index_predicate.is_some()
+                || s0.predicate_expr.is_some()
+                || s1.axis != crate::types::PathAxis::Child
+                || s1.index_predicate.is_some()
+                || s1.predicate_expr.is_some()
+            {
+                return None;
+            }
+            let levels = if s0.is_self() && s0.target == StepTarget::SelfNode {
+                0
+            } else if s0.is_parent() && s0.target == StepTarget::ParentNode {
+                1
+            } else {
+                return None;
+            };
+            Some((levels, bare_target_local(&s1.target)?))
+        }
+        _ => None,
     }
 }
 

@@ -48,7 +48,8 @@
 pub(super) use super::element::*;
 pub(super) use super::framing::*;
 pub(super) use super::*;
-pub(super) use dfdl_core::infoset::DfdlValue;
+pub(super) use dfdl_core::infoset::tree::InfosetNode;
+pub(super) use dfdl_core::infoset::{DfdlValue, InfosetNodeRef};
 pub(super) use dfdl_core::io::bitstream::BitWriter;
 pub(super) use dfdl_core::io::sink::VecByteSink;
 pub(super) use dfdl_core::io::traits::{BitOrder, ByteOrder};

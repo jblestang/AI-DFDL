@@ -1028,13 +1028,72 @@ pub fn try_lower_with_options(
     let has_occurs_stop_value = extended_framing
         .iter()
         .any(|ef| ef.occurs_stop_value_plan.is_some());
-    let needs_infoset_tree = !expr_inventory.is_empty() || has_occurs_stop_value;
+    let needs_infoset_tree = has_occurs_stop_value
+        || expr_inventory.iter().any(|entry| {
+            entry.origin != dfdl_sir::semantic::ExprOrigin::OutputValueCalc
+                && (!entry.parsed
+                    || entry.deps.uses_length_fn
+                    || entry.deps.uses_dynamic_property_fn
+                    || entry.needs_infoset_doc)
+        });
+    let is_parse_only_origin = |origin: dfdl_sir::semantic::ExprOrigin| {
+        matches!(
+            origin,
+            dfdl_sir::semantic::ExprOrigin::InputValueCalc
+                | dfdl_sir::semantic::ExprOrigin::OccursCount
+                | dfdl_sir::semantic::ExprOrigin::Assert(_)
+                | dfdl_sir::semantic::ExprOrigin::AssertMessage(_)
+                | dfdl_sir::semantic::ExprOrigin::Discriminator
+                | dfdl_sir::semantic::ExprOrigin::DiscriminatorMessage
+                | dfdl_sir::semantic::ExprOrigin::ChoiceDispatchKey
+        )
+    };
+    let needs_unparse_path = has_length_fn_exprs
+        || local_effects.iter().any(|eff| {
+            eff.intersects(
+                EffectFlags::HAS_OUTPUT_VALUE_CALC
+                    .union(EffectFlags::HAS_SET_VARIABLE)
+                    .union(EffectFlags::HAS_NEW_VARIABLE_INSTANCE),
+            )
+        })
+        || expr_inventory
+            .iter()
+            .any(|entry| !is_parse_only_origin(entry.origin));
+    let ovc_local_names: Vec<&str> = semantic_terms
+        .iter()
+        .flatten()
+        .filter(|t| {
+            t.analysis
+                .local_effects
+                .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
+        })
+        .map(|t| {
+            let s = t.name.local_name.as_str();
+            s.rsplit(':').next().unwrap_or(s)
+        })
+        .collect();
+    let has_ovc_readers = !ovc_local_names.is_empty()
+        && expr_inventory.iter().any(|entry| {
+            if is_parse_only_origin(entry.origin) {
+                return false;
+            }
+            !entry.parsed
+                || entry.deps.uses_dynamic_property_fn
+                || entry.ast.as_ref().is_some_and(|ast| {
+                    dfdl_sir::semantic::lowering::expr_ast_may_read_any_local_name(
+                        ast,
+                        &ovc_local_names,
+                    )
+                })
+        });
     let capabilities = SchemaCapabilities::from_flags(
         has_hidden_groups,
         has_length_fn_exprs,
         has_dynamic_bo_enc_or_unsignaled_utf,
     )
-    .with_needs_infoset_tree(needs_infoset_tree);
+    .with_needs_infoset_tree(needs_infoset_tree)
+    .with_needs_unparse_path(needs_unparse_path)
+    .with_has_ovc_readers(has_ovc_readers);
 
     // Built-in `dfdl:*` predefined variables occupy the first 4 slots; user variables (`len > 4`),
     // variable-mutating statements, layers, unparsed expressions, or `$var` references

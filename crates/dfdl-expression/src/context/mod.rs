@@ -44,8 +44,10 @@ pub(crate) mod test_udfs;
 use alloc::string::String;
 
 use dfdl_core::expr::path::InfosetPath;
-use dfdl_core::infoset::InfosetBuilderQueryExt;
-use dfdl_core::infoset::InfosetDocumentQueryExt;
+use dfdl_core::infoset::{
+    InfosetArena, InfosetArenaQueryExt, InfosetBuilderQueryExt, InfosetDocumentQueryExt,
+    InfosetNodeRef,
+};
 use dfdl_infoset::tree::{InfosetDocument, InfosetElement};
 use dfdl_infoset::value::DfdlValue;
 use dfdl_types::error::DFDLResult;
@@ -213,6 +215,10 @@ pub struct ExprContext<'a> {
     ///
     /// Queried only when `doc` is `None`; includes open (in-progress) elements on the stack.
     pub builder: Option<&'a dfdl_core::infoset::InfosetBuilder>,
+    /// Optional reference to a flat [`InfosetArena`] for zero-copy parse/unparse queries.
+    ///
+    /// Queried when both `doc` and `builder` are `None`.
+    pub arena: Option<&'a InfosetArena>,
     /// Current node path in the Infoset relative to which expression paths are evaluated.
     pub current_path: &'a InfosetPath,
     /// Flat slice of local variable bindings in scope as `(variable_name, value)` pairs.
@@ -333,6 +339,7 @@ impl<'a> ExprContext<'a> {
         Self {
             doc,
             builder: None,
+            arena: None,
             current_path,
             variables,
             variable_map: None,
@@ -392,6 +399,7 @@ impl<'a> ExprContext<'a> {
         Self {
             doc,
             builder: None,
+            arena: None,
             current_path,
             variables,
             variable_map,
@@ -601,6 +609,7 @@ impl<'a> ExprContext<'a> {
         ExprContext {
             doc: self.doc,
             builder: self.builder,
+            arena: self.arena,
             current_path: path,
             variables: self.variables,
             variable_map: self.variable_map,
@@ -925,6 +934,127 @@ impl<'a> ExprContext<'a> {
     pub fn with_builder(mut self, builder: &'a dfdl_core::infoset::InfosetBuilder) -> Self {
         self.builder = Some(builder);
         self
+    }
+
+    /// Attaches a flat [`InfosetArena`] for zero-copy XPath lookups during parsing or unparsing.
+    #[must_use]
+    pub fn with_arena(mut self, arena: &'a InfosetArena) -> Self {
+        self.arena = Some(arena);
+        self
+    }
+
+    /// Returns `true` when any infoset backing (`doc`, `builder`, or `arena`) is attached.
+    #[inline]
+    #[must_use]
+    pub const fn has_infoset(&self) -> bool {
+        self.doc.is_some() || self.builder.is_some() || self.arena.is_some()
+    }
+
+    /// Resolves a single [`InfosetNodeRef`] in the active document, builder, or arena, discarding errors.
+    #[inline]
+    #[must_use]
+    pub fn find_node(&self, path: &InfosetPath) -> Option<InfosetNodeRef<'a>> {
+        self.find_node_with_policy_checked(path, self.occurs_index, false)
+            .ok()
+            .flatten()
+    }
+
+    /// Resolves a single [`InfosetNodeRef`] with explicit policy, occurrence index, and self-ref handling.
+    #[inline]
+    pub fn find_node_with_policy_checked(
+        &self,
+        path: &InfosetPath,
+        occurs_index: usize,
+        is_self_ref: bool,
+    ) -> DFDLResult<Option<InfosetNodeRef<'a>>> {
+        if let Some(doc) = self.doc {
+            doc.find_element_with_policy_checked(
+                path,
+                occurs_index,
+                is_self_ref,
+                self.unqualified_path_step_policy,
+                self.in_scope_namespaces,
+            )
+            .map(|o| o.map(InfosetNodeRef::Tree))
+        } else if let Some(builder) = self.builder {
+            builder
+                .find_element_with_policy_checked(
+                    path,
+                    occurs_index,
+                    is_self_ref,
+                    self.unqualified_path_step_policy,
+                    self.in_scope_namespaces,
+                )
+                .map(|o| o.map(InfosetNodeRef::Tree))
+        } else if let Some(arena) = self.arena {
+            arena
+                .find_node_with_policy_checked(
+                    path,
+                    occurs_index,
+                    is_self_ref,
+                    self.unqualified_path_step_policy,
+                    self.in_scope_namespaces,
+                )
+                .map(|o| o.map(|id| InfosetNodeRef::Arena { arena, id }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Resolves a single [`InfosetNodeRef`] using an explicit 1-based array occurrence index.
+    #[inline]
+    #[must_use]
+    pub fn find_node_with_context(
+        &self,
+        path: &InfosetPath,
+        occurs_index: usize,
+    ) -> Option<InfosetNodeRef<'a>> {
+        self.find_node_with_policy_checked(path, occurs_index, false)
+            .ok()
+            .flatten()
+    }
+
+    /// Resolves all matching nodes at `path` across `doc`, `builder`, or `arena`.
+    pub fn find_nodes_sequence(
+        &self,
+        path: &InfosetPath,
+    ) -> DFDLResult<alloc::vec::Vec<InfosetNodeRef<'a>>> {
+        let res: alloc::vec::Vec<InfosetNodeRef<'a>> = if let Some(doc) = self.doc {
+            doc.find_elements_sequence(
+                path,
+                self.unqualified_path_step_policy,
+                self.in_scope_namespaces,
+            )?
+            .into_iter()
+            .map(InfosetNodeRef::Tree)
+            .collect()
+        } else if let Some(builder) = self.builder {
+            builder
+                .find_elements_sequence(
+                    path,
+                    self.unqualified_path_step_policy,
+                    self.in_scope_namespaces,
+                )?
+                .into_iter()
+                .map(InfosetNodeRef::Tree)
+                .collect()
+        } else if let Some(arena) = self.arena {
+            arena
+                .find_nodes_sequence(
+                    path,
+                    self.unqualified_path_step_policy,
+                    self.in_scope_namespaces,
+                )?
+                .into_iter()
+                .map(|id| InfosetNodeRef::Arena { arena, id })
+                .collect()
+        } else {
+            return Ok(alloc::vec::Vec::new());
+        };
+        if res.len() >= 64 {
+            self.charge_work_n(res.len() / 64)?;
+        }
+        Ok(res)
     }
 
     /// Attaches the parser or unparser's current 0-based bit position.

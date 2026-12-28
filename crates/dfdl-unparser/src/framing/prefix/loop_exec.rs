@@ -287,7 +287,12 @@ impl<'a> UnparserEngine<'a> {
             // Shared runtime core cloned/isolated with detached variable map and empty diagnostics.
             core: self.core.fork_for_subengine(false, false),
             writer: sub_writer,
-            doc: self.doc,
+            infoset: self.infoset,
+            arena_child_cache: core::cell::Cell::new((
+                dfdl_core::infoset::ARENA_NONE,
+                0,
+                dfdl_core::infoset::ARENA_NONE,
+            )),
             // Path and occurrence context cloned so relative XPath expressions resolve identically.
             base_path: self.base_path.clone(),
             current_path: self.current_path.clone(),

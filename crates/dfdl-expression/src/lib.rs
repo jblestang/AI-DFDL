@@ -97,8 +97,6 @@ use alloc::vec::Vec;
 
 use dfdl_core::expr::ast::{BinaryOp, ExprAst};
 use dfdl_core::expr::path::InfosetPath;
-use dfdl_infoset::state::ElementState;
-use dfdl_infoset::tree::InfosetElement;
 use dfdl_infoset::value::DfdlValue;
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_types::types::QName;
@@ -454,30 +452,34 @@ pub fn eval_compiled_expr(
                     // During unparsing with `ovc_values` active, or when the builder's last child does
                     // not match `ctx.current_path`, fall back to general AST evaluation.
                     if ctx.ovc_values.is_none() {
-                        if let Some(builder) = ctx.builder {
-                            if let Some(last) = builder.last_child_element() {
-                                // Strip any namespace prefix from the builder's element name before comparing
-                                // against `PathStep::local_name()`, which always returns the unprefixed name.
-                                let clean_last = last
-                                    .name
+                        if let Some(last_ref) = ctx
+                            .builder
+                            .and_then(|b| b.last_child_element())
+                            .map(dfdl_core::infoset::InfosetNodeRef::Tree)
+                            .or_else(|| {
+                                ctx.arena.and_then(|arena| {
+                                    arena.last_child_id().map(|id| {
+                                        dfdl_core::infoset::InfosetNodeRef::Arena { arena, id }
+                                    })
+                                })
+                            })
+                        {
+                            if let Some(last_name) = last_ref.name() {
+                                let clean_last = last_name
                                     .local_name
                                     .split(':')
                                     .next_back()
-                                    .unwrap_or(&last.name.local_name);
+                                    .unwrap_or(&last_name.local_name);
                                 let curr_name = ctx
                                     .current_path
                                     .last_step()
                                     .map(|s| s.local_name())
                                     .unwrap_or("");
-                                // Accept an empty `current_path` (root-relative assertion) or matching local name.
                                 if curr_name.is_empty() || clean_last == curr_name {
-                                    // Only short-circuit when the element already holds a materialized simple value.
-                                    // Missing/nil/empty/complex elements fall through to full AST evaluation
-                                    // so proper DFDL error codes or suspension signals are produced.
-                                    if let ElementState::Value(ref val) = last.state {
+                                    if let Ok(Some(val)) = last_ref.value_cow() {
                                         return eval_binary_with_kind(
                                             BinaryOp::Eq,
-                                            val.clone(),
+                                            val.into_owned(),
                                             lit.clone(),
                                             ctx.processing_error_kind(),
                                         );
@@ -650,7 +652,7 @@ fn eval_expr_ebv(
     if let ExprAst::Path(path) = target {
         // Only perform node-sequence EBV lookup when an infoset, builder, or OVC map is present;
         // context-free paths (such as bare `true`/`false`) fall through to `eval_nested`.
-        if ctx.doc.is_some() || ctx.builder.is_some() || ctx.ovc_values.is_some() {
+        if ctx.has_infoset() || ctx.ovc_values.is_some() {
             // Re-check recursion budget after `unwrap_node_target` in case `if` conditions nested deeply.
             if ctx.depth >= MAX_EVAL_DEPTH {
                 return Err(DFDLError::limit_static(
@@ -660,7 +662,7 @@ fn eval_expr_ebv(
             }
             // Normalize the path against `ctx.current_path` and collect all matching infoset nodes.
             let norm = navigation::normalize_infoset_path(path, ctx, ctx.doc)?;
-            let matches = ctx.find_elements_sequence(&norm)?;
+            let matches = ctx.find_nodes_sequence(&norm)?;
             return match matches.as_slice() {
                 // Empty sequence: check OVC values or unparse forward reference before returning false.
                 [] => {
@@ -691,20 +693,17 @@ fn eval_expr_ebv(
                     }
                 }
                 // Singleton node sequence: inspect element state and schema type.
-                [elem] => match &elem.state {
-                    // Nilled element yields false for EBV unless non-atomic handling applies.
-                    ElementState::Nil => Ok(false),
-                    // Absent or unpopulated (`NoValue`) element: check OVC overrides / forward OVC.
-                    ElementState::Absent | ElementState::NoValue => {
+                [elem] => {
+                    if elem.is_nil() {
+                        Ok(false)
+                    } else if elem.is_absent() || elem.is_no_value() {
                         if let Some(ovc_val) = ctx
                             .ovc_values
                             .and_then(|m| navigation::lookup_ovc_map(m, &norm, ctx))
                         {
                             eval_xpath_ebv(ovc_val)
-                        // A `NoValue` placeholder for an `outputValueCalc` element during unparse
-                        // indicates its value has not been computed yet -> retryable suspension.
                         } else if !ctx.is_parsing
-                            && matches!(elem.state, ElementState::NoValue)
+                            && elem.is_no_value()
                             && ctx
                                 .schema
                                 .and_then(|s| s.find_term_by_path(&norm))
@@ -719,19 +718,14 @@ fn eval_expr_ebv(
                             )
                             .into_suspension_retryable())
                         } else {
-                            // `NoValue` exists as an infoset node (true); `Absent` does not (false).
-                            Ok(matches!(elem.state, ElementState::NoValue))
+                            Ok(elem.is_no_value())
                         }
-                    }
-                    // Empty element with no children: distinguish complex elements from simple/hexBinary.
-                    ElementState::Empty if elem.children.is_empty() => {
-                        // Prefer precomputed OVC scalar value if one is registered for this path.
+                    } else if elem.is_empty_state() && !elem.has_children() {
                         if let Some(ovc_val) = ctx
                             .ovc_values
                             .and_then(|m| navigation::lookup_ovc_map(m, &norm, ctx))
                         {
                             eval_xpath_ebv(ovc_val)
-                        // Suspend during unparse if the empty element is an unresolved OVC target.
                         } else if !ctx.is_parsing
                             && ctx
                                 .schema
@@ -747,10 +741,7 @@ fn eval_expr_ebv(
                             )
                             .into_suspension_retryable())
                         } else {
-                            // Empty element EBV depends on schema term kind (complex container vs
-                            // unsupported `xs:hexBinary` vs empty string/simple type).
                             match ctx.schema.and_then(|s| s.find_term_by_path(&norm)) {
-                                // Empty complex element is a non-empty node in XPath EBV -> true.
                                 Some(t)
                                     if matches!(
                                         &t.kind,
@@ -759,7 +750,6 @@ fn eval_expr_ebv(
                                 {
                                     Ok(true)
                                 }
-                                // `xs:hexBinary` has no defined XPath EBV even when empty -> FORG0006.
                                 Some(t)
                                     if matches!(
                                         &t.kind,
@@ -773,16 +763,17 @@ fn eval_expr_ebv(
                                         "Schema Definition Error: cannot compute effective boolean value (FORG0006)",
                                     ))
                                 }
-                                // Other empty simple elements (e.g., empty string) evaluate to false.
                                 _ => Ok(false),
                             }
                         }
+                    } else if elem.is_empty_state() {
+                        Ok(true)
+                    } else if let Some(val) = elem.value_cow()? {
+                        eval_xpath_ebv(val.as_ref())
+                    } else {
+                        Ok(false)
                     }
-                    // Complex element with child nodes: first item is an element node -> true.
-                    ElementState::Empty => Ok(true),
-                    // Populated simple value: compute scalar EBV.
-                    ElementState::Value(v) => eval_xpath_ebv(v),
-                },
+                }
                 // Allow multi-node sequences only inside `fn:not` and `fn:boolean` (DFDL-23-093R2);
                 // reject query-style multi-node paths inside `if`/`and`/`or` (DFDL §18.4).
                 _ if allow_node_sequence => Ok(true),
@@ -965,24 +956,33 @@ fn eval_expr_fn_call<'a>(
                     // Zero-allocation fast path for simple `local` / `./local` / `../local` counts
                     // against a materialized `InfosetDocument`.
                     if ctx.builder.is_none() {
-                        if let Some(doc) = ctx.doc {
-                            if let Some(n) =
-                                dfdl_core::infoset::tree::query::count_simple_relative_siblings(
-                                    doc,
-                                    ctx.current_path,
-                                    path,
-                                    ctx.unqualified_path_step_policy,
-                                    ctx.in_scope_namespaces,
-                                )
-                            {
-                                if n > 0 || ctx.ovc_values.is_none() {
-                                    return Ok(DfdlValue::Long(n as i64));
-                                }
+                        let fast_count = if let Some(doc) = ctx.doc {
+                            dfdl_core::infoset::tree::query::count_simple_relative_siblings(
+                                doc,
+                                ctx.current_path,
+                                path,
+                                ctx.unqualified_path_step_policy,
+                                ctx.in_scope_namespaces,
+                            )
+                        } else if let Some(arena) = ctx.arena {
+                            dfdl_core::infoset::InfosetArenaQueryExt::count_simple_relative_siblings(
+                                arena,
+                                ctx.current_path,
+                                path,
+                                ctx.unqualified_path_step_policy,
+                                ctx.in_scope_namespaces,
+                            )
+                        } else {
+                            None
+                        };
+                        if let Some(n) = fast_count {
+                            if n > 0 || ctx.ovc_values.is_none() {
+                                return Ok(DfdlValue::Long(n as i64));
                             }
                         }
                     }
                     // Without an active infoset, builder, or OVC map, fall through to scalar count.
-                    if ctx.doc.is_some() || ctx.builder.is_some() || ctx.ovc_values.is_some() {
+                    if ctx.has_infoset() || ctx.ovc_values.is_some() {
                         // Preserve schema-definition and retryable errors; fall back to syntactic
                         // normalization so relative paths still work without full schema/infoset metadata.
                         let norm = match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
@@ -992,12 +992,10 @@ fn eval_expr_fn_call<'a>(
                             }
                             Err(_) => path.try_normalized_against(ctx.current_path)?,
                         };
-                        // Exclude `ElementState::Absent` slots (optional/unpopulated placeholders).
-                        evaled_branch = ctx.find_elements_sequence(&norm)?;
-                        let mut present_count = evaled_branch
-                            .iter()
-                            .filter(|e| !matches!(e.state, ElementState::Absent))
-                            .count();
+                        // Exclude `Absent` slots (optional/unpopulated placeholders).
+                        evaled_branch = ctx.find_nodes_sequence(&norm)?;
+                        let mut present_count =
+                            evaled_branch.iter().filter(|e| !e.is_absent()).count();
                         // During unparsing, OVC elements may reside in `ovc_values` before materialization.
                         if present_count == 0 {
                             if let Some(m) = ctx.ovc_values {
@@ -1041,7 +1039,7 @@ fn eval_expr_fn_call<'a>(
                 let target = unwrap_node_target(first, ctx)?;
                 if let ExprAst::Path(path) = target {
                     // Only inspect node sequences when an infoset or builder is active.
-                    if ctx.doc.is_some() || ctx.builder.is_some() {
+                    if ctx.has_infoset() {
                         // Normalize path; keep SchemaDefinition and retryable suspension errors intact.
                         let norm = match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
                             Ok(n) => n,
@@ -1051,10 +1049,10 @@ fn eval_expr_fn_call<'a>(
                             Err(_) => path.try_normalized_against(ctx.current_path)?,
                         };
                         // Filter out `Absent` placeholders before verifying singleton cardinality.
-                        let matches: Vec<&InfosetElement> = ctx
-                            .find_elements_sequence(&norm)?
+                        let matches: Vec<dfdl_core::infoset::InfosetNodeRef<'_>> = ctx
+                            .find_nodes_sequence(&norm)?
                             .into_iter()
-                            .filter(|e| !matches!(e.state, ElementState::Absent))
+                            .filter(|e| !e.is_absent())
                             .collect();
                         // Require strictly one non-absent element per XPath `fn:exactly-one` (FORG0005).
                         if matches.len() != 1 {
@@ -1069,12 +1067,11 @@ fn eval_expr_fn_call<'a>(
                         }
                         if let Some(&elem) = matches.first() {
                             // Populated simple element: return its typed scalar value directly.
-                            if let ElementState::Value(ref v) = elem.state {
-                                return Ok(v.clone());
+                            if let Some(v) = elem.value_cow()? {
+                                return Ok(v.into_owned());
                             }
                             // Empty simple elements return empty bytes/string when typed as hexBinary or string.
-                            if matches!(elem.state, ElementState::Empty) && elem.children.is_empty()
-                            {
+                            if elem.is_empty_state() && !elem.has_children() {
                                 match ctx.schema.and_then(|s| s.find_term_by_path(&norm)) {
                                     Some(t) => match t.kind {
                                         dfdl_sir::semantic::SemanticTermKind::SimpleElement {
@@ -1117,7 +1114,7 @@ fn eval_expr_fn_call<'a>(
                                 }
                             }
                             // Nilled simple element carries no atomic value (not a complex-element error).
-                            if matches!(elem.state, ElementState::Nil) && elem.children.is_empty() {
+                            if elem.is_nil() && !elem.has_children() {
                                 let elem_name =
                                     norm.last_step().map(|s| s.raw_target()).unwrap_or("");
                                 let msg = alloc::format!(
@@ -1192,10 +1189,12 @@ fn eval_expr_fn_call<'a>(
                     || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
                 // Enforce `UnqualifiedPathStepPolicy` while locating the target element.
                 let elem_opt =
-                    ctx.find_element_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
+                    ctx.find_node_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
                 let local = if let Some(elem) = elem_opt {
                     // Materialized element: return its actual XML local name.
-                    elem.name.local_name.clone()
+                    elem.name()
+                        .map(|q| q.local_name.clone())
+                        .unwrap_or_default()
                 } else {
                     // For self-references or pending OVC nodes not yet in the infoset, derive local
                     // name from the schema term or final path step; non-existent nodes return "".
@@ -1248,11 +1247,10 @@ fn eval_expr_fn_call<'a>(
                     || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
                 // Enforce `UnqualifiedPathStepPolicy` while locating the target element.
                 let elem_opt =
-                    ctx.find_element_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
+                    ctx.find_node_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
                 if let Some(elem) = elem_opt {
-                    // Check both runtime `ElementState::Nil` and explicit `xsi:nil="true"` metadata.
-                    let is_nilled =
-                        elem.state == ElementState::Nil || elem.nil_attribute == Some(true);
+                    // Check both runtime `Nil` state and explicit `xsi:nil="true"` metadata.
+                    let is_nilled = elem.is_nil() || elem.nil_attribute() == Some(true);
                     return Ok(DfdlValue::Boolean(is_nilled));
                 }
                 // Precomputed OVC scalar values are non-nil by definition.
@@ -1310,12 +1308,11 @@ fn eval_expr_fn_call<'a>(
                     || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
                 // Enforce `UnqualifiedPathStepPolicy` while locating the target element.
                 let elem_opt =
-                    ctx.find_element_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
+                    ctx.find_node_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
                 let ns_uri = if let Some(elem) = elem_opt {
                     // Materialized element: return its namespace URI or `""` for no-namespace nodes.
-                    elem.name
-                        .namespace
-                        .as_ref()
+                    elem.name()
+                        .and_then(|q| q.namespace.as_ref())
                         .map(|ns| alloc::string::ToString::to_string(ns.as_str()))
                         .unwrap_or_default()
                 } else {
@@ -1426,14 +1423,14 @@ fn eval_expr_fn_call<'a>(
                 }
             }
             // Per DFDL 1.0 §18.5.3, nilled elements always satisfy `dfdl:checkConstraints`.
-            if let Some(elem) = ctx.find_element_with_context(&norm, ctx.occurs_index) {
-                if matches!(elem.state, ElementState::Nil) {
+            if let Some(elem) = ctx.find_node_with_context(&norm, ctx.occurs_index) {
+                if elem.is_nil() {
                     return Ok(DfdlValue::Boolean(true));
                 }
             }
             // Without an active infoset or builder, self-only constraint checks default to true.
             if let Some(path) = path_arg {
-                if path.is_self_only() && ctx.doc.is_none() && ctx.builder.is_none() {
+                if path.is_self_only() && !ctx.has_infoset() {
                     return Ok(DfdlValue::Boolean(true));
                 }
             }
@@ -1444,7 +1441,10 @@ fn eval_expr_fn_call<'a>(
                 match eval_expr(arg_ast, ctx) {
                     Ok(v) => v,
                     Err(e)
-                        if (ctx.is_parsing || (ctx.doc.is_some() && ctx.builder.is_none()))
+                        if (ctx.is_parsing
+                            || (ctx.doc.is_some()
+                                && ctx.builder.is_none()
+                                && ctx.arena.is_none()))
                             && e.code == Some(dfdl_types::error::DFDLErrorCode::MissingNode) =>
                     {
                         return Ok(DfdlValue::Boolean(false));
@@ -1452,11 +1452,8 @@ fn eval_expr_fn_call<'a>(
                     Err(e) => return Err(e),
                 }
             } else if let Some(val) = ctx
-                .find_element_with_context(&norm, ctx.occurs_index)
-                .and_then(|elem| match &elem.state {
-                    ElementState::Value(v) => Some(v.clone()),
-                    _ => None,
-                })
+                .find_node_with_context(&norm, ctx.occurs_index)
+                .and_then(|elem| elem.value_cow().ok().flatten().map(|c| c.into_owned()))
                 .or_else(|| {
                     // Fall back to precomputed `dfdl:outputValueCalc` values during unparsing.
                     ctx.ovc_values

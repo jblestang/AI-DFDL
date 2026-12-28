@@ -785,7 +785,22 @@ impl<'a> ParserEngine<'a> {
                                             this.core.current_occurs_index,
                                             this.reader.position().0,
                                         );
-                                    // Fall through to general eval if slot lookup returns `None` or fails.
+                                    if let Ok(Some(count)) =
+                                        dfdl_core::kernel::state::read_non_negative_usize(
+                                            &view,
+                                            dfdl_core::kernel::state::ValueSlotId(0),
+                                        )
+                                    {
+                                        return Ok(count);
+                                    }
+                                } else if let Some(arena) = builder.as_arena() {
+                                    let view =
+                                        dfdl_core::kernel::state::InfosetArenaView::with_bindings(
+                                            arena,
+                                            &binding,
+                                            this.core.current_occurs_index,
+                                            this.reader.position().0,
+                                        );
                                     if let Ok(Some(count)) =
                                         dfdl_core::kernel::state::read_non_negative_usize(
                                             &view,
@@ -2635,47 +2650,37 @@ pub(crate) fn stop_value_allows_es(
 /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) — `dfdl:occursStopValue` logical comparison
 pub(crate) fn stop_value_matches(
     stop_plan: &dfdl_sir::semantic::StopValuePlan,
-    elem: &dfdl_core::infoset::tree::InfosetElement,
+    elem: dfdl_core::infoset::InfosetNodeRef<'_>,
     simple_ty: Option<dfdl_core::infoset::DfdlSimpleType>,
     term: &SemanticTerm,
 ) -> bool {
     // Evaluate each precompiled stop-value alternative in schema declaration order (`SIR-02`).
     for alt in &stop_plan.alternatives {
-        match &elem.state {
-            dfdl_core::infoset::state::ElementState::Empty => {
-                // Empty infoset elements can only match `%ES;` or empty-decoding tokens.
-                if alt.is_es || alt.decoded_text.is_empty() {
-                    return true;
-                }
+        if elem.is_empty_state() {
+            if alt.is_es || alt.decoded_text.is_empty() {
+                return true;
             }
-            dfdl_core::infoset::state::ElementState::Value(val) => {
-                // Prefer pre-coerced logical value comparison when available for this simple type.
-                if let Some(st) = simple_ty {
-                    if let Some(ref tok_val) = alt.typed_value {
-                        // Compare logically using element's `dfdl:ignoreCase` setting.
-                        if dfdl_values_logically_equal(val, tok_val, st, term.framing.ignore_case) {
-                            return true;
-                        }
-                        continue;
-                    }
-                    // For non-string types (e.g. `xs:int`), an unparseable token never matches.
-                    if st != dfdl_core::infoset::DfdlSimpleType::String {
-                        continue;
-                    }
-                }
-                // String or untyped fallback comparison against pre-decoded token text.
-                let formatted = alloc::format!("{}", val);
-                if term.framing.ignore_case {
-                    // Case-insensitive ASCII comparison per DFDL `ignoreCase="yes"`.
-                    if formatted.eq_ignore_ascii_case(&alt.decoded_text) {
+        } else if let Ok(Some(val_cow)) = elem.value_cow() {
+            let val = val_cow.as_ref();
+            if let Some(st) = simple_ty {
+                if let Some(ref tok_val) = alt.typed_value {
+                    if dfdl_values_logically_equal(val, tok_val, st, term.framing.ignore_case) {
                         return true;
                     }
-                } else if formatted == alt.decoded_text.as_ref() {
-                    return true;
+                    continue;
+                }
+                if st != dfdl_core::infoset::DfdlSimpleType::String {
+                    continue;
                 }
             }
-            // Nil or complex states cannot match a simple stop-value literal.
-            _ => {}
+            let formatted = alloc::format!("{}", val);
+            if term.framing.ignore_case {
+                if formatted.eq_ignore_ascii_case(&alt.decoded_text) {
+                    return true;
+                }
+            } else if formatted == alt.decoded_text.as_ref() {
+                return true;
+            }
         }
     }
     false

@@ -1581,8 +1581,9 @@ impl<'a> ParserEngine<'a> {
                     }
                 }
                 self.builder
-                    .push_simple_value_with_location(
-                        ctx.step.name.clone(),
+                    .push_simple_value_term(
+                        ctx.step.term_id.0,
+                        &ctx.step.name,
                         value,
                         self.is_hidden,
                         Some((ctx.start_bit, ctx.step.bits_per_occ)),
@@ -1652,15 +1653,205 @@ impl<'a> ParserEngine<'a> {
             validate: self.core.validation_mode != crate::ValidationMode::Off,
             has_calendar_overrides,
         };
-        let mut sink = BuilderParseSink {
-            builder,
-            diag: &mut self.core.diagnostics,
-            is_hidden: self.frame_flags.in_hidden_group,
-            dynamic_overrides: &self.dynamic_overrides,
-            ref_year: self.options.reference_year,
-            truncate_datetime_to_millis: self.options.truncate_datetime_to_millis,
+        let executed = if self.core.validation_mode == crate::ValidationMode::Off
+            && !has_calendar_overrides
+            && fb.all_bcd_strict_compiled
+            && self.core.schema.schema_uid() != 0
+            && builder
+                .as_arena()
+                .is_some_and(|a| a.schema_uid() == self.core.schema.schema_uid())
+        {
+            use dfdl_core::infoset::{ArenaChildBatch, ArenaNameId, ArenaValue, InfosetArena};
+            use dfdl_kernel::shared::binary_scalar::{
+                decode_aligned_int_arena, decode_bcd_layout_arena_strict_with_reference_year,
+                decode_binary_standard_int_arena_bits,
+            };
+
+            struct ArenaBatchParseSink<'a> {
+                arena: &'a mut InfosetArena,
+                is_hidden: bool,
+                ref_year: Option<i32>,
+            }
+
+            struct ArenaBatchGuard<'b> {
+                batch: ArenaChildBatch<'b>,
+                ref_year: Option<i32>,
+            }
+
+            #[inline]
+            fn decode_wire_to_arena<F>(
+                ctx: ParseStepCtx<'_>,
+                val: FixedWireValue<'_>,
+                ref_year: Option<i32>,
+                push_bytes: F,
+            ) -> Result<ArenaValue, StepEmitError>
+            where
+                F: FnOnce(&[u8]) -> DFDLResult<dfdl_core::infoset::ArenaBytesSpan>,
+            {
+                match val {
+                    FixedWireValue::IntSlice {
+                        simple_type,
+                        byte_order,
+                        bytes,
+                    } => {
+                        decode_aligned_int_arena(bytes, simple_type, byte_order).ok_or_else(|| {
+                            StepEmitError::fatal(DFDLError::internal_invariant_static(
+                                "Fixed-binary aligned integer slice width mismatch",
+                            ))
+                        })
+                    }
+                    FixedWireValue::IntBits {
+                        simple_type,
+                        raw,
+                        bits,
+                        byte_order,
+                    } => Ok(decode_binary_standard_int_arena_bits(
+                        raw,
+                        simple_type,
+                        bits,
+                        byte_order,
+                    )),
+                    FixedWireValue::Float(f) => Ok(ArenaValue::Float(f)),
+                    FixedWireValue::Double(d) => Ok(ArenaValue::Double(d)),
+                    FixedWireValue::Bool(b) => Ok(ArenaValue::Boolean(b)),
+                    FixedWireValue::AsciiTrimmed {
+                        bytes,
+                        replace_invalid,
+                    } => {
+                        if bytes.is_ascii() {
+                            push_bytes(bytes)
+                                .map(ArenaValue::String)
+                                .map_err(StepEmitError::fatal)
+                        } else if !replace_invalid {
+                            Err(StepEmitError::decode(DFDLError::parse_static(
+                                dfdl_core::ParseKind::General,
+                                "Parse Error: Non-ASCII byte encountered in US-ASCII string",
+                            )))
+                        } else {
+                            let s = decode_fixed_ascii_bytes_trimmed(
+                                bytes,
+                                true,
+                                None,
+                                dfdl_sir::types::TextJustification::None,
+                            )
+                            .map_err(StepEmitError::decode)?;
+                            push_bytes(s.as_bytes())
+                                .map(ArenaValue::String)
+                                .map_err(StepEmitError::fatal)
+                        }
+                    }
+                    FixedWireValue::BcdCalendar {
+                        calendar_id, bytes, ..
+                    } => {
+                        let layout = ctx
+                            .schema
+                            .calendar(calendar_id)
+                            .and_then(|c| c.bcd_layout.as_ref())
+                            .ok_or_else(|| {
+                                StepEmitError::fatal(DFDLError::internal_invariant_static(
+                                    "Fixed-binary BCD layout missing after precheck",
+                                ))
+                            })?;
+                        decode_bcd_layout_arena_strict_with_reference_year(layout, bytes, ref_year)
+                            .map_err(StepEmitError::decode)
+                    }
+                }
+            }
+
+            impl FixedBinaryParseEmitter for ArenaBatchGuard<'_> {
+                #[inline]
+                fn emit(
+                    &mut self,
+                    ctx: ParseStepCtx<'_>,
+                    val: FixedWireValue<'_>,
+                ) -> Result<(), StepEmitError> {
+                    let av = decode_wire_to_arena(ctx, val, self.ref_year, |b| {
+                        self.batch.push_bytes(b)
+                    })?;
+                    self.batch
+                        .push_simple_id(
+                            ArenaNameId(ctx.step.term_id.0),
+                            av,
+                            Some((ctx.start_bit, ctx.step.bits_per_occ)),
+                        )
+                        .map(|_| ())
+                        .map_err(StepEmitError::fatal)
+                }
+
+                #[inline]
+                fn finish(self) {
+                    self.batch.finish();
+                }
+            }
+
+            impl FixedBinaryParseEmitter for ArenaBatchParseSink<'_> {
+                #[inline]
+                fn emit(
+                    &mut self,
+                    ctx: ParseStepCtx<'_>,
+                    val: FixedWireValue<'_>,
+                ) -> Result<(), StepEmitError> {
+                    let av = decode_wire_to_arena(ctx, val, self.ref_year, |b| {
+                        self.arena.push_bytes(b)
+                    })?;
+                    self.arena
+                        .push_simple_arena_value_id(
+                            ArenaNameId(ctx.step.term_id.0),
+                            av,
+                            self.is_hidden,
+                            Some((ctx.start_bit, ctx.step.bits_per_occ)),
+                        )
+                        .map(|_| ())
+                        .map_err(StepEmitError::fatal)
+                }
+            }
+
+            impl FixedBinaryParseSink for ArenaBatchParseSink<'_> {
+                type Batch<'b>
+                    = ArenaBatchGuard<'b>
+                where
+                    Self: 'b;
+
+                #[inline]
+                fn reserve_occurrences(&mut self, total_occurrences: usize) {
+                    let _ = self.arena.reserve_additional(total_occurrences, 0);
+                }
+
+                #[inline]
+                fn try_begin_aligned_batch(
+                    &mut self,
+                    total_occurrences: usize,
+                ) -> Option<Self::Batch<'_>> {
+                    self.arena
+                        .begin_child_batch(total_occurrences, self.is_hidden)
+                        .ok()
+                        .map(|batch| ArenaBatchGuard {
+                            batch,
+                            ref_year: self.ref_year,
+                        })
+                }
+            }
+
+            let Some(arena) = builder.as_arena_mut() else {
+                return Ok(false);
+            };
+            let mut sink = ArenaBatchParseSink {
+                arena,
+                is_hidden: self.frame_flags.in_hidden_group,
+                ref_year: self.options.reference_year,
+            };
+            exec_fixed_binary_parse(self.core.schema, self.reader, fb, opts, &mut sink)?
+        } else {
+            let mut sink = BuilderParseSink {
+                builder,
+                diag: &mut self.core.diagnostics,
+                is_hidden: self.frame_flags.in_hidden_group,
+                dynamic_overrides: &self.dynamic_overrides,
+                ref_year: self.options.reference_year,
+                truncate_datetime_to_millis: self.options.truncate_datetime_to_millis,
+            };
+            exec_fixed_binary_parse(self.core.schema, self.reader, fb, opts, &mut sink)?
         };
-        let executed = exec_fixed_binary_parse(self.core.schema, self.reader, fb, opts, &mut sink)?;
         if executed {
             self.core.fused_telemetry.record_hit();
         } else {

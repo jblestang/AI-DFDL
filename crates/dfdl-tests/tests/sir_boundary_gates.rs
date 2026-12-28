@@ -2671,7 +2671,7 @@ fn sir_gate_12_schema_needs_tree_builder_precomputed() {
     assert!(!schema_needs_tree_builder_for_sink(&plain_sir));
     assert!(plain_sir.verify_self_invariants().is_ok());
 
-    // Schema with an expression requires the tree builder and invariant rejects cleared bit.
+    // Schema with a parse-time infoset-reading expression requires the tree builder and invariant rejects cleared bit.
     let mut sb_expr = SchemaBuilder::new();
     let e_id = sb_expr
         .add_term_with_props(
@@ -2687,8 +2687,8 @@ fn sir_gate_12_schema_needs_tree_builder_precomputed() {
             ResolvedProperties {
                 input_value_calc_prop: Some(DfdlProp::Expression(Box::new(
                     dfdl_hir::DfdlPropExpr {
-                        raw: String::from("{ 42 }"),
-                        ast: dfdl_core::expr::parse_expr("42").unwrap(),
+                        raw: String::from("{ ../x }"),
+                        ast: dfdl_core::expr::parse_expr("../x").unwrap(),
                     },
                 ))),
                 ..Default::default()
@@ -2704,6 +2704,102 @@ fn sir_gate_12_schema_needs_tree_builder_precomputed() {
         expr_sir.verify_self_invariants().unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
+
+    // Purely unparse-time `outputValueCalc` does NOT require an infoset tree during parsing.
+    let mut sb_ovc = SchemaBuilder::new();
+    let o_id = sb_ovc
+        .add_term_with_props(
+            QName::local("cnt"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("cnt"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                output_value_calc_prop: Some(DfdlProp::Expression(Box::new(
+                    dfdl_hir::DfdlPropExpr {
+                        raw: String::from("{ fn:count(../item) }"),
+                        ast: dfdl_core::expr::parse_expr("fn:count(../item)").unwrap(),
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    sb_ovc.set_root(o_id);
+    let ovc_sir = sb_ovc.build_semantic().expect("ovc sir");
+    assert!(!ovc_sir.capabilities().needs_infoset_tree());
+    assert!(!schema_needs_tree_builder_for_sink(&ovc_sir));
+    assert!(ovc_sir.verify_self_invariants().is_ok());
+
+    // Purely non-infoset `dfdlx:lookAhead` choice dispatch does NOT require an infoset tree.
+    let mut sb_la = SchemaBuilder::new();
+    let la_br = sb_la
+        .add_term_with_props(
+            QName::local("a"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("a"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                choice_branch_key: Some(String::from("1")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let la_ch = sb_la
+        .add_term_with_props(
+            QName::local("ch"),
+            TermKind::Choice(CompiledChoice {
+                branches: vec![la_br],
+            }),
+            ResolvedProperties {
+                in_scope_namespaces: vec![(
+                    String::from("dfdlx"),
+                    String::from("http://www.ogf.org/dfdl/dfdl-1.0/extensions"),
+                )],
+                choice_dispatch_key: Some(String::from("{ dfdlx:lookAhead(0, 8) }")),
+                choice_dispatch_key_ast: dfdl_core::expr::parse_expr("dfdlx:lookAhead(0, 8)")
+                    .ok()
+                    .map(Box::new),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let la_root = sb_la
+        .add_term_with_props(
+            QName::local("r"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("r"),
+                type_ir: CompiledType::Complex(la_ch),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    sb_la.set_root(la_root);
+    let la_sir = sb_la.build_semantic().expect("la sir");
+    assert!(!la_sir.capabilities().needs_infoset_tree());
+    assert!(!schema_needs_tree_builder_for_sink(&la_sir));
+    assert!(la_sir.verify_self_invariants().is_ok());
 
     // Schema with `occursStopValue` (no expressions) requires the tree builder.
     let mut sb_stop = SchemaBuilder::new();
@@ -2733,6 +2829,158 @@ fn sir_gate_12_schema_needs_tree_builder_precomputed() {
     assert!(stop_sir.capabilities().needs_infoset_tree());
     assert!(schema_needs_tree_builder_for_sink(&stop_sir));
     assert!(stop_sir.verify_self_invariants().is_ok());
+}
+
+#[test]
+fn sir_gate_12b_unparse_path_and_ovc_reader_capabilities() {
+    use dfdl_sir::semantic::SchemaCapabilities;
+
+    // 1. Parse-only schema (no unparse expressions/statements) -> both false.
+    let mut sb_plain = SchemaBuilder::new();
+    let p_id = sb_plain
+        .add_term_with_props(
+            QName::local("v"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("v"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    sb_plain.set_root(p_id);
+    let plain_sir = sb_plain.build_semantic().expect("plain sir");
+    assert!(!plain_sir.capabilities().needs_unparse_path());
+    assert!(!plain_sir.capabilities().has_ovc_readers());
+    assert!(plain_sir.verify_self_invariants().is_ok());
+
+    // 2. OVC element `cnt` with no unparse reader referencing `cnt`.
+    let mut sb_ovc = SchemaBuilder::new();
+    let cnt_id = sb_ovc
+        .add_term_with_props(
+            QName::local("cnt"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("cnt"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                output_value_calc_prop: Some(DfdlProp::Expression(Box::new(
+                    dfdl_hir::DfdlPropExpr {
+                        raw: String::from("{ fn:count(../item) }"),
+                        ast: dfdl_core::expr::parse_expr("fn:count(../item)").unwrap(),
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    sb_ovc.set_root(cnt_id);
+    let mut ovc_sir = sb_ovc.build_semantic().expect("ovc sir");
+    assert!(ovc_sir.capabilities().needs_unparse_path());
+    assert!(!ovc_sir.capabilities().has_ovc_readers());
+    assert!(ovc_sir.verify_self_invariants().is_ok());
+    ovc_sir.set_capabilities_for_test(SchemaCapabilities::from_flags(false, false, false));
+    assert_eq!(
+        ovc_sir.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+
+    // 3. OVC element `cnt` read by another unparse expression `hdr`.
+    let mut sb_read = SchemaBuilder::new();
+    let c_id = sb_read
+        .add_term_with_props(
+            QName::local("cnt"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("cnt"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                output_value_calc_prop: Some(DfdlProp::Expression(Box::new(
+                    dfdl_hir::DfdlPropExpr {
+                        raw: String::from("{ fn:count(../item) }"),
+                        ast: dfdl_core::expr::parse_expr("fn:count(../item)").unwrap(),
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let h_id = sb_read
+        .add_term_with_props(
+            QName::local("hdr"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("hdr"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                output_value_calc_prop: Some(DfdlProp::Expression(Box::new(
+                    dfdl_hir::DfdlPropExpr {
+                        raw: String::from("{ ../cnt }"),
+                        ast: dfdl_core::expr::parse_expr("../cnt").unwrap(),
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let seq_id = sb_read
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(dfdl_hir::ir::CompiledSequence {
+                members: vec![c_id, h_id],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let r_id = sb_read
+        .add_term_with_props(
+            QName::local("r"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("r"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    sb_read.set_root(r_id);
+    let mut read_sir = sb_read.build_semantic().expect("read sir");
+    assert!(read_sir.capabilities().needs_unparse_path());
+    assert!(read_sir.capabilities().has_ovc_readers());
+    assert!(read_sir.verify_self_invariants().is_ok());
+    read_sir.set_capabilities_for_test(read_sir.capabilities().with_has_ovc_readers(false));
+    assert_eq!(
+        read_sir.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
 }
 
 /// `SIR-GATE-13` (`M02`): Zero `.needs_infoset_doc()` / `.needs_full_current_path()` calls

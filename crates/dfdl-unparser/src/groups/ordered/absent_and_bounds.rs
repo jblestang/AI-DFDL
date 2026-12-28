@@ -1,10 +1,10 @@
 //! Non-represented, absent, and synthesized ordered sequence members and bounds validation.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
-use dfdl_core::infoset::tree::{InfosetElement, InfosetNode};
 use dfdl_sir::semantic::{
     separator_obligation, DefaultSynthesisKind, EffectFlags, OccurrenceReprState, SemanticTerm,
     SeparatorContext,
@@ -128,72 +128,72 @@ impl<'a> UnparserEngine<'a> {
         // Element member with `dfdl:inputValueCalc` or zero representation: iterate any matching
         // infoset elements in `[c_start..c_end)` with 1-based `occursIndex` when array-typed.
         let is_arr_ivc = children_count > 1 || member.occ_plan.is_some_and(|occ| occ.is_array());
-        if let Some(children_slice) = member.eval_ctx.parent_elem.children.get(c_start..c_end) {
-            for (idx, child_node) in children_slice.iter().enumerate() {
-                let InfosetNode::Element(ref child_elem) = child_node;
-                // Save enclosing sequence/array `occursIndex` before binding this occurrence.
-                let prev_idx = self.core.current_occurs_index;
-                let prev_arr = self.core.in_array_context;
-                // Bind 1-based `occursIndex` for array IVC items so expressions resolve predicates.
-                let occurs_idx = if is_arr_ivc {
-                    let oi = idx.saturating_add(1);
-                    self.core.current_occurs_index = oi;
-                    self.core.in_array_context = true;
-                    Some(oi)
-                } else {
-                    None
-                };
-                // Snapshot before running this element occurrence in case an OVC suspends.
-                let cp = self.checkpoint_for_suspension();
-                let elem_res =
-                    self.unparse_element_with_index(member.member_id, child_elem, occurs_idx);
-                // Restore enclosing occursIndex before inspecting errors or moving to next item.
-                self.core.current_occurs_index = prev_idx;
-                self.core.in_array_context = prev_arr;
-                if let Err(err) = elem_res {
-                    if can_suspend && is_suspendable_ovc_error(&err) {
-                        self.rollback_for_suspension(&cp, false)?;
-                        // Resume remaining infoset occurrences at `idx + 1` once this element resolves;
-                        // `min_occurs: 0` suppresses trailing default synthesis for IVC arrays.
-                        let rem = suspensions::RemainingMemberSlice {
+        let children_iter = self
+            .children_from(member.eval_ctx.parent_elem, c_start)
+            .take(children_count);
+        for (idx, child_elem) in children_iter.enumerate() {
+            // Save enclosing sequence/array `occursIndex` before binding this occurrence.
+            let prev_idx = self.core.current_occurs_index;
+            let prev_arr = self.core.in_array_context;
+            // Bind 1-based `occursIndex` for array IVC items so expressions resolve predicates.
+            let occurs_idx = if is_arr_ivc {
+                let oi = idx.saturating_add(1);
+                self.core.current_occurs_index = oi;
+                self.core.in_array_context = true;
+                Some(oi)
+            } else {
+                None
+            };
+            // Snapshot before running this element occurrence in case an OVC suspends.
+            let cp = self.checkpoint_for_suspension();
+            let elem_res =
+                self.unparse_element_with_index(member.member_id, child_elem, occurs_idx);
+            // Restore enclosing occursIndex before inspecting errors or moving to next item.
+            self.core.current_occurs_index = prev_idx;
+            self.core.in_array_context = prev_arr;
+            if let Err(err) = elem_res {
+                if can_suspend && is_suspendable_ovc_error(&err) {
+                    self.rollback_for_suspension(&cp, false)?;
+                    // Resume remaining infoset occurrences at `idx + 1` once this element resolves;
+                    // `min_occurs: 0` suppresses trailing default synthesis for IVC arrays.
+                    let rem = suspensions::RemainingMemberSlice {
+                        member_id: member.member_id,
+                        c_start,
+                        next_child_idx: idx.saturating_add(1),
+                        c_end,
+                        is_array: is_arr_ivc,
+                        min_occurs: 0,
+                        has_subsequent_output: member.has_subsequent_output,
+                    };
+                    // Clone `child_elem` into the origin so replay unparses this exact node.
+                    self.suspend_ovc_and_capture_tail(
+                        member.eval_ctx,
+                        TailCaptureOrigin {
+                            m_idx: member.m_idx,
                             member_id: member.member_id,
-                            c_start,
-                            next_child_idx: idx.saturating_add(1),
-                            c_end,
-                            is_array: is_arr_ivc,
-                            min_occurs: 0,
-                            has_subsequent_output: member.has_subsequent_output,
-                        };
-                        // Clone `child_elem` into the origin so replay unparses this exact node.
-                        self.suspend_ovc_and_capture_tail(
-                            member.eval_ctx,
-                            TailCaptureOrigin {
-                                m_idx: member.m_idx,
-                                member_id: member.member_id,
-                                // Rewind writer checkpoint to before this IVC occurrence.
-                                writer_cp: cp.writer_cp,
-                                // Non-represented elements never emit a preceding separator.
-                                pre_sep_cp: None,
-                                write_leading_prefix_infix: false,
-                                write_only_postfix: false,
-                                occurs_index: occurs_idx,
-                                child_elem: Some(child_elem.clone()),
-                                parent_child_cursor: self.child_cursor,
-                                leading_postfix_has_subsequent: member.has_subsequent_output,
-                            },
-                            OrderedTailContinuation {
-                                // Continue remaining `[idx + 1 .. c_end)` IVC occurrences in tail.
-                                remaining_member_children: Some(rem),
-                                remaining_synth: None,
-                                remaining_omitted_slots: None,
-                            },
-                            total_element_count,
-                            out_segments,
-                        )?;
-                        return Ok(true);
-                    }
-                    return Err(err);
+                            // Rewind writer checkpoint to before this IVC occurrence.
+                            writer_cp: cp.writer_cp,
+                            // Non-represented elements never emit a preceding separator.
+                            pre_sep_cp: None,
+                            write_leading_prefix_infix: false,
+                            write_only_postfix: false,
+                            occurs_index: occurs_idx,
+                            child_elem: Some(child_elem.to_owned_element()?),
+                            parent_child_cursor: self.child_cursor,
+                            leading_postfix_has_subsequent: member.has_subsequent_output,
+                        },
+                        OrderedTailContinuation {
+                            // Continue remaining `[idx + 1 .. c_end)` IVC occurrences in tail.
+                            remaining_member_children: Some(rem),
+                            remaining_synth: None,
+                            remaining_omitted_slots: None,
+                        },
+                        total_element_count,
+                        out_segments,
+                    )?;
+                    return Ok(true);
                 }
+                return Err(err);
             }
         }
         Ok(false)
@@ -823,7 +823,7 @@ impl<'a> UnparserEngine<'a> {
     pub(super) fn validate_present_element_bounds(
         &mut self,
         member_id: NodeId,
-        parent_elem: &InfosetElement,
+        parent_elem: dfdl_core::infoset::InfosetNodeRef<'_>,
         children_count: usize,
     ) -> DFDLResult<()> {
         // Non-element or missing semantic terms have no XSD `minOccurs`/`maxOccurs` facets.
@@ -847,11 +847,14 @@ impl<'a> UnparserEngine<'a> {
         } else if let Some(max) = occ.max_occurs {
             // Static `Fixed`/`Implicit` upper bound check: excess infoset items are an unparse error.
             if children_count > max {
+                let parent_clark = parent_elem
+                    .name()
+                    .map_or_else(String::new, |n| n.clark_notation());
                 return Err(DFDLError::unparse(dfdl_core::UnparseKind::MissingInfosetElement,
                     &alloc::format!(
                         "Unparse Error: Expected array end event for '{}' (or expected element end for '{}'), received element start event for '{}' (found {} occurrences exceeding maxOccurs {})",
                         member_term.name.local_name,
-                        parent_elem.name.clark_notation(),
+                        parent_clark,
                         member_term.name.clark_notation(),
                         children_count,
                         max
@@ -879,12 +882,9 @@ impl<'a> UnparserEngine<'a> {
         {
             // Inspect next unconsumed infoset node at `child_cursor` to distinguish an out-of-order
             // sibling element from premature parent/array termination.
-            let unexp = parent_elem
-                .children
-                .get(self.child_cursor)
-                .map(|node| match node {
-                    InfosetNode::Element(e) => e.name.clark_notation(),
-                });
+            let unexp = self
+                .child_at(parent_elem, self.child_cursor)
+                .and_then(|node| node.name().map(|n| n.clark_notation()));
             let needed = min_occurs.saturating_sub(children_count);
             // Format Daffodil-compatible diagnostic distinguishing unexpected sibling vs early end.
             let msg = if let Some(found) = unexp {
@@ -895,11 +895,14 @@ impl<'a> UnparserEngine<'a> {
                     found
                 )
             } else {
+                let parent_clark = parent_elem
+                    .name()
+                    .map_or_else(String::new, |n| n.clark_notation());
                 alloc::format!(
                     "Unparse Error: Expected element start event '{}' (Expected {} additional), received array end event / received element end event for '{}' (but found {} occurrences, at least {} required)",
                     member_term.name.clark_notation(),
                     needed,
-                    parent_elem.name.clark_notation(),
+                    parent_clark,
                     children_count,
                     min_occurs
                 )

@@ -1432,13 +1432,8 @@ impl<'a> ParserEngine<'a> {
                 } else {
                     // Surface the last parsed simple element value when available for clearer diagnostics;
                     // complex elements and model groups fall back to the generic failure message.
-                    if let Some(last_elem) = builder
-                        .as_tree_builder()
-                        .and_then(|b| b.last_child_element())
-                    {
-                        if let dfdl_core::infoset::state::ElementState::Value(ref v) =
-                            last_elem.state
-                        {
+                    if let Some(last_ref) = builder.last_child_node_ref() {
+                        if let Ok(Some(v)) = last_ref.value_cow() {
                             alloc::format!(
                                 "dfdl:assert evaluation failed (Parsed value was: {})",
                                 v

@@ -86,11 +86,10 @@ use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 pub(super) fn resolve_zero_arg_context_str(ctx: &ExprContext<'_>) -> DFDLResult<String> {
     // Look up the element corresponding to the current expression context and occurrence.
-    if let Some(el) = ctx.find_element_with_context(ctx.current_path, ctx.occurs_index) {
-        // Format scalar values via `Display`; complex/empty/nilled states yield an empty string.
-        return Ok(match &el.state {
-            dfdl_infoset::state::ElementState::Value(v) => format!("{}", v),
-            _ => String::new(),
+    if let Some(el) = ctx.find_node_with_context(ctx.current_path, ctx.occurs_index) {
+        return Ok(match el.value_cow()? {
+            Some(v) => format!("{}", v),
+            None => String::new(),
         });
     }
     // Fail when a zero-argument string function is evaluated without an active context node.

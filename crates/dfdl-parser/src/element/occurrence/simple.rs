@@ -75,7 +75,6 @@ use alloc::string::{String, ToString};
 use super::OccurrenceFrameState;
 use crate::{ParserEngine, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::infoset::events::InfosetEvent;
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, ParseInfosetSink};
 use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::{EmptyElementParsePolicy, EmptyValueDelimiterPolicy, LengthKind};
@@ -447,8 +446,9 @@ impl<'a> ParserEngine<'a> {
                 // `dfdl:valueLength` / `dfdl:contentLength` inspection, preserving `state.is_hidden`
                 // when inside a `dfdl:hiddenGroupRef`.
                 let elem_end_bit = self.reader.position().0;
-                builder.push_simple_value_with_location(
-                    term.name.clone(),
+                builder.push_simple_value_term(
+                    term.id.0,
+                    &term.name,
                     value,
                     state.is_hidden,
                     Some((
@@ -461,15 +461,9 @@ impl<'a> ParserEngine<'a> {
                 // Emit an empty nilled element (`is_nil: true`, respecting `state.is_hidden`) and
                 // record a 0-bit span at `nil_pos` (`0`-based bit offset).
                 let nil_pos = self.reader.position().0;
-                builder.push_event_with_hidden(
-                    InfosetEvent::StartElement {
-                        name: term.name.clone(),
-                        is_nil: true,
-                    },
-                    state.is_hidden,
-                )?;
+                builder.start_element_term(term.id.0, &term.name, true, state.is_hidden)?;
                 // Immediately close the nilled simple element so it carries no value payload.
-                builder.sink_end_element(&term.name)?;
+                builder.end_element_term(term.id.0, &term.name)?;
                 builder.set_last_element_location(nil_pos, 0);
                 Ok(())
             }

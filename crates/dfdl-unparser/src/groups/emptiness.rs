@@ -63,9 +63,8 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use dfdl_core::error::DFDLResult;
-use dfdl_core::infoset::state::ElementState;
-use dfdl_core::infoset::tree::{InfosetElement, InfosetNode};
 use dfdl_core::infoset::value::DfdlValue;
+use dfdl_core::infoset::InfosetNodeRef;
 use dfdl_sir::semantic::{EffectFlags, SemanticSchema, SemanticTermKind, SequenceMemberPlan};
 use dfdl_sir::types::{
     EmptyValueDelimiterPolicy, EscapeKind, GenerateEscapeBlock, LengthKind, NilKind,
@@ -175,10 +174,9 @@ impl<'a> UnparserEngine<'a> {
     pub(super) fn skip_term_children(
         &self,
         term_id: NodeId,
-        parent: &InfosetElement,
+        parent: InfosetNodeRef<'_>,
         cursor: usize,
     ) -> usize {
-        // Seed an empty cycle-detection stack for the recursive traversal.
         let mut visited = Vec::new();
         self.skip_term_children_visited_capped(term_id, parent, cursor, None, &mut visited)
     }
@@ -188,7 +186,7 @@ impl<'a> UnparserEngine<'a> {
     pub(super) fn skip_term_children_visited(
         &self,
         term_id: NodeId,
-        parent: &InfosetElement,
+        parent: InfosetNodeRef<'_>,
         cursor: usize,
         visited: &mut Vec<NodeId>,
     ) -> usize {
@@ -196,12 +194,12 @@ impl<'a> UnparserEngine<'a> {
     }
 
     /// Cycle-guarded recursive worker for `Self::skip_term_children`, advancing `cursor`
-    /// across `parent.children` while respecting hidden flags on all term kinds and
+    /// across `parent`'s children while respecting hidden flags on all term kinds and
     /// optional `sibling_name_cap` bounds (`AUD-16`).
     pub(crate) fn skip_term_children_visited_capped(
         &self,
         term_id: NodeId,
-        parent: &InfosetElement,
+        parent: InfosetNodeRef<'_>,
         cursor: usize,
         sibling_name_cap: Option<usize>,
         visited: &mut Vec<NodeId>,
@@ -233,22 +231,22 @@ impl<'a> UnparserEngine<'a> {
                 };
                 // Advance past contiguous children matching `term`'s QName up to `eff_cap`.
                 let mut c = cursor;
-                while let Some(InfosetNode::Element(ref elem)) = parent.children.get(c) {
+                while let Some(elem) = self.child_at(parent, c) {
                     if eff_cap.is_some_and(|cap| c.saturating_sub(cursor) >= cap) {
                         break;
                     }
-                    // Both `local_name` and optional `namespace` URI must match identically.
-                    let same_name = elem.name.local_name == term.name.local_name
-                        && match (&elem.name.namespace, &term.name.namespace) {
+                    let Some(en) = elem.name() else {
+                        break;
+                    };
+                    let same_name = en.local_name == term.name.local_name
+                        && match (&en.namespace, &term.name.namespace) {
                             (Some(ns1), Some(ns2)) => ns1 == ns2,
                             (None, None) => true,
                             _ => false,
                         };
-                    // Advance to the next candidate occurrence with saturating arithmetic to avoid overflow.
                     if same_name {
                         c = c.saturating_add(1);
                     } else {
-                        // Stop at the first non-matching sibling element.
                         break;
                     }
                 }
@@ -257,19 +255,19 @@ impl<'a> UnparserEngine<'a> {
             SemanticTermKind::Sequence(seq) => {
                 let mut c = cursor;
                 if seq.kind == SequenceKind::Unordered {
-                    // Unordered sequence members only project top-level elements into the infoset.
-                    // Greedily consume any contiguous child whose QName matches any visible element member.
-                    while let Some(InfosetNode::Element(ref elem)) = parent.children.get(c) {
+                    while let Some(elem) = self.child_at(parent, c) {
+                        let Some(en) = elem.name() else {
+                            break;
+                        };
                         let matched_any = seq.members.iter().any(|m| {
                             self.core
                                 .schema
                                 .semantic_term(m.member_id)
                                 .is_some_and(|m_term| {
-                                    // Only non-hidden element declarations can exist in the infoset.
                                     !m_term.framing.is_hidden
                                         && m_term.is_element()
-                                        && m_term.name.local_name == elem.name.local_name
-                                        && match (&m_term.name.namespace, &elem.name.namespace) {
+                                        && m_term.name.local_name == en.local_name
+                                        && match (&m_term.name.namespace, &en.namespace) {
                                             (Some(m_ns), Some(c_ns)) => m_ns == c_ns,
                                             (None, None) => true,
                                             _ => false,
@@ -279,7 +277,6 @@ impl<'a> UnparserEngine<'a> {
                         if matched_any {
                             c = c.saturating_add(1);
                         } else {
-                            // First element not belonging to this unordered sequence ends its span.
                             break;
                         }
                     }
@@ -307,13 +304,13 @@ impl<'a> UnparserEngine<'a> {
             }
             SemanticTermKind::Choice(_) => {
                 // Select the unparse branch matching the next child element QName, if present.
-                if let Some(InfosetNode::Element(ref elem)) = parent.children.get(cursor) {
-                    if let Some(m) = self
-                        .core
-                        .schema
-                        .choice_plan(term_id)
-                        .and_then(|cp| cp.select_unparse_branch(&elem.name))
-                    {
+                if let Some(elem) = self.child_at(parent, cursor) {
+                    if let Some(m) = elem.name().and_then(|en| {
+                        self.core
+                            .schema
+                            .choice_plan(term_id)
+                            .and_then(|cp| cp.select_unparse_branch(en))
+                    }) {
                         // Recurse into the first selected branch to consume all of its children.
                         self.skip_term_children_visited(m.first_branch(), parent, cursor, visited)
                     } else {
@@ -385,7 +382,7 @@ impl<'a> UnparserEngine<'a> {
     pub(super) fn run_suppressed_element_side_effects(
         &mut self,
         member_id: NodeId,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
         occurs_index: Option<usize>,
     ) -> DFDLResult<()> {
         let Some(term) = self.core.schema.semantic_term(member_id) else {
@@ -412,36 +409,40 @@ impl<'a> UnparserEngine<'a> {
                 return Err(e);
             }
         }
-        // Push the suppressed element onto the XPath path stack for variable/facet diagnostics.
-        self.path_stack.push((
-            term.name.local_name.as_str(),
-            crate::stack_ns_for(term, elem),
-            occurs_index,
-        ));
+        // Push the suppressed element onto the XPath path stack only when unparse needs paths.
+        let pushed_path = self.core.schema.capabilities().needs_unparse_path();
+        if pushed_path {
+            self.path_stack.push((
+                term.name.local_name.as_str(),
+                crate::stack_ns_for(term, elem),
+                occurs_index,
+            ));
+        }
         // Use an immediately-invoked closure so `?` failures inside validation or `setVariable`
         // still pass through the unwinding footer below.
         let res = (|| -> DFDLResult<()> {
             if term.is_element() {
                 // Materialize an effective empty `String` or `HexBinary` value when `ElementState::Empty`
                 // represents a zero-length value so type/facet/fixed validation still checks it.
-                let eff_val: Option<alloc::borrow::Cow<'_, DfdlValue>> = match &elem.state {
-                    ElementState::Value(val) => Some(alloc::borrow::Cow::Borrowed(val)),
-                    ElementState::Empty => match term.simple_type() {
-                        Some(dfdl_core::infoset::DfdlSimpleType::String) => {
-                            Some(alloc::borrow::Cow::Owned(DfdlValue::String(
-                                alloc::string::String::new(),
-                            )))
+                let eff_val: Option<alloc::borrow::Cow<'_, DfdlValue>> =
+                    if let Some(val) = elem.value_cow()? {
+                        Some(val)
+                    } else if elem.is_empty_state() {
+                        match term.simple_type() {
+                            Some(dfdl_core::infoset::DfdlSimpleType::String) => {
+                                Some(alloc::borrow::Cow::Owned(DfdlValue::String(
+                                    alloc::string::String::new(),
+                                )))
+                            }
+                            Some(dfdl_core::infoset::DfdlSimpleType::HexBinary) => Some(
+                                alloc::borrow::Cow::Owned(DfdlValue::HexBinary(alloc::vec![])),
+                            ),
+                            _ => None,
                         }
-                        Some(dfdl_core::infoset::DfdlSimpleType::HexBinary) => Some(
-                            alloc::borrow::Cow::Owned(DfdlValue::HexBinary(alloc::vec![])),
-                        ),
-                        _ => None,
-                    },
-                    // `NoValue`, `Nil`, and `Absent` carry no scalar value to validate here.
-                    _ => None,
-                };
+                    } else {
+                        None
+                    };
                 if let Some(val_ref) = eff_val {
-                    // Run primitive/simple-type validation (e.g., max hexBinary byte length) first.
                     if let Some(ref st) = term.simple_type() {
                         crate::element::validate_unparse_value_sir(
                             val_ref.as_ref(),
@@ -451,12 +452,12 @@ impl<'a> UnparserEngine<'a> {
                             self.core.schema.max_hex_binary_length_in_bytes(),
                         )?;
                     }
-                    // Validate XSD facets and `fixed` value constraints, honoring `xsi:nil`.
-                    let is_nil = elem.nil_attribute == Some(true) || elem.state.is_nil();
+                    let is_nil = elem.nil_attribute() == Some(true) || elem.is_nil();
+                    let elem_qname = elem.name().unwrap_or(&term.name);
                     self.validate_unparse_facets_and_fixed(
                         term,
                         val_ref.as_ref(),
-                        &elem.name,
+                        elem_qname,
                         is_nil,
                     )?;
                 }
@@ -473,7 +474,9 @@ impl<'a> UnparserEngine<'a> {
             Ok(())
         })();
         // Always unwind path stack, NVI bindings, and enclosing namespace/term context in LIFO order.
-        self.path_stack.pop();
+        if pushed_path {
+            self.path_stack.pop();
+        }
         if has_nvi {
             self.pop_new_variable_instances(term);
         }
@@ -517,20 +520,17 @@ impl<'a> UnparserEngine<'a> {
     #[inline]
     pub(crate) fn find_child_elements_range_capped(
         &mut self,
-        parent: &InfosetElement,
+        parent: InfosetNodeRef<'_>,
         term_id: NodeId,
         max_count: Option<usize>,
     ) -> (usize, usize) {
         let term = match self.core.schema.semantic_term(term_id) {
             Some(t) => t,
-            // Unknown schema term consumes zero children.
             None => return (self.child_cursor, self.child_cursor),
         };
-        // Hidden elements are absent from the infoset per DFDL §14.5 and consume zero children.
         if term.framing.is_hidden {
             return (self.child_cursor, self.child_cursor);
         }
-        // Match both local name and optional namespace URI strictly.
         let matches_term = |name: &dfdl_core::types::QName| -> bool {
             if name.local_name != term.name.local_name {
                 return false;
@@ -543,24 +543,32 @@ impl<'a> UnparserEngine<'a> {
         };
         let start = self.child_cursor;
         let mut c = start;
-        // Scan contiguously from `self.child_cursor`, stopping at `max_count` or first QName mismatch.
-        while let Some(child_node) = parent.children.get(c) {
-            // Respect the caller's occurrence cap before inspecting the child node.
+        let schema_bound = match parent {
+            InfosetNodeRef::Arena { arena, .. } => self.arena_is_schema_bound(arena),
+            InfosetNodeRef::Tree(_) => false,
+        };
+        let parent_raw = parent.id_raw();
+        for elem in self.children_from(parent, start) {
             if max_count.is_some_and(|cap| c.saturating_sub(start) >= cap) {
+                if let (Some(pid), Some(eid)) = (parent_raw, elem.id_raw()) {
+                    self.arena_child_cache.set((pid, c, eid));
+                }
                 break;
             }
-            match child_node {
-                InfosetNode::Element(ref elem) => {
-                    if matches_term(&elem.name) {
-                        c = c.saturating_add(1);
-                    } else {
-                        // First non-matching element terminates the contiguous run.
-                        break;
-                    }
+            let matched = if schema_bound {
+                elem.name_id().is_some_and(|nid| nid.0 == term_id.0)
+            } else {
+                elem.name().is_some_and(matches_term)
+            };
+            if matched {
+                c = c.saturating_add(1);
+            } else {
+                if let (Some(pid), Some(eid)) = (parent_raw, elem.id_raw()) {
+                    self.arena_child_cache.set((pid, c, eid));
                 }
+                break;
             }
         }
-        // Commit the advanced child cursor for subsequent sequence members.
         self.child_cursor = c;
         (start, c)
     }
@@ -609,7 +617,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (Calculated Values)
     pub(crate) fn sequence_member_has_output_from(
         &self,
-        parent: &InfosetElement,
+        parent: InfosetNodeRef<'_>,
         term_id: NodeId,
         start_cursor: usize,
     ) -> bool {
@@ -661,13 +669,8 @@ impl<'a> UnparserEngine<'a> {
                 };
                 // Check whether any remaining infoset child from `start_cursor` matches this QName.
                 let has_child = parent
-                    .children
-                    .get(start_cursor..)
-                    .unwrap_or(&[])
-                    .iter()
-                    .any(|c| match c {
-                        InfosetNode::Element(e) => matches_term(&e.name),
-                    });
+                    .children_from(start_cursor)
+                    .any(|e| e.name().is_some_and(matches_term));
                 // Check whether an absent element still synthesizes required output on unparse:
                 // `Parsed` and `Expression` counts never fabricate missing occurrences from `min_occurs`,
                 // whereas `Implicit`/`Fixed` synthesize when a default, OVC, nil-default, or empty
@@ -748,7 +751,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) (`dfdl:occursCountKind`)
     pub(super) fn member_has_output_and_advance(
         &self,
-        parent: &InfosetElement,
+        parent: InfosetNodeRef<'_>,
         member_id: NodeId,
         following: &[SequenceMemberPlan],
         sim_cursor: &mut usize,
@@ -791,15 +794,15 @@ impl<'a> UnparserEngine<'a> {
                     })
                 });
                 let start = *sim_cursor;
-                // Advance `sim_cursor` across all contiguous infoset children matching `m_term`.
-                while let Some(InfosetNode::Element(ref elem)) = parent.children.get(*sim_cursor) {
-                    // Stop once `cap` (`max_occurs`) occurrences have been claimed by this member.
+                while let Some(elem) = self.child_at(parent, *sim_cursor) {
                     if cap.is_some_and(|max| sim_cursor.saturating_sub(start) >= max) {
                         break;
                     }
-                    // Compare both local name and optional namespace URI strictly.
-                    let same_name = elem.name.local_name == m_term.name.local_name
-                        && match (&elem.name.namespace, &m_term.name.namespace) {
+                    let Some(en) = elem.name() else {
+                        break;
+                    };
+                    let same_name = en.local_name == m_term.name.local_name
+                        && match (&en.namespace, &m_term.name.namespace) {
                             (Some(ns1), Some(ns2)) => ns1 == ns2,
                             (None, None) => true,
                             _ => false,
@@ -816,37 +819,25 @@ impl<'a> UnparserEngine<'a> {
                     .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
                     || !self.core.schema.term_has_representation(member_id)
                 {
-                    // Parse-only or zero-representation elements still consumed their infoset nodes
-                    // above, but emit no wire output.
                     false
                 } else if occurrence.occurs_count_kind == OccursCountKind::StopValue {
-                    // Stop-value arrays always emit at least the terminating stop value.
                     true
                 } else if *sim_cursor > start {
-                    // Present occurrences: when suppression is active, required occurrences (`idx < min_occurs`),
-                    // `Expression`/`Fixed` arrays, or non-empty values produce output.
                     if suppressible {
-                        // Inspect only the contiguous slice consumed by this member (`start..*sim_cursor`).
+                        let count = sim_cursor.saturating_sub(start);
                         parent
-                            .children
-                            .get(start..*sim_cursor)
-                            .is_some_and(|slice| {
-                                slice.iter().enumerate().any(|(idx, node)| match node {
-                                    InfosetNode::Element(ref e) => {
-                                        // Only optional occurrences (`idx >= min_occurs`) under
-                                        // `Parsed`/`Implicit` may be suppressed when empty.
-                                        idx < occurrence.min_occurs
-                                            || matches!(
-                                                occurrence.occurs_count_kind,
-                                                OccursCountKind::Expression
-                                                    | OccursCountKind::Fixed
-                                            )
-                                            || !self.is_empty_infoset_element(e, member_id)
-                                    }
-                                })
+                            .children_from(start)
+                            .take(count)
+                            .enumerate()
+                            .any(|(idx, e)| {
+                                idx < occurrence.min_occurs
+                                    || matches!(
+                                        occurrence.occurs_count_kind,
+                                        OccursCountKind::Expression | OccursCountKind::Fixed
+                                    )
+                                    || !self.is_empty_infoset_element(e, member_id)
                             })
                     } else {
-                        // `SeparatorSuppressionPolicy::Never` never suppresses any present element.
                         true
                     }
                 } else {
@@ -928,14 +919,14 @@ impl<'a> UnparserEngine<'a> {
             SemanticTermKind::Choice(_) => {
                 // Match the active choice branch from the next child element, or fall back to a
                 // default-empty branch when no infoset child is available.
-                if let Some(InfosetNode::Element(ref elem)) = parent.children.get(*sim_cursor) {
-                    if let Some(b_id) = self
-                        .core
-                        .schema
-                        .choice_plan(member_id)
-                        .and_then(|cp| cp.select_unparse_branch(&elem.name))
-                        .map(|m| m.first_branch())
-                    {
+                if let Some(elem) = self.child_at(parent, *sim_cursor) {
+                    if let Some(b_id) = elem.name().and_then(|en| {
+                        self.core
+                            .schema
+                            .choice_plan(member_id)
+                            .and_then(|cp| cp.select_unparse_branch(en))
+                            .map(|m| m.first_branch())
+                    }) {
                         // Recurse into the matched branch with empty `following` (single active branch).
                         self.member_has_output_and_advance(
                             parent,
@@ -1025,7 +1016,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §14.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570186) (Separator Suppression Policy)
     pub(super) fn compute_subsequent_output_flags(
         &self,
-        parent: &InfosetElement,
+        parent: InfosetNodeRef<'_>,
         members: &[SequenceMemberPlan],
         initial_cursor: usize,
         sep_supp_policy: SeparatorSuppressionPolicy,
@@ -1191,14 +1182,13 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §14.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570186) (Separator Suppression Policy)
     pub(super) fn complex_element_is_empty(
         &self,
-        parent: &InfosetElement,
+        parent: InfosetNodeRef<'_>,
         group_id: NodeId,
     ) -> bool {
-        // Walk from child index 0 and ensure no trailing unmatched infoset children remain.
         let mut cursor = 0;
         let mut visited = Vec::new();
         self.group_children_are_empty(parent, group_id, &mut cursor, &mut visited)
-            && cursor >= parent.children.len()
+            && cursor >= parent.child_count()
     }
 
     /// Cycle-guarded recursive worker determining whether model group or member `group_id`
@@ -1238,7 +1228,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §15.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570194) (Choice Groups)
     pub(super) fn group_children_are_empty(
         &self,
-        parent: &InfosetElement,
+        parent: InfosetNodeRef<'_>,
         group_id: NodeId,
         cursor: &mut usize,
         visited: &mut Vec<NodeId>,
@@ -1271,45 +1261,38 @@ impl<'a> UnparserEngine<'a> {
                     || !self.core.schema.term_has_representation(group_id);
                 if !term.framing.is_hidden {
                     let start = *cursor;
-                    // Consume contiguous matching children up to `max_occurs`.
-                    while let Some(InfosetNode::Element(ref c)) = parent.children.get(*cursor) {
-                        // Do not steal occurrences belonging to a later sibling with the same QName.
+                    while let Some(c) = self.child_at(parent, *cursor) {
                         if occurrence
                             .max_occurs
                             .is_some_and(|m| cursor.saturating_sub(start) >= m)
                         {
                             break;
                         }
-                        // Match local name and optional namespace URI strictly.
-                        let same_name = c.name.local_name == term.name.local_name
-                            && match (&c.name.namespace, &term.name.namespace) {
+                        let Some(cn) = c.name() else {
+                            break;
+                        };
+                        let same_name = cn.local_name == term.name.local_name
+                            && match (&cn.namespace, &term.name.namespace) {
                                 (Some(ns1), Some(ns2)) => ns1 == ns2,
                                 (None, None) => true,
                                 _ => false,
                             };
-                        // Advance to the next candidate occurrence with saturating arithmetic to avoid overflow.
                         if same_name {
                             *cursor = cursor.saturating_add(1);
                         } else {
                             break;
                         }
                     }
-                    // `StopValue` arrays always write a stop token and therefore cannot be empty.
                     if is_stop {
                         false
+                    } else if *cursor == start {
+                        can_def
                     } else {
-                        let slice = parent.children.get(start..*cursor).unwrap_or(&[]);
-                        if slice.is_empty() {
-                            // No infoset children matched: empty iff missing occurrences need no output.
-                            can_def
-                        } else {
-                            // Every present occurrence must itself have an empty representation.
-                            slice.iter().all(|node| match node {
-                                InfosetNode::Element(ref c) => {
-                                    self.is_empty_infoset_element(c, group_id)
-                                }
-                            })
-                        }
+                        let count = cursor.saturating_sub(start);
+                        parent
+                            .children_from(start)
+                            .take(count)
+                            .all(|c| self.is_empty_infoset_element(c, group_id))
                     }
                 } else {
                     // Hidden elements consume zero infoset children and are empty iff optional/zero-repr.
@@ -1326,7 +1309,10 @@ impl<'a> UnparserEngine<'a> {
                     // Unordered sequences match any non-hidden member in arbitrary order and track counts.
                     let mut counts = alloc::vec![0usize; seq.members.len()];
                     let mut ok_u = true;
-                    while let Some(InfosetNode::Element(ref c)) = parent.children.get(*cursor) {
+                    while let Some(c) = self.child_at(parent, *cursor) {
+                        let Some(cn) = c.name() else {
+                            break;
+                        };
                         let matched = seq.members.iter().enumerate().find(|&(_, m)| {
                             self.core
                                 .schema
@@ -1334,8 +1320,8 @@ impl<'a> UnparserEngine<'a> {
                                 .is_some_and(|mt| {
                                     !mt.framing.is_hidden
                                         && mt.is_element()
-                                        && mt.name.local_name == c.name.local_name
-                                        && match (&mt.name.namespace, &c.name.namespace) {
+                                        && mt.name.local_name == cn.local_name
+                                        && match (&mt.name.namespace, &cn.namespace) {
                                             (Some(m_ns), Some(c_ns)) => m_ns == c_ns,
                                             (None, None) => true,
                                             _ => false,
@@ -1385,14 +1371,14 @@ impl<'a> UnparserEngine<'a> {
             }
             SemanticTermKind::Choice(_) => {
                 // Check the branch matching the next child, or whether a default-empty branch exists.
-                if let Some(InfosetNode::Element(ref c)) = parent.children.get(*cursor) {
-                    if let Some(b_id) = self
-                        .core
-                        .schema
-                        .choice_plan(group_id)
-                        .and_then(|cp| cp.select_unparse_branch(&c.name))
-                        .map(|m| m.first_branch())
-                    {
+                if let Some(c) = self.child_at(parent, *cursor) {
+                    if let Some(b_id) = c.name().and_then(|cn| {
+                        self.core
+                            .schema
+                            .choice_plan(group_id)
+                            .and_then(|cp| cp.select_unparse_branch(cn))
+                            .map(|m| m.first_branch())
+                    }) {
                         // Recursively verify the selected choice branch emits zero output.
                         self.group_children_are_empty(parent, b_id, cursor, visited)
                     } else {
@@ -1455,13 +1441,14 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161) (Escape Schemes)
     /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nil Representation)
     /// - [DFDL 1.0 §14.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570186) (Separator Suppression Policy)
-    pub(crate) fn is_empty_infoset_element(&self, elem: &InfosetElement, term_id: NodeId) -> bool {
+    pub(crate) fn is_empty_infoset_element(
+        &self,
+        elem: InfosetNodeRef<'_>,
+        term_id: NodeId,
+    ) -> bool {
         let Some(term) = self.core.schema.semantic_term(term_id) else {
-            // Conservatively treat unknown terms as non-empty so required separators are not dropped.
             return false;
         };
-        // Prefixed lengths, leading/trailing skips, OVC expressions, and dynamic explicit lengths
-        // always produce non-empty representation or non-suppressible framing.
         if term.framing.length_kind == LengthKind::Prefixed
             || term.framing.leading_skip_bits > 0
             || term.framing.trailing_skip_bits > 0
@@ -1473,13 +1460,10 @@ impl<'a> UnparserEngine<'a> {
         {
             return false;
         }
-        // Cache presence of framing delimiters used by nil and empty-value policy checks below.
         let has_initiator = !term.framing.initiator.is_none();
         let has_terminator = !term.framing.terminator.is_none();
 
-        // Handle nil elements first: nil representation is empty only when delimiters, padding,
-        // non-zero fixed/implicit nil lengths, and the nil value token itself are all empty.
-        if elem.nil_attribute == Some(true) || elem.state.is_nil() {
+        if elem.nil_attribute() == Some(true) || elem.is_nil() {
             let nil_plan = self.core.schema.term_nil_plan(term_id);
             let nil_delim_policy = nil_plan.map_or(NilValueDelimiterPolicy::None, |np| {
                 np.nil_value_delimiter_policy
@@ -1538,7 +1522,7 @@ impl<'a> UnparserEngine<'a> {
         // `generateEscapeBlock="always"` always writes `escapeBlockStart + escapeBlockEnd`
         // (even for empty content), so it is never empty. Absent elements never emit an escape
         // block, so they are excluded from this check.
-        if !matches!(elem.state, ElementState::Absent)
+        if !elem.is_absent()
             && term.simple_type() == Some(dfdl_core::infoset::DfdlSimpleType::String)
             && self
                 .core
@@ -1571,65 +1555,51 @@ impl<'a> UnparserEngine<'a> {
             EmptyValueDelimiterPolicy::None => false,
         };
 
-        // Dispatch on the infoset element's value state.
-        match &elem.state {
-            ElementState::Empty => {
-                // Complex empty elements must emit no initiators/terminators and have empty children.
-                if let Some(cid) = term.complex_child_id() {
-                    return !(has_initiator || has_terminator)
-                        && self.complex_element_is_empty(elem, cid);
+        if elem.is_empty_state() {
+            if let Some(cid) = term.complex_child_id() {
+                return !(has_initiator || has_terminator)
+                    && self.complex_element_is_empty(elem, cid);
+            }
+            if term.is_element() {
+                if has_empty_delims {
+                    return false;
                 }
-                if term.is_element() {
-                    // Only `xs:string` and `xs:hexBinary` can have an empty value representation,
-                    // and only when `emptyValueDelimiterPolicy` emits no delimiters.
-                    if has_empty_delims {
+                matches!(
+                    term.simple_type(),
+                    Some(
+                        dfdl_core::infoset::DfdlSimpleType::String
+                            | dfdl_core::infoset::DfdlSimpleType::HexBinary
+                    )
+                )
+            } else {
+                !has_empty_delims
+            }
+        } else if elem.is_no_value() {
+            if let Some(cid) = term.complex_child_id() {
+                return !(has_initiator || has_terminator)
+                    && self.complex_element_is_empty(elem, cid);
+            }
+            if term.is_element() {
+                if let Some(def_val) = term.effective_default_value() {
+                    let def_is_empty = match def_val {
+                        DfdlValue::String(s) => s.is_empty(),
+                        DfdlValue::HexBinary(b) => b.is_empty(),
+                        _ => false,
+                    };
+                    if !def_is_empty {
                         return false;
                     }
-                    matches!(
-                        term.simple_type(),
-                        Some(
-                            dfdl_core::infoset::DfdlSimpleType::String
-                                | dfdl_core::infoset::DfdlSimpleType::HexBinary
-                        )
-                    )
-                } else {
-                    // Non-element fallback (e.g., synthetic group node) is empty iff no empty delimiters emit.
-                    !has_empty_delims
                 }
             }
-            ElementState::NoValue => {
-                // Complex element with no explicit value delegates to complex emptiness check.
-                if let Some(cid) = term.complex_child_id() {
-                    return !(has_initiator || has_terminator)
-                        && self.complex_element_is_empty(elem, cid);
-                }
-                // Simple element with `NoValue` uses its schema default if one is defined;
-                // only an empty `String`/`HexBinary` default remains empty.
-                if term.is_element() {
-                    if let Some(def_val) = term.effective_default_value() {
-                        // Any non-empty or non-string/hexBinary default produces physical wire output.
-                        let def_is_empty = match def_val {
-                            DfdlValue::String(s) => s.is_empty(),
-                            DfdlValue::HexBinary(b) => b.is_empty(),
-                            _ => false,
-                        };
-                        if !def_is_empty {
-                            return false;
-                        }
-                    }
-                }
-                // Otherwise empty iff no children and no empty delimiters are emitted.
-                elem.children.is_empty() && !has_empty_delims
-            }
-            // Explicit scalar values are empty only for zero-length String/HexBinary without empty delims.
-            ElementState::Value(v) => match v {
+            !elem.has_children() && !has_empty_delims
+        } else if let Ok(Some(v_cow)) = elem.value_cow() {
+            match v_cow.as_ref() {
                 DfdlValue::String(s) => s.is_empty() && !has_empty_delims,
                 DfdlValue::HexBinary(b) => b.is_empty() && !has_empty_delims,
-                // Numeric, boolean, and temporal scalars always write at least one character or byte.
                 _ => false,
-            },
-            // Non-nilled `ElementState::Nil` fallback and `ElementState::Absent` emit nothing here.
-            ElementState::Nil | ElementState::Absent => true,
+            }
+        } else {
+            true
         }
     }
 }
@@ -1760,7 +1730,7 @@ mod tests {
         // Indices `0..=63` precede the present `f64` element so all report `true`;
         // index `64` (`f64` itself) and `65` (`f65`, absent) have no subsequent output.
         let heap_flags = unparser.compute_subsequent_output_flags(
-            &parent,
+            dfdl_core::infoset::InfosetNodeRef::Tree(&parent),
             &seq_plan.members,
             0,
             SeparatorSuppressionPolicy::TrailingEmpty,
@@ -1774,7 +1744,7 @@ mod tests {
         // Act & Assert: a 10-member prefix (`f0..f9`) fits in `Inline`.
         // Because `f64` is outside the 10-member slice, `f0` has no subsequent output within it.
         let inline_flags = unparser.compute_subsequent_output_flags(
-            &parent,
+            dfdl_core::infoset::InfosetNodeRef::Tree(&parent),
             seq_plan.members.get(..10).unwrap_or(&[]),
             0,
             SeparatorSuppressionPolicy::TrailingEmpty,

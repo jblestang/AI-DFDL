@@ -140,7 +140,6 @@ use alloc::vec::Vec;
 use super::OccurrenceFrameState;
 use crate::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::events::InfosetEvent;
 use dfdl_core::infoset::{DfdlSimpleType, DfdlValue, ParseInfosetSink};
 use dfdl_core::util::try_push;
 use dfdl_sir::semantic::{
@@ -2170,14 +2169,8 @@ impl<'a> ParserEngine<'a> {
         if nil_matched {
             // Emit nil element infoset events (`StartElement { is_nil: true }` + `EndElement`)
             // with the caller's hidden-group visibility flag.
-            builder.push_event_with_hidden(
-                InfosetEvent::StartElement {
-                    name: term.name.clone(),
-                    is_nil: true,
-                },
-                state.is_hidden,
-            )?;
-            builder.sink_end_element(&term.name)?;
+            builder.start_element_term(term.id.0, &term.name, true, state.is_hidden)?;
+            builder.end_element_term(term.id.0, &term.name)?;
             // Record `(start_bit, bit_len)` excluding initiator/terminator for `dfdl:contentLength`.
             builder.set_last_element_location(
                 nil_content_start_bit,

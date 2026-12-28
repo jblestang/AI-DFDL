@@ -1912,6 +1912,11 @@ mod tests {
         dfdl_unparser::unparse_arena(&file_schema, &mut wf, &file_arena)
             .expect("fast unparse fakeTDLFile");
         assert_eq!(wf.into_sink().into_vec(), data::TEST_FILE_01_DAT);
+        assert_eq!(
+            file_arena.schema_uid(),
+            file_schema.schema_uid(),
+            "P0: parse_into_arena must preserve schema_uid binding on multi-message complex schemas"
+        );
 
         // 3b. Mediating an `ack` frame: unlink one `item` and verify OVC `fn:count(../item)` recomputes.
         let file_root = file_arena.root().expect("file root");

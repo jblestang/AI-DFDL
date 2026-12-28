@@ -60,6 +60,7 @@ use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::InfosetElement;
 use dfdl_core::infoset::value::DfdlValue;
+use dfdl_core::infoset::InfosetNodeRef;
 use dfdl_sir::semantic::{DelimiterKind, SemanticSchema, SemanticTerm, SequencePlan};
 use dfdl_sir::types::{NodeId, OccursCountKind, SeparatorPosition};
 
@@ -179,7 +180,7 @@ pub(crate) struct SequenceUnparseArgs<'a> {
     /// Precompiled sequence plan holding members, separator policy, and sequence kind.
     pub(crate) seq: &'a SequencePlan,
     /// Complex infoset element whose children are being unparsed by this sequence.
-    pub(crate) parent_elem: &'a InfosetElement,
+    pub(crate) parent_elem: InfosetNodeRef<'a>,
     /// Active raw or pre-evaluated separator string (`None` when the sequence is unseparated).
     pub(crate) sep_opt: Option<&'a str>,
     /// DFDL `dfdl:separatorPosition` (`Prefix`, `Infix`, or `Postfix`).
@@ -642,7 +643,11 @@ impl<'a> UnparserEngine<'a> {
                 self.core.current_occurs_index = oi;
                 self.core.in_array_context = true;
             }
-            let res = self.unparse_element_with_index(member_id, &dummy, occurs_idx);
+            let res = self.unparse_element_with_index(
+                member_id,
+                dfdl_core::infoset::InfosetNodeRef::Tree(&dummy),
+                occurs_idx,
+            );
             // Always restore the enclosing `occursIndex` context regardless of element outcome.
             self.core.current_occurs_index = prev_idx;
             self.core.in_array_context = prev_arr;
@@ -1115,7 +1120,11 @@ impl<'a> UnparserEngine<'a> {
         // then always restore prior flags and raw-byte override state.
         let prev_suppress = self.control.suppress_stop_value_side_effects;
         self.control.suppress_stop_value_side_effects = true;
-        let res = self.unparse_element_with_index(member_id, &stop_elem, None);
+        let res = self.unparse_element_with_index(
+            member_id,
+            dfdl_core::infoset::InfosetNodeRef::Tree(&stop_elem),
+            None,
+        );
         self.control.suppress_stop_value_side_effects = prev_suppress;
         self.raw_stop_bytes_override = prev_raw_stop;
         res
@@ -1246,12 +1255,11 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §14.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570186) (Separator Suppression Policy `anyEmpty`)
     pub(super) fn is_non_nil_complex_element(
         &self,
-        child_elem: &InfosetElement,
+        child_elem: InfosetNodeRef<'_>,
         member_id: NodeId,
     ) -> bool {
-        // Reject both internal `ElementState::Nil` and explicit `xsi:nil="true"` attributes.
-        !child_elem.state.is_nil()
-            && child_elem.nil_attribute != Some(true)
+        !child_elem.is_nil()
+            && child_elem.nil_attribute() != Some(true)
             && self
                 .core
                 .schema

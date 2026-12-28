@@ -7,7 +7,7 @@ pub use dfdl_infoset::tree::*;
 #[doc(hidden)]
 pub mod query;
 
-pub use query::{InfosetBuilderQueryExt, InfosetDocumentQueryExt};
+pub use query::{InfosetArenaQueryExt, InfosetBuilderQueryExt, InfosetDocumentQueryExt};
 
 #[cfg(test)]
 // Unit tests for tree construction, queries, checkpoints, serialization, and hidden stripping.

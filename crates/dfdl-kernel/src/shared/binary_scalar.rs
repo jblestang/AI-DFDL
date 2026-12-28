@@ -1600,6 +1600,70 @@ pub fn encode_bcd_layout(
     encode_bcd_layout_parts(layout, parts, dst)
 }
 
+/// Arena-native equivalent of [`decode_binary_standard_int_bits`] (zero allocation).
+#[inline]
+#[must_use]
+pub fn decode_binary_standard_int_arena_bits(
+    raw_u64: u64,
+    simple_type: DfdlSimpleType,
+    bits: usize,
+    int_byte_order: ByteOrder,
+) -> ArenaValue {
+    let single_byte_natural = matches!(
+        simple_type,
+        DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte
+    );
+    let ordered = if single_byte_natural || bits <= 8 {
+        raw_u64
+    } else {
+        dfdl_core::util::order_integer_bytes(raw_u64, bits, int_byte_order)
+    };
+    match simple_type {
+        DfdlSimpleType::Int => ArenaValue::Int(sign_extend(ordered, bits) as i32),
+        DfdlSimpleType::Long => ArenaValue::Long(sign_extend(ordered, bits)),
+        DfdlSimpleType::Short => ArenaValue::Short(sign_extend(ordered, bits) as i16),
+        DfdlSimpleType::Byte => ArenaValue::Byte(sign_extend(ordered, bits) as i8),
+        DfdlSimpleType::UnsignedInt => ArenaValue::UnsignedInt(ordered as u32),
+        DfdlSimpleType::UnsignedLong => ArenaValue::UnsignedLong(ordered),
+        DfdlSimpleType::UnsignedShort => ArenaValue::UnsignedShort(ordered as u16),
+        _ => ArenaValue::UnsignedByte(ordered as u8),
+    }
+}
+
+/// Extracts validated `(year, month, day, hour, minute, second)` parts from a flat [`ArenaValue`]
+/// calendar for zero-allocation packed-BCD encoding via [`encode_bcd_layout_parts`].
+#[inline]
+#[must_use]
+pub fn extract_bcd_parts_arena(
+    simple_type: DfdlSimpleType,
+    val: &ArenaValue,
+    bytes_slab: &[u8],
+) -> Option<(u16, u8, u8, u8, u8, u8)> {
+    let slab_str = |span: dfdl_infoset::ArenaBytesSpan| -> Option<&str> {
+        let start = span.offset as usize;
+        let end = start.checked_add(span.len as usize)?;
+        let raw = bytes_slab.get(start..end)?;
+        core::str::from_utf8(raw).ok()
+    };
+    match (simple_type, *val) {
+        (DfdlSimpleType::Time, ArenaValue::Time(ref t)) => validate_binary_time_parts(t),
+        (DfdlSimpleType::Time, ArenaValue::TimeRaw(span)) => {
+            parse_raw_ascii_hms(slab_str(span)?).map(|(hh, mm, ss)| (0, 0, 0, hh, mm, ss))
+        }
+        (DfdlSimpleType::Date, ArenaValue::Date(ref d)) => validate_binary_date_parts(d),
+        (DfdlSimpleType::Date, ArenaValue::DateRaw(span)) => {
+            parse_raw_ascii_ymd(slab_str(span)?).map(|(yr, mo, da)| (yr, mo, da, 0, 0, 0))
+        }
+        (DfdlSimpleType::DateTime, ArenaValue::DateTime(ref dt)) => {
+            validate_binary_datetime_parts(dt)
+        }
+        (DfdlSimpleType::DateTime, ArenaValue::DateTimeRaw(span)) => {
+            parse_raw_ascii_ymdhms(slab_str(span)?)
+        }
+        _ => None,
+    }
+}
+
 /// Extracts optional integer `true`/`false` representations from `BinaryBooleanRep` pairs.
 pub fn extract_bool_reps(
     true_rep: dfdl_sir::types::BinaryBooleanRep,

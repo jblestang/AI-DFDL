@@ -62,9 +62,7 @@ use super::shared::{cast_to_int, eval_hex_binary_cast};
 use super::FnCallCtx;
 use crate::context::ExprContext;
 use crate::helpers::*;
-use dfdl_core::infoset::InfosetDocumentQueryExt;
 use dfdl_core::util::get_checked;
-use dfdl_infoset::state::ElementState;
 use dfdl_infoset::value::DfdlValue;
 use dfdl_types::error::{DFDLError, DFDLResult};
 
@@ -573,16 +571,9 @@ pub(super) fn eval(
                 }
                 // Look up the current context element's materialized value in `ctx.doc` (0-arg form).
                 let target_val = if let Some(val) = ctx
-                    .doc
-                    .and_then(|doc| {
-                        doc.find_element_with_context(ctx.current_path, ctx.occurs_index)
-                    })
-                    .and_then(|elem| match &elem.state {
-                        // Extract element value for 0-arg calls; missing values (e.g., forward/self
-                        // references during unparsing) trigger a retryable suspension below.
-                        ElementState::Value(val) => Some(val.clone()),
-                        _ => None,
-                    }) {
+                    .find_node_with_context(ctx.current_path, ctx.occurs_index)
+                    .and_then(|elem| elem.value_cow().ok().flatten().map(|c| c.into_owned()))
+                {
                     val
                 } else {
                     // Element does not have a value yet: raise a retryable suspension error

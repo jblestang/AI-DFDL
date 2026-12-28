@@ -41,7 +41,6 @@ use crate::element::coercion::{
 };
 use crate::{ParserEngine, ValidationMode};
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::infoset::events::InfosetEvent;
 use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_sir::semantic::{ExprOrigin, SemanticTerm, SemanticTermKind};
 
@@ -242,13 +241,7 @@ impl<'a> ParserEngine<'a> {
                 }
             }
             // Emit the calculated simple value into the infoset stream with resolved visibility.
-            builder.push_event_with_hidden(
-                InfosetEvent::SimpleValue {
-                    name: term.name.clone(),
-                    value,
-                },
-                is_hidden,
-            )?;
+            builder.push_simple_value_term(term.id.0, &term.name, value, is_hidden, None)?;
             // Execute `dfdl:setVariable` statements after the element value is materialized so
             // variable expressions may reference the newly pushed value.
             if term.stmt_flags.has_set_variables() {

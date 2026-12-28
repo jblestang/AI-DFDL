@@ -26,6 +26,7 @@ use alloc::vec::Vec;
 
 use super::arena::{ArenaCheckpoint, ArenaElementState, ArenaValue, InfosetArena};
 use super::events::{InfosetEvent, InfosetEventSink};
+use super::node_ref::InfosetNodeRef;
 use super::state::ElementState;
 use super::tree::{bare_local_name, InfosetBuilder, InfosetBuilderQueryExt, InfosetCheckpoint};
 use super::value::DfdlValue;
@@ -276,6 +277,45 @@ pub trait ParseInfosetSink: InfosetEventSink {
     /// Restores sink state to a checkpoint previously captured from the same sink type.
     fn sink_rollback(&mut self, cp: SinkCheckpoint);
 
+    /// Opens a container element using a compiled `term_id` so schema-bound arenas keep
+    /// `schema_uid` intact and skip `QName` cloning/interning.
+    #[inline]
+    fn start_element_term(
+        &mut self,
+        _term_id: u32,
+        name: &QName,
+        is_nil: bool,
+        is_hidden: bool,
+    ) -> DFDLResult<()> {
+        self.push_event_with_hidden(
+            InfosetEvent::StartElement {
+                name: name.clone(),
+                is_nil,
+            },
+            is_hidden,
+        )
+    }
+
+    /// Closes the currently open container element using a compiled `term_id`.
+    #[inline]
+    fn end_element_term(&mut self, _term_id: u32, expected_name: &QName) -> DFDLResult<()> {
+        self.sink_end_element(expected_name)
+    }
+
+    /// Appends a simple value element using a compiled `term_id` so schema-bound arenas keep
+    /// `schema_uid` intact and skip `QName` cloning/interning.
+    #[inline]
+    fn push_simple_value_term(
+        &mut self,
+        _term_id: u32,
+        name: &QName,
+        value: DfdlValue,
+        is_hidden: bool,
+        location: Option<(usize, usize)>,
+    ) -> DFDLResult<()> {
+        self.push_simple_value_with_location(name.clone(), value, is_hidden, location)
+    }
+
     /// Pushes a streaming [`InfosetEvent`] tagged with hidden-group origin (§14.5).
     fn push_event_with_hidden(&mut self, event: InfosetEvent, is_hidden: bool) -> DFDLResult<()>;
 
@@ -325,6 +365,24 @@ pub trait ParseInfosetSink: InfosetEventSink {
     /// Returns the underlying [`InfosetBuilder`] when backed by a full tree (for XPath / stopValue).
     #[inline]
     fn as_tree_builder(&self) -> Option<&InfosetBuilder> {
+        None
+    }
+
+    /// Returns the underlying [`InfosetArena`] when backed by a flat arena.
+    #[inline]
+    fn as_arena(&self) -> Option<&InfosetArena> {
+        None
+    }
+
+    /// Returns a mutable reference to the underlying [`InfosetArena`] when backed by a flat arena.
+    #[inline]
+    fn as_arena_mut(&mut self) -> Option<&mut InfosetArena> {
+        None
+    }
+
+    /// Returns a unified zero-copy [`InfosetNodeRef`] to the most recently appended child element.
+    #[inline]
+    fn last_child_node_ref(&self) -> Option<InfosetNodeRef<'_>> {
         None
     }
 }
@@ -439,6 +497,11 @@ impl ParseInfosetSink for InfosetBuilder {
     fn as_tree_builder(&self) -> Option<&InfosetBuilder> {
         Some(self)
     }
+
+    #[inline]
+    fn last_child_node_ref(&self) -> Option<InfosetNodeRef<'_>> {
+        self.last_child_element().map(InfosetNodeRef::Tree)
+    }
 }
 
 impl ParseInfosetSink for InfosetArena {
@@ -456,6 +519,55 @@ impl ParseInfosetSink for InfosetArena {
     fn sink_rollback(&mut self, cp: SinkCheckpoint) {
         if let SinkCheckpoint::Arena(inner) = cp {
             self.rollback(inner);
+        }
+    }
+
+    #[inline]
+    fn start_element_term(
+        &mut self,
+        term_id: u32,
+        name: &QName,
+        is_nil: bool,
+        is_hidden: bool,
+    ) -> DFDLResult<()> {
+        let name_id = crate::infoset::ArenaNameId(term_id);
+        if self.schema_uid() != 0 && self.name(name_id).is_some() {
+            self.start_element_id(name_id, is_hidden, is_nil.then_some(true))?;
+            Ok(())
+        } else {
+            self.start_element(name.clone(), is_hidden, is_nil.then_some(true))?;
+            Ok(())
+        }
+    }
+
+    #[inline]
+    fn end_element_term(&mut self, term_id: u32, expected_name: &QName) -> DFDLResult<()> {
+        let name_id = crate::infoset::ArenaNameId(term_id);
+        if self.schema_uid() != 0 && self.name(name_id).is_some() {
+            self.end_element_id(name_id)?;
+            Ok(())
+        } else {
+            self.end_element(expected_name)?;
+            Ok(())
+        }
+    }
+
+    #[inline]
+    fn push_simple_value_term(
+        &mut self,
+        term_id: u32,
+        name: &QName,
+        value: DfdlValue,
+        is_hidden: bool,
+        location: Option<(usize, usize)>,
+    ) -> DFDLResult<()> {
+        let name_id = crate::infoset::ArenaNameId(term_id);
+        if self.schema_uid() != 0 && self.name(name_id).is_some() {
+            self.push_simple_value_id(name_id, &value, is_hidden, location)?;
+            Ok(())
+        } else {
+            self.push_simple_value(name.clone(), &value, is_hidden, location)?;
+            Ok(())
         }
     }
 
@@ -564,6 +676,7 @@ impl ParseInfosetSink for InfosetArena {
             let prev_count = if i > 0 {
                 stack.get(i.saturating_sub(1)).map_or(0, |&pid| {
                     self.children(pid)
+                        .take_while(|&(cid, _)| cid != nid)
                         .filter(|(_, c)| {
                             self.node_name(c).is_some_and(|cq| {
                                 cq.local_name == name.local_name && cq.namespace == name.namespace
@@ -618,6 +731,22 @@ impl ParseInfosetSink for InfosetArena {
             }
         }
         Ok(path)
+    }
+
+    #[inline]
+    fn as_arena(&self) -> Option<&InfosetArena> {
+        Some(self)
+    }
+
+    #[inline]
+    fn as_arena_mut(&mut self) -> Option<&mut InfosetArena> {
+        Some(self)
+    }
+
+    #[inline]
+    fn last_child_node_ref(&self) -> Option<InfosetNodeRef<'_>> {
+        self.last_child_id()
+            .map(|id| InfosetNodeRef::Arena { arena: self, id })
     }
 }
 
@@ -953,6 +1082,76 @@ mod tests {
                 .map(|e| e.kind),
             Some(dfdl_types::error::DFDLErrorKind::ImplementationLimit)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_arena_try_current_path_matches_builder_for_open_array_items() -> DFDLResult<()> {
+        let q_root = QName::local("root");
+        let q_item = QName::local("item");
+        let q_child = QName::local("child");
+        let mut tree = InfosetBuilder::new();
+        let mut arena = InfosetArena::new();
+
+        tree.push_event_with_hidden(
+            InfosetEvent::StartElement {
+                name: q_root.clone(),
+                is_nil: false,
+            },
+            false,
+        )?;
+        arena.push_event_with_hidden(
+            InfosetEvent::StartElement {
+                name: q_root.clone(),
+                is_nil: false,
+            },
+            false,
+        )?;
+        assert_eq!(
+            ParseInfosetSink::try_current_path(&tree)?,
+            ParseInfosetSink::try_current_path(&arena)?
+        );
+
+        for expected_idx in [None, Some(2usize), Some(3usize)] {
+            tree.push_event_with_hidden(
+                InfosetEvent::StartElement {
+                    name: q_item.clone(),
+                    is_nil: false,
+                },
+                false,
+            )?;
+            arena.push_event_with_hidden(
+                InfosetEvent::StartElement {
+                    name: q_item.clone(),
+                    is_nil: false,
+                },
+                false,
+            )?;
+            let tp = ParseInfosetSink::try_current_path(&tree)?;
+            let ap = ParseInfosetSink::try_current_path(&arena)?;
+            assert_eq!(tp, ap);
+            assert_eq!(
+                ap.last_step().and_then(|s| s.index_predicate),
+                expected_idx,
+                "open array occurrence predicate mismatch"
+            );
+
+            tree.push_simple_value_with_location(q_child.clone(), DfdlValue::Int(1), false, None)?;
+            arena.push_simple_value_with_location(
+                q_child.clone(),
+                DfdlValue::Int(1),
+                false,
+                None,
+            )?;
+            assert_eq!(
+                ParseInfosetSink::try_current_path_for_element(&tree, Some("child"))?,
+                ParseInfosetSink::try_current_path_for_element(&arena, Some("child"))?
+            );
+            tree.sink_end_element(&q_item)?;
+            arena.sink_end_element(&q_item)?;
+        }
+        tree.sink_end_element(&q_root)?;
+        arena.sink_end_element(&q_root)?;
         Ok(())
     }
 }

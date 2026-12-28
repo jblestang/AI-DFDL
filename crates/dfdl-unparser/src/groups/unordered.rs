@@ -125,7 +125,7 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
-use dfdl_core::infoset::tree::{InfosetElement, InfosetNode};
+use dfdl_core::infoset::tree::InfosetElement;
 use dfdl_sir::semantic::{DelimiterKind, EffectFlags};
 use dfdl_sir::types::{OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy};
 
@@ -288,8 +288,10 @@ impl<'a> UnparserEngine<'a> {
         // Clone counts so simulated child consumption informs missing-occurrence synthesis below.
         let mut sim_counts = counts.to_vec();
         // Phase 1: Scan remaining unconsumed children in infoset document order.
-        for c_node in parent_elem.children.get(self.child_cursor..).unwrap_or(&[]) {
-            let InfosetNode::Element(ref c_elem) = c_node;
+        for c_elem in self.children_from(parent_elem, self.child_cursor) {
+            let Some(c_name) = c_elem.name() else {
+                break;
+            };
             // Match child QName against visible element members of this unordered sequence.
             // Uses the same visibility and `(namespace, local_name)` matching rules as Phase 1
             // of `unparse_unordered_sequence_members_with_counts` so lookahead stops at the exact
@@ -303,11 +305,11 @@ impl<'a> UnparserEngine<'a> {
                     return false;
                 }
                 // Require matching optional namespace URI and exact local name.
-                match (&m_term.name.namespace, &c_elem.name.namespace) {
+                match (&m_term.name.namespace, &c_name.namespace) {
                     (Some(m_ns), Some(c_ns)) => {
-                        m_ns == c_ns && m_term.name.local_name == c_elem.name.local_name
+                        m_ns == c_ns && m_term.name.local_name == c_name.local_name
                     }
-                    (None, None) => m_term.name.local_name == c_elem.name.local_name,
+                    (None, None) => m_term.name.local_name == c_name.local_name,
                     _ => false,
                 }
             });
@@ -536,11 +538,11 @@ impl<'a> UnparserEngine<'a> {
         let out_segs: &mut Vec<suspensions::DeferredSegment> = state.out_segs;
         let sep_is_dyn = state.sep_is_dyn;
         {
-            // Walk contiguous children in `parent_elem.children[self.child_cursor..]`.
-            // Note `InfosetNode` currently only has the `Element` variant, matched irrefutably here.
-            while let Some(InfosetNode::Element(ref child_elem)) =
-                parent_elem.children.get(self.child_cursor)
-            {
+            // Walk contiguous children in `parent_elem` from `self.child_cursor`.
+            while let Some(child_elem) = self.child_at(parent_elem, self.child_cursor) {
+                let Some(child_name) = child_elem.name() else {
+                    break;
+                };
                 // Match the next infoset element by QName against visible element members.
                 let matched = seq.members.iter().enumerate().find(|&(_, m)| {
                     let Some(m_term) = self.core.schema.semantic_term(m.member_id) else {
@@ -552,11 +554,11 @@ impl<'a> UnparserEngine<'a> {
                         return false;
                     }
                     // Compare optional namespace URI and exact local name (namespace mismatch -> false).
-                    match (&m_term.name.namespace, &child_elem.name.namespace) {
+                    match (&m_term.name.namespace, &child_name.namespace) {
                         (Some(m_ns), Some(c_ns)) => {
-                            m_ns == c_ns && m_term.name.local_name == child_elem.name.local_name
+                            m_ns == c_ns && m_term.name.local_name == child_name.local_name
                         }
-                        (None, None) => m_term.name.local_name == child_elem.name.local_name,
+                        (None, None) => m_term.name.local_name == child_name.local_name,
                         _ => false,
                     }
                 });
@@ -635,9 +637,9 @@ impl<'a> UnparserEngine<'a> {
                                         // Replay starts directly with the element rather than a leading or postfix separator.
                                         write_leading_prefix_infix: false,
                                         write_only_postfix: false,
-                                        // Preserve 1-based array index and cloned child element for deferred evaluation.
+                                        // Preserve 1-based array index and owned child element for deferred evaluation.
                                         occurs_index: occ_idx,
-                                        child_elem: Some(child_elem.clone()),
+                                        child_elem: Some(child_elem.to_owned_element()?),
                                         // `child_cursor` already points past this child so tail capture resumes at the next sibling.
                                         parent_child_cursor: self.child_cursor,
                                         leading_postfix_has_subsequent: has_subseq,
@@ -729,9 +731,9 @@ impl<'a> UnparserEngine<'a> {
                                         pre_sep_cp: Some(pre_sep_cp),
                                         write_leading_prefix_infix: false,
                                         write_only_postfix: false,
-                                        // Preserve 1-based array index and cloned element so replay re-runs side effects.
+                                        // Preserve 1-based array index and owned element so replay re-runs side effects.
                                         occurs_index: occ_idx,
-                                        child_elem: Some(child_elem.clone()),
+                                        child_elem: Some(child_elem.to_owned_element()?),
                                         // `child_cursor` already points past this child for subsequent tail capture.
                                         parent_child_cursor: self.child_cursor,
                                         leading_postfix_has_subsequent: has_subseq,
@@ -856,9 +858,9 @@ impl<'a> UnparserEngine<'a> {
                                     pre_sep_cp: Some(pre_sep_cp),
                                     write_leading_prefix_infix: false,
                                     write_only_postfix: false,
-                                    // Preserve 1-based array index and cloned child element for deferred replay.
+                                    // Preserve 1-based array index and owned child element for deferred replay.
                                     occurs_index: occ_idx,
-                                    child_elem: Some(child_elem.clone()),
+                                    child_elem: Some(child_elem.to_owned_element()?),
                                     // Cursor already points to the next child after this suspended element.
                                     parent_child_cursor: self.child_cursor,
                                     leading_postfix_has_subsequent: has_subseq,
@@ -1291,7 +1293,11 @@ impl<'a> UnparserEngine<'a> {
                                 self.core.current_occurs_index = oi;
                                 self.core.in_array_context = true;
                             }
-                            let m_res = self.unparse_element_with_index(member_id, &dummy, occ_idx);
+                            let m_res = self.unparse_element_with_index(
+                                member_id,
+                                dfdl_core::infoset::InfosetNodeRef::Tree(&dummy),
+                                occ_idx,
+                            );
                             // Restore enclosing array context immediately after unparse completes or fails.
                             self.core.current_occurs_index = prev_idx;
                             self.core.in_array_context = prev_arr;

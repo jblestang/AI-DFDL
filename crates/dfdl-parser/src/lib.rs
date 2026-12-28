@@ -1945,6 +1945,8 @@ impl<'a> ParserEngine<'a> {
                 .with_truncate_datetime_to_millis(self.options.truncate_datetime_to_millis);
         if let Some(tree_builder) = builder.as_tree_builder() {
             ctx = ctx.with_builder(tree_builder);
+        } else if let Some(arena) = builder.as_arena() {
+            ctx = ctx.with_arena(arena);
         }
         if let Some(tid) = eff_term_id {
             ctx = ctx.with_current_term(tid);

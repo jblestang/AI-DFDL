@@ -596,6 +596,20 @@ impl<'a> ParserEngine<'a> {
                     .ok()
                     .flatten()
                     .map(|n| alloc::format!("{n}"))
+                } else if let Some(arena) = builder.as_arena() {
+                    let view = dfdl_core::kernel::state::InfosetArenaView::with_bindings(
+                        arena,
+                        &binding,
+                        self.core.current_occurs_index,
+                        self.reader.position().0,
+                    );
+                    dfdl_core::kernel::state::read_dispatch_int_key(
+                        &view,
+                        dfdl_core::kernel::state::ValueSlotId(0),
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|n| alloc::format!("{n}"))
                 } else {
                     None
                 }

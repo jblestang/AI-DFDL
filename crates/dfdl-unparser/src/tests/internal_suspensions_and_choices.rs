@@ -3420,12 +3420,24 @@ fn test_aud16_skip_hidden_seq_sibling_cap_and_global_replay_budget() {
     let mut visited = Vec::new();
     // Hidden sequence must consume zero children even though its child shares name "h".
     assert_eq!(
-        eng.skip_term_children_visited_capped(hidden_seq, &parent, 0, None, &mut visited),
+        eng.skip_term_children_visited_capped(
+            hidden_seq,
+            InfosetNodeRef::Tree(&parent),
+            0,
+            None,
+            &mut visited
+        ),
         0
     );
     // Visible `vis_a` with `max_occurs=3` capped by `sibling_name_cap=Some(1)` consumes only 1 child.
     assert_eq!(
-        eng.skip_term_children_visited_capped(vis_a, &parent, 0, Some(1), &mut visited),
+        eng.skip_term_children_visited_capped(
+            vis_a,
+            InfosetNodeRef::Tree(&parent),
+            0,
+            Some(1),
+            &mut visited
+        ),
         1
     );
 }

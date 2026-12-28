@@ -243,18 +243,9 @@ impl<'a> ParserEngine<'a> {
                 .extended_framing(self.core.schema)
                 .and_then(|fe| fe.occurs_stop_value_plan.as_deref())
             {
-                if builder
-                    .as_tree_builder()
-                    .and_then(|b| b.last_child_element())
-                    .is_some_and(|last| {
-                        crate::element::stop_value_matches(
-                            stop_plan,
-                            last,
-                            term.simple_type(),
-                            term,
-                        )
-                    })
-                {
+                if builder.last_child_node_ref().is_some_and(|last| {
+                    crate::element::stop_value_matches(stop_plan, last, term.simple_type(), term)
+                }) {
                     *matched_stop_value = true;
                     return Ok(());
                 }

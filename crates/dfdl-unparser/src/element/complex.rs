@@ -7,7 +7,7 @@
 extern crate alloc;
 
 use dfdl_core::error::{DFDLError, DFDLResult};
-use dfdl_core::infoset::tree::{InfosetElement, InfosetNode};
+use dfdl_core::infoset::InfosetNodeRef;
 use dfdl_core::io::VecByteSink;
 use dfdl_sir::semantic::SemanticTerm;
 use dfdl_sir::types::{LengthKind, LengthUnits, NodeId, Utf16Width};
@@ -32,7 +32,7 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         child_id: NodeId,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
     ) -> DFDLResult<()> {
         let next_depth = self.control.current_nesting_depth.saturating_add(1);
         if !self.core.limits.check_nesting(next_depth) {
@@ -52,7 +52,7 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         child_id: NodeId,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
     ) -> DFDLResult<()> {
         let eff_len_kind = self.eff_length_kind(term);
         let eff_enc_for_len = *self.eff_encoding_ref(term);
@@ -77,7 +77,7 @@ impl<'a> UnparserEngine<'a> {
                 sub.child_cursor = 0;
                 let body_res = (|| {
                     sub.unparse_term(child_id, elem)?;
-                    Self::ensure_all_children_consumed(elem, sub.child_cursor)
+                    sub.ensure_all_children_consumed(elem, sub.child_cursor)
                 })();
                 sub.child_cursor = prev_cursor;
                 sub.active_delimiters = prev_delims;
@@ -124,14 +124,14 @@ impl<'a> UnparserEngine<'a> {
             self.active_delimiters = d;
         }
         term_res?;
-        Self::ensure_all_children_consumed(elem, inner_cursor)?;
+        self.ensure_all_children_consumed(elem, inner_cursor)?;
 
         if let Some(target_bits) = explicit_bits {
             let consumed_bits = self.writer.position().0.saturating_sub(content_start_bit);
             if consumed_bits > target_bits {
                 let msg = alloc::format!(
                     "Unparse Error: Complex element '{}' content length ({} bits) exceeds explicit length ({} bits)",
-                    elem.name.local_name, consumed_bits, target_bits
+                    elem.name().map_or("", |n| n.local_name.as_str()), consumed_bits, target_bits
                 );
                 return Err(DFDLError::unparse(
                     dfdl_core::UnparseKind::ValueOutOfRange,
@@ -155,7 +155,7 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         child_id: NodeId,
-        elem: &InfosetElement,
+        elem: InfosetNodeRef<'_>,
         eff_enc_for_len: dfdl_core::encoding::EncodingKind,
     ) -> DFDLResult<()> {
         let target_chars_opt = self.resolve_explicit_length(term)?;
@@ -197,7 +197,7 @@ impl<'a> UnparserEngine<'a> {
             rollback_vmap(self, outcome.vmap);
             return Err(err);
         }
-        if let Err(err) = Self::ensure_all_children_consumed(elem, inner_cursor) {
+        if let Err(err) = self.ensure_all_children_consumed(elem, inner_cursor) {
             rollback_vmap(self, outcome.vmap);
             return Err(err);
         }
@@ -229,7 +229,7 @@ impl<'a> UnparserEngine<'a> {
                 rollback_vmap(self, outcome.vmap);
                 let msg = alloc::format!(
                     "Unparse Error: Complex element '{}' content length ({} characters) exceeds explicit length ({} characters)",
-                    elem.name.local_name, emitted_chars, target_chars
+                    elem.name().map_or("", |n| n.local_name.as_str()), emitted_chars, target_chars
                 );
                 return Err(DFDLError::unparse(
                     dfdl_core::UnparseKind::ValueOutOfRange,
@@ -293,12 +293,18 @@ impl<'a> UnparserEngine<'a> {
     }
 
     /// Rejects extra infoset children not consumed by a complex element's model group.
-    fn ensure_all_children_consumed(elem: &InfosetElement, inner_cursor: usize) -> DFDLResult<()> {
-        if let Some(unconsumed) = elem.children.get(inner_cursor) {
-            let unconsumed_name = match unconsumed {
-                InfosetNode::Element(e) => e.name.clark_notation(),
-            };
-            let elem_name = elem.name.clark_notation();
+    fn ensure_all_children_consumed(
+        &self,
+        elem: InfosetNodeRef<'_>,
+        inner_cursor: usize,
+    ) -> DFDLResult<()> {
+        if let Some(unconsumed) = self.child_at(elem, inner_cursor) {
+            let unconsumed_name = unconsumed
+                .name()
+                .map_or_else(alloc::string::String::new, |q| q.clark_notation());
+            let elem_name = elem
+                .name()
+                .map_or_else(alloc::string::String::new, |q| q.clark_notation());
             let msg = alloc::format!(
                 "Unparse Error: expected element end for '{}', but received element start '{}'",
                 elem_name,

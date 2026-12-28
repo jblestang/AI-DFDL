@@ -1612,7 +1612,7 @@ fn test_wave_pu20_domain3_unparser() {
             ElementState::Value(DfdlValue::String(String::new())),
         );
         // Act & Assert: `"<>"` produces non-empty physical representation, so emptiness check is false.
-        assert!(!eng.is_empty_infoset_element(&empty_el, root));
+        assert!(!eng.is_empty_infoset_element(InfosetNodeRef::Tree(&empty_el), root));
     }
 }
 
@@ -1805,12 +1805,12 @@ fn test_is_empty_infoset_element_nilled_whitebox() {
         let nil_el = |name: &str| InfosetElement::simple(QName::local(name), ElementState::Nil);
         // Act & Assert: fixed-pad and binary-nil are non-empty; `%WSP*;` and `%ES;` logical nil are empty.
         // `pad` emits `"___"` (3 bytes) -> not empty.
-        assert!(!eng.is_empty_infoset_element(&nil_el("pad"), e_pad));
+        assert!(!eng.is_empty_infoset_element(InfosetNodeRef::Tree(&nil_el("pad")), e_pad));
         // `bin` emits 4 zero bytes (`0x00000000`) -> not empty.
-        assert!(!eng.is_empty_infoset_element(&nil_el("bin"), e_bin));
+        assert!(!eng.is_empty_infoset_element(InfosetNodeRef::Tree(&nil_el("bin")), e_bin));
         // `wsp` canonicalizes `%WSP*;` to `""` (0 bytes) -> empty.
-        assert!(eng.is_empty_infoset_element(&nil_el("wsp"), e_wsp));
+        assert!(eng.is_empty_infoset_element(InfosetNodeRef::Tree(&nil_el("wsp")), e_wsp));
         // `hx` unparses `%ES;` `LogicalValue` to 0 bytes -> empty.
-        assert!(eng.is_empty_infoset_element(&nil_el("hx"), e_hex));
+        assert!(eng.is_empty_infoset_element(InfosetNodeRef::Tree(&nil_el("hx")), e_hex));
     }
 }

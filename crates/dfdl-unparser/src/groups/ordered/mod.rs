@@ -112,7 +112,6 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use dfdl_core::error::DFDLResult;
-use dfdl_core::infoset::tree::InfosetElement;
 use dfdl_sir::semantic::{
     DelimiterKind, EffectFlags, OccurrencePlan, SemanticTerm, SequenceMemberPlan, SequencePlan,
 };
@@ -572,7 +571,7 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         term: &SemanticTerm,
         seq: &SequencePlan,
-        parent_elem: &InfosetElement,
+        parent_elem: dfdl_core::infoset::InfosetNodeRef<'_>,
     ) -> DFDLResult<()> {
         // Attempt the fused Phase B fixed-binary fast path before paying delimiter-scope setup.
         if !self.core.fused_telemetry.force_general_exec && seq.fixed_binary.is_some() {

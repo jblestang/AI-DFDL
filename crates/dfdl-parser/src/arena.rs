@@ -3,10 +3,9 @@
 //! # Architecture Role
 //!
 //! All DFDL 1.0 runtime parsing semantics live in **one** general engine ([`ParserEngine`]).
-//! Expression-free schemas stream directly into `arena` through `ParseInfosetSink` (`ArenaSink`,
-//! zero `InfosetDocument` allocation). Schemas requiring XPath expressions or
-//! `dfdl:occursStopValue` parse via `InfosetBuilder` and ingest the resulting document into
-//! `arena`.
+//! Every schema streams directly into `arena` through `ParseInfosetSink` (`ArenaSink`, zero
+//! `InfosetDocument` allocation), resolving XPath expressions, assertions, `occursStopValue`,
+//! and length queries directly against `InfosetArena` via `InfosetNodeRef`.
 //!
 //! # Normative References
 //!
@@ -53,32 +52,33 @@ pub fn parse_into_arena_with_reference_year<B: ByteSource, S: AsRef<SemanticSche
 }
 
 impl<'a> ParserEngine<'a> {
-    /// Parses the entire input stream into a reusable [`InfosetArena`], returning validation
-    /// diagnostics.
+    /// Parses the entire input stream directly into a reusable [`InfosetArena`], returning
+    /// validation diagnostics.
     ///
-    /// Streams directly into `self.parse_into_sink(arena)` (`ArenaSink`, zero `InfosetDocument`
-    /// allocation) for expression-free schemas, or uses `parse_document_with_diagnostics` +
-    /// `ingest_document` for schemas requiring XPath expressions or `dfdl:occursStopValue`.
+    /// Streams **every** schema directly through [`dfdl_core::infoset::ParseInfosetSink`] (`ArenaSink`, zero
+    /// `InfosetDocument` allocation), binding dense schema `QName` slots once per schema.
     pub fn parse_into_arena(&mut self, arena: &mut InfosetArena) -> DFDLResult<Vec<DFDLError>> {
         arena.reset();
         self.core.diagnostics.errors.clear();
         self.core.diagnostics.errors_dropped = 0;
 
-        if !super::schema_needs_tree_builder_for_sink(self.core.schema) {
-            let saved_arena_limits = arena.limits();
-            if self.core.limits.max_infoset_nodes < saved_arena_limits.max_infoset_nodes {
-                let mut eff_limits = saved_arena_limits;
-                eff_limits.max_infoset_nodes = self.core.limits.max_infoset_nodes;
-                arena.set_limits(eff_limits);
-            }
-            let res = self.parse_into_sink(arena);
-            arena.set_limits(saved_arena_limits);
-            return res;
+        if self.core.schema.schema_uid() != 0 {
+            arena.bind_schema_names(
+                self.core.schema.schema_uid(),
+                self.core.schema.term_slot_count(),
+                |i| self.core.schema.term_qname(i),
+            )?;
         }
 
-        let (doc, errs) = self.parse_document_with_diagnostics()?;
-        arena.ingest_document(&doc)?;
-        Ok(errs)
+        let saved_arena_limits = arena.limits();
+        if self.core.limits.max_infoset_nodes < saved_arena_limits.max_infoset_nodes {
+            let mut eff_limits = saved_arena_limits;
+            eff_limits.max_infoset_nodes = self.core.limits.max_infoset_nodes;
+            arena.set_limits(eff_limits);
+        }
+        let res = self.parse_into_sink(arena);
+        arena.set_limits(saved_arena_limits);
+        res
     }
 
     /// Parses into a reusable [`InfosetArena`] and promotes the first validation diagnostic
@@ -541,5 +541,194 @@ mod tests {
             .unwrap();
         let doc = arena.to_document().unwrap();
         assert_eq!(doc.total_nodes, 1);
+    }
+
+    #[test]
+    fn test_direct_arena_parse_xpath_assert_stop_value_and_length_parity() {
+        use dfdl_sir::common::CompiledAssert;
+        use dfdl_sir::types::{DfdlPropExpr, FailureType, TestKind};
+
+        // Schema:
+        // <root>
+        //   <count u8/>
+        //   <item u8 occursCountKind="expression" occursCount="{ ../count }">
+        //     <assert test="{ . gt 0 }" message="{ fn:concat('bad:', ., '/n=', ../count) }"/>
+        //   </item>
+        //   <tail u8 occursCountKind="stopValue" occursStopValue="255"/>
+        //   <itemLen u8 inputValueCalc="{ dfdl:valueLength(../item[1], 'bytes') }"/>
+        //   <payloadLen u8 inputValueCalc="{ dfdl:contentLength(../count, 'bytes') }"/>
+        // </root>
+        let mut sb = SchemaBuilder::new();
+        let base = bin_props();
+
+        let count_el = sb
+            .add_term_with_props(
+                QName::local("count"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("count"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                base.clone(),
+            )
+            .unwrap();
+
+        let mut item_props = base.clone();
+        item_props.occurs_count_kind = OccursCountKind::Expression;
+        item_props.occurs_count_prop =
+            Some(DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+                raw: alloc::string::String::from("{ ../count }"),
+                ast: dfdl_core::expr::parse_expr("../count").unwrap(),
+            })));
+        item_props.asserts.push(CompiledAssert {
+            test_kind: TestKind::Expression,
+            test_expr: alloc::string::String::from("{ . gt 0 }"),
+            test_ast: Some(dfdl_core::expr::parse_expr(". gt 0").unwrap()),
+            compiled_regex: None,
+            message: Some(alloc::string::String::from(
+                "{ fn:concat('bad:', ., '/n=', ../count) }",
+            )),
+            failure_type: FailureType::ProcessingError,
+        });
+        let item_el = sb
+            .add_term_with_props(
+                QName::local("item"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("item"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 0,
+                    max_occurs: Some(8),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                item_props,
+            )
+            .unwrap();
+
+        let mut tail_props = base.clone();
+        tail_props.occurs_count_kind = OccursCountKind::StopValue;
+        tail_props.ext_mut().occurs_stop_value = Some(alloc::string::String::from("255"));
+        let tail_el = sb
+            .add_term_with_props(
+                QName::local("tail"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("tail"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 0,
+                    max_occurs: Some(8),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                tail_props,
+            )
+            .unwrap();
+
+        let mut item_len_props = base.clone();
+        item_len_props.input_value_calc_prop =
+            Some(DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+                raw: alloc::string::String::from("{ dfdl:valueLength(../item[1], 'bytes') }"),
+                ast: dfdl_core::expr::parse_expr("dfdl:valueLength(../item[1], 'bytes')").unwrap(),
+            })));
+        let item_len_el = sb
+            .add_term_with_props(
+                QName::local("itemLen"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("itemLen"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                item_len_props,
+            )
+            .unwrap();
+
+        let mut payload_len_props = base.clone();
+        payload_len_props.input_value_calc_prop =
+            Some(DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+                raw: alloc::string::String::from("{ dfdl:contentLength(../count, 'bytes') }"),
+                ast: dfdl_core::expr::parse_expr("dfdl:contentLength(../count, 'bytes')").unwrap(),
+            })));
+        let payload_len_el = sb
+            .add_term_with_props(
+                QName::local("payloadLen"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("payloadLen"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                payload_len_props,
+            )
+            .unwrap();
+
+        let seq = sb
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![count_el, item_el, tail_el, item_len_el, payload_len_el],
+                }),
+                base.clone(),
+            )
+            .unwrap();
+        let root = sb
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                base,
+            )
+            .unwrap();
+        sb.set_root(root);
+        let schema = sb.build_semantic().unwrap();
+
+        let ok_bytes: [u8; 6] = [2, 10, 20, 7, 8, 255];
+        let mut r_tree = BitReader::new(
+            SliceByteSource::new(&ok_bytes),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc_tree = crate::parse_document(&schema, &mut r_tree).unwrap();
+
+        let mut arena = InfosetArena::new();
+        let mut r_arena = BitReader::new(
+            SliceByteSource::new(&ok_bytes),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        crate::parse_into_arena(&schema, &mut r_arena, &mut arena).unwrap();
+        assert_ne!(schema.schema_uid(), 0);
+        assert_eq!(
+            arena.schema_uid(),
+            schema.schema_uid(),
+            "P0: parse_into_arena must preserve schema_uid binding across complex/array elements"
+        );
+        assert_eq!(arena.to_document().unwrap(), doc_tree);
+
+        // Verify assert failure message resolves `.` and `../count` directly against `InfosetArena`.
+        let bad_bytes: [u8; 4] = [2, 10, 0, 255];
+        let mut r_bad = BitReader::new(
+            SliceByteSource::new(&bad_bytes),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let err = crate::parse_into_arena(&schema, &mut r_bad, &mut arena).unwrap_err();
+        assert!(
+            err.message.as_str().contains("bad:0/n=2"),
+            "unexpected assert error: {}",
+            err.message
+        );
     }
 }

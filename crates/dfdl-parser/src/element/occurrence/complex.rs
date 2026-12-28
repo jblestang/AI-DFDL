@@ -70,7 +70,6 @@ use alloc::vec::Vec;
 use super::OccurrenceFrameState;
 use crate::ParserEngine;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use dfdl_core::infoset::events::InfosetEvent;
 use dfdl_core::infoset::ParseInfosetSink;
 use dfdl_core::util::try_push;
 use dfdl_sir::semantic::SemanticTerm;
@@ -416,13 +415,7 @@ impl<'a> ParserEngine<'a> {
                 // expressions evaluated inside children see the element on the infoset stack.
                 // `is_nil` is always `false` here because nil occurrences are handled earlier,
                 // and `state.is_hidden` suppresses emission when inside a hidden group ref.
-                builder.push_event_with_hidden(
-                    InfosetEvent::StartElement {
-                        name: term.name.clone(),
-                        is_nil: false,
-                    },
-                    state.is_hidden,
-                )?;
+                builder.start_element_term(term.id.0, &term.name, false, state.is_hidden)?;
                 // Mark the complex element open so caller cleanup closes it if a child errors.
                 state.complex_elem_open = true;
                 // For unbounded complex elements (`expected_bits.is_none()`), evaluate any dynamic
@@ -619,7 +612,7 @@ impl<'a> ParserEngine<'a> {
                     }
                     // Close the infoset element and record its bit span `(start_bit, bit_len)`
                     // so subsequent `dfdl:contentLength` / `dfdl:valueLength` calls resolve it.
-                    builder.sink_end_element(&term.name)?;
+                    builder.end_element_term(term.id.0, &term.name)?;
                     state.complex_elem_open = false;
                     let end_bit = self.reader.position().0;
                     builder.set_last_element_location(start_bit, end_bit.saturating_sub(start_bit));

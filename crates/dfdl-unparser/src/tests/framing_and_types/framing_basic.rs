@@ -330,7 +330,9 @@ fn test_unparse_lsbf_little_endian_float() {
         dfdl_core::types::QName::local("f"),
         ElementState::Value(DfdlValue::Float(1.25)),
     );
-    unparser.unparse_element(root_id, &elem_info).unwrap();
+    unparser
+        .unparse_element(root_id, InfosetNodeRef::Tree(&elem_info))
+        .unwrap();
     // Flush ensures any buffered byte state is committed to the VecByteSink.
     writer.flush().unwrap();
 
@@ -464,7 +466,9 @@ fn test_hidden_group_unparse_preserves_infoset_elements() {
         )));
 
     // Act: unparse root; hidden <a> must synthesize "1" while leaving the single infoset <a> for regular_id.
-    unparser.unparse_element(root_id, &root_info).unwrap();
+    unparser
+        .unparse_element(root_id, InfosetNodeRef::Tree(&root_info))
+        .unwrap();
     // Flush writer before inspecting underlying bytes.
     writer.flush().unwrap();
 
@@ -739,7 +743,9 @@ fn test_unparse_bcd_and_ibm4690_error_branches() {
         dfdl_core::types::QName::local("val"),
         ElementState::Value(DfdlValue::Int(-42)),
     );
-    let err = unparser.unparse_element(root_id, &neg_info).unwrap_err();
+    let err = unparser
+        .unparse_element(root_id, InfosetNodeRef::Tree(&neg_info))
+        .unwrap_err();
     assert!(err
         .message
         .as_str()
@@ -788,7 +794,9 @@ fn test_unparse_bcd_and_ibm4690_error_branches() {
         dfdl_core::types::QName::local("ibm"),
         ElementState::Value(DfdlValue::Boolean(true)),
     );
-    assert!(unparser2.unparse_element(root_id2, &bool_info).is_ok());
+    assert!(unparser2
+        .unparse_element(root_id2, InfosetNodeRef::Tree(&bool_info))
+        .is_ok());
     // Flush writer and assert exact 4-byte big-endian `1`.
     writer2.flush().unwrap();
     assert_eq!(writer2.into_sink().into_vec(), [0, 0, 0, 1]);
@@ -854,7 +862,9 @@ fn test_unparse_hex_binary_facet_validation_errors() {
         ElementState::Value(DfdlValue::String(alloc::string::String::from("ABC"))),
     );
     // Verify odd-length lexical input returns an error.
-    let err_odd = unparser.unparse_element(root_id, &odd_info).unwrap_err();
+    let err_odd = unparser
+        .unparse_element(root_id, InfosetNodeRef::Tree(&odd_info))
+        .unwrap_err();
     assert!(err_odd
         .message
         .as_str()
@@ -867,7 +877,7 @@ fn test_unparse_hex_binary_facet_validation_errors() {
     );
     // Verify invalid hex character 'Z' returns an error.
     let err_inv = unparser
-        .unparse_element(root_id, &invalid_info)
+        .unparse_element(root_id, InfosetNodeRef::Tree(&invalid_info))
         .unwrap_err();
     assert!(err_inv.message.as_str().contains("invalid hex digits"));
 }
@@ -1140,7 +1150,7 @@ fn test_unparser_framing_and_occurrence_errors() {
     let mut unparser_direct1 = UnparserEngine::new(&schema_occ, &mut writer_direct1);
     // Pass the container element directly as parent context for `child_id`.
     let err_direct1 = unparser_direct1
-        .unparse_term(child_id, &elem_too_few)
+        .unparse_term(child_id, InfosetNodeRef::Tree(&elem_too_few))
         .unwrap_err();
     assert!(err_direct1
         .message
@@ -1183,7 +1193,7 @@ fn test_unparser_framing_and_occurrence_errors() {
     let mut unparser_direct2 = UnparserEngine::new(&schema_occ, &mut writer_direct2);
     // Direct call bypasses document wrapper and tests `unparse_term`'s occurrence loop directly.
     let err_direct2 = unparser_direct2
-        .unparse_term(child_id, &elem_too_many)
+        .unparse_term(child_id, InfosetNodeRef::Tree(&elem_too_many))
         .unwrap_err();
     assert!(err_direct2
         .message
@@ -1235,7 +1245,9 @@ fn test_unparser_framing_and_occurrence_errors() {
     let mut unparser_skip = UnparserEngine::new(&schema_skip, &mut writer_skip);
     let elem_dummy = InfosetElement::complex(dfdl_core::types::QName::local("s"));
     // Verify non-element sequence framing succeeds with 1-byte leadingSkip.
-    assert!(unparser_skip.unparse_term(skip_seq_id, &elem_dummy).is_ok());
+    assert!(unparser_skip
+        .unparse_term(skip_seq_id, InfosetNodeRef::Tree(&elem_dummy))
+        .is_ok());
 
     // 4. Non-element sequence `bitOrder` change on a non-byte boundary (2 bits written).
     let mut builder_bo_seq = SchemaBuilder::new();
@@ -1269,7 +1281,7 @@ fn test_unparser_framing_and_occurrence_errors() {
     let mut unparser_bo_seq = UnparserEngine::new(&schema_bo_seq, &mut writer_bo_seq);
     // Sequence framing must reject bitOrder change when writer is not byte-aligned.
     let err_bo_seq = unparser_bo_seq
-        .unparse_term(bo_seq_id, &elem_dummy)
+        .unparse_term(bo_seq_id, InfosetNodeRef::Tree(&elem_dummy))
         .unwrap_err();
     assert!(err_bo_seq
         .message
@@ -1302,7 +1314,7 @@ fn test_unparser_framing_and_occurrence_errors() {
     // 6. Missing child Term NodeId (`NodeId(888888)`) in `unparse_term`.
     // Reuse `unparser_skip` and pass a non-existent `NodeId(888888)`.
     let err_miss_child = unparser_skip
-        .unparse_term(NodeId(888888), &elem_dummy)
+        .unparse_term(NodeId(888888), InfosetNodeRef::Tree(&elem_dummy))
         .unwrap_err();
     assert!(err_miss_child
         .message
@@ -1337,7 +1349,9 @@ fn test_unparser_framing_and_occurrence_errors() {
     );
     let mut unparser_sb = UnparserEngine::new(&schema_skip_bits, &mut writer_sb);
     // Unparsing writes 3 fill bits, leaving `BitWriter::position().0` at bit index 3.
-    assert!(unparser_sb.unparse_term(skip_bits_id, &elem_dummy).is_ok());
+    assert!(unparser_sb
+        .unparse_term(skip_bits_id, InfosetNodeRef::Tree(&elem_dummy))
+        .is_ok());
     assert_eq!(writer_sb.position().0, 3);
 
     // 8. `twoByteSwap` layer rejects an odd byte length when `requireLengthInWholeWords = "yes"`.
@@ -1405,7 +1419,7 @@ fn test_unparser_framing_and_occurrence_errors() {
         ));
     // Unparsing a single 1-byte child triggers the odd-byte whole-word layer error.
     let err_swap = unparser_swap
-        .unparse_term(swap_id, &elem_complex)
+        .unparse_term(swap_id, InfosetNodeRef::Tree(&elem_complex))
         .unwrap_err();
     assert!(err_swap
         .message
@@ -1499,7 +1513,9 @@ fn test_unparser_layers_extended() {
     // Minimal complex infoset node matching the layered sequence term name.
     let elem_c = InfosetElement::complex(dfdl_core::types::QName::local("bomb"));
     // Verify the engine propagates the exact layer PE diagnostic message.
-    let err1 = u1.unparse_term(bomb_id, &elem_c).unwrap_err();
+    let err1 = u1
+        .unparse_term(bomb_id, InfosetNodeRef::Tree(&elem_c))
+        .unwrap_err();
     assert!(err1
         .message
         .as_str()
@@ -1525,7 +1541,9 @@ fn test_unparser_layers_extended() {
         Some(DfdlValue::String("RSDE".into())),
     );
     // Verify the engine classifies the fault as a Runtime Schema Definition Error.
-    let err2 = u2.unparse_term(bomb_id, &elem_c).unwrap_err();
+    let err2 = u2
+        .unparse_term(bomb_id, InfosetNodeRef::Tree(&elem_c))
+        .unwrap_err();
     assert!(err2
         .message
         .as_str()
@@ -1563,7 +1581,9 @@ fn test_unparser_layers_extended() {
         Some(DfdlValue::String("##".into())),
     );
     // Unparsing an empty sequence emits only the layer's boundary mark bytes.
-    assert!(u_bm.unparse_term(bm_id, &elem_c).is_ok());
+    assert!(u_bm
+        .unparse_term(bm_id, InfosetNodeRef::Tree(&elem_c))
+        .is_ok());
     // Flush writer before inspecting sink bytes to confirm "##" was emitted.
     w_bm.flush().unwrap();
     assert_eq!(w_bm.into_sink().into_vec(), b"##");
@@ -1600,7 +1620,9 @@ fn test_unparser_layers_extended() {
         Some(DfdlValue::Int(9)),
     );
     // Empty input through gzip produces valid gzip header/trailer without error.
-    assert!(u_gz.unparse_term(gz_id, &elem_c).is_ok());
+    assert!(u_gz
+        .unparse_term(gz_id, InfosetNodeRef::Tree(&elem_c))
+        .is_ok());
 
     // `base64_mime` MIME Base64 encoding layer.
     let mut b_b64 = SchemaBuilder::new();
@@ -1628,7 +1650,9 @@ fn test_unparser_layers_extended() {
     );
     let mut u_b64 = UnparserEngine::new(&schema_b64, &mut w_b64);
     // Empty input yields empty MIME Base64 stream without error.
-    assert!(u_b64.unparse_term(b64_id, &elem_c).is_ok());
+    assert!(u_b64
+        .unparse_term(b64_id, InfosetNodeRef::Tree(&elem_c))
+        .is_ok());
 
     // 4. `stlBombOutLayer` PE and RSDE errors with an explicit standalone schema instance.
     // Re-verifies layer error handling on a fresh `SchemaBuilder` graph.
@@ -1684,7 +1708,9 @@ fn test_unparser_layers_extended() {
         Some(DfdlValue::String("PE".into())),
     );
     // Assert error message preserves the `"Unparse Error: ..."` prefix.
-    let err_b1 = u_b1.unparse_term(bomb_id, &elem_c).unwrap_err();
+    let err_b1 = u_b1
+        .unparse_term(bomb_id, InfosetNodeRef::Tree(&elem_c))
+        .unwrap_err();
     assert!(err_b1
         .message
         .as_str()
@@ -1710,7 +1736,9 @@ fn test_unparser_layers_extended() {
         Some(DfdlValue::String("RSDE".into())),
     );
     // Assert error message preserves the `"Runtime Schema Definition Error: ..."` prefix.
-    let err_b2 = u_b2.unparse_term(bomb_id, &elem_c).unwrap_err();
+    let err_b2 = u_b2
+        .unparse_term(bomb_id, InfosetNodeRef::Tree(&elem_c))
+        .unwrap_err();
     assert!(err_b2
         .message
         .as_str()
@@ -1778,7 +1806,7 @@ fn test_unparser_layers_extended() {
         ByteOrder::BigEndian,
     );
     let mut u_tbs = UnparserEngine::new(&schema_tbs, &mut w_tbs);
-    u_tbs.doc = Some(&doc_tbs);
+    u_tbs.infoset = Some(crate::UnparseInfoset::Document(&doc_tbs));
     // Require whole-word alignment (multiples of 2 bytes) on the swapped layer stream.
     u_tbs.variable_map_mut().define_variable(
         dfdl_core::types::QName::local("requireLengthInWholeWords"),
@@ -1786,7 +1814,12 @@ fn test_unparser_layers_extended() {
         Some(DfdlValue::String("yes".into())),
     );
     // Assert: 1-byte payload fails the 2-byte multiple requirement.
-    let err_tbs = u_tbs.unparse_term(tbs_id, &root_elem_tbs).unwrap_err();
+    let err_tbs = u_tbs
+        .unparse_term(
+            tbs_id,
+            dfdl_core::infoset::InfosetNodeRef::Tree(&root_elem_tbs),
+        )
+        .unwrap_err();
     assert!(err_tbs
         .message
         .as_str()

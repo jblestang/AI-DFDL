@@ -239,16 +239,84 @@ impl SemanticSchema {
                 "Internal SIR invariant error: SchemaCapabilities missing HAS_LENGTH_FN_EXPRS",
             );
         }
-        // Check 4: Non-empty `expr_inventory` or any `occursStopValue` plan requires an
-        // `InfosetBuilder` tree during general sink-based parsing (`NEEDS_INFOSET_TREE`, M01).
-        let needs_tree = !self.expr_inventory.is_empty()
-            || self
-                .extended_framing
-                .iter()
-                .any(|ef| ef.occurs_stop_value_plan.is_some());
+        // Check 4: Parse-time infoset-reading expressions or any `occursStopValue` plan require
+        // an infoset-backed sink (`NEEDS_INFOSET_TREE`, M01). Purely unparse-time `outputValueCalc`
+        // and non-infoset expressions (e.g. `dfdlx:lookAhead`) do not.
+        let needs_tree = self
+            .extended_framing
+            .iter()
+            .any(|ef| ef.occurs_stop_value_plan.is_some())
+            || self.expr_inventory.iter().any(|entry| {
+                entry.origin != crate::semantic::ExprOrigin::OutputValueCalc
+                    && (!entry.parsed
+                        || entry.deps.uses_length_fn
+                        || entry.deps.uses_dynamic_property_fn
+                        || entry.needs_infoset_doc)
+            });
         if needs_tree && !self.capabilities.needs_infoset_tree() {
             return missing(
                 "Internal SIR invariant error: SchemaCapabilities missing NEEDS_INFOSET_TREE",
+            );
+        }
+        // Check 5: Unparse-time expressions/statements require `NEEDS_UNPARSE_PATH` and any
+        // potential reader of an `outputValueCalc` element requires `HAS_OVC_READERS`.
+        let is_parse_only_origin = |origin: crate::semantic::ExprOrigin| {
+            matches!(
+                origin,
+                crate::semantic::ExprOrigin::InputValueCalc
+                    | crate::semantic::ExprOrigin::OccursCount
+                    | crate::semantic::ExprOrigin::Assert(_)
+                    | crate::semantic::ExprOrigin::AssertMessage(_)
+                    | crate::semantic::ExprOrigin::Discriminator
+                    | crate::semantic::ExprOrigin::DiscriminatorMessage
+                    | crate::semantic::ExprOrigin::ChoiceDispatchKey
+            )
+        };
+        let needs_unparse_path = needs_length_fn
+            || self.terms.iter().flatten().any(|t| {
+                t.analysis.local_effects.intersects(
+                    crate::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC
+                        .union(crate::semantic::EffectFlags::HAS_SET_VARIABLE)
+                        .union(crate::semantic::EffectFlags::HAS_NEW_VARIABLE_INSTANCE),
+                )
+            })
+            || self
+                .expr_inventory
+                .iter()
+                .any(|entry| !is_parse_only_origin(entry.origin));
+        if needs_unparse_path && !self.capabilities.needs_unparse_path() {
+            return missing(
+                "Internal SIR invariant error: SchemaCapabilities missing NEEDS_UNPARSE_PATH",
+            );
+        }
+        let ovc_local_names: alloc::vec::Vec<&str> = self
+            .terms
+            .iter()
+            .flatten()
+            .filter(|t| {
+                t.analysis
+                    .local_effects
+                    .contains(crate::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
+            })
+            .map(|t| {
+                let s = t.name.local_name.as_str();
+                s.rsplit(':').next().unwrap_or(s)
+            })
+            .collect();
+        let has_ovc_readers = !ovc_local_names.is_empty()
+            && self.expr_inventory.iter().any(|entry| {
+                if is_parse_only_origin(entry.origin) {
+                    return false;
+                }
+                !entry.parsed
+                    || entry.deps.uses_dynamic_property_fn
+                    || entry.ast.as_ref().is_some_and(|ast| {
+                        super::expr_ast_may_read_any_local_name(ast, &ovc_local_names)
+                    })
+            });
+        if has_ovc_readers && !self.capabilities.has_ovc_readers() {
+            return missing(
+                "Internal SIR invariant error: SchemaCapabilities missing HAS_OVC_READERS",
             );
         }
         Ok(())

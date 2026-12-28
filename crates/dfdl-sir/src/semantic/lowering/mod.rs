@@ -180,6 +180,12 @@ impl SchemaCapabilities {
     /// Schema requires a full `InfosetBuilder` tree during general sink-based parsing
     /// (non-empty `expr_inventory` or at least one `dfdl:occursStopValue` plan).
     pub const NEEDS_INFOSET_TREE: Self = Self(1 << 5);
+    /// Schema evaluates at least one expression or variable statement during unparsing
+    /// that may observe `UnparserEngine::path_stack`.
+    pub const NEEDS_UNPARSE_PATH: Self = Self(1 << 6);
+    /// Schema may read an element carrying `dfdl:outputValueCalc` from another unparse
+    /// expression (`ovc_values` map insertion is required).
+    pub const HAS_OVC_READERS: Self = Self(1 << 7);
 
     /// Returns `true` when at least one term in the schema belongs to a hidden group.
     ///
@@ -227,6 +233,42 @@ impl SchemaCapabilities {
     pub const fn with_needs_infoset_tree(self, needs: bool) -> Self {
         let cleared = self.0 & !Self::NEEDS_INFOSET_TREE.0;
         let bit = if needs { Self::NEEDS_INFOSET_TREE.0 } else { 0 };
+        Self(cleared | bit)
+    }
+
+    /// Returns `true` when unparsing may inspect `UnparserEngine::path_stack`.
+    #[inline]
+    #[must_use]
+    pub const fn needs_unparse_path(self) -> bool {
+        (self.0 & Self::NEEDS_UNPARSE_PATH.0) != 0
+    }
+
+    /// Returns a copy of `self` with `NEEDS_UNPARSE_PATH` (bit 6) updated.
+    #[inline]
+    #[must_use]
+    pub const fn with_needs_unparse_path(self, needs: bool) -> Self {
+        let cleared = self.0 & !Self::NEEDS_UNPARSE_PATH.0;
+        let bit = if needs { Self::NEEDS_UNPARSE_PATH.0 } else { 0 };
+        Self(cleared | bit)
+    }
+
+    /// Returns `true` when any unparse expression may read an `outputValueCalc` element.
+    #[inline]
+    #[must_use]
+    pub const fn has_ovc_readers(self) -> bool {
+        (self.0 & Self::HAS_OVC_READERS.0) != 0
+    }
+
+    /// Returns a copy of `self` with `HAS_OVC_READERS` (bit 7) updated.
+    #[inline]
+    #[must_use]
+    pub const fn with_has_ovc_readers(self, has_readers: bool) -> Self {
+        let cleared = self.0 & !Self::HAS_OVC_READERS.0;
+        let bit = if has_readers {
+            Self::HAS_OVC_READERS.0
+        } else {
+            0
+        };
         Self(cleared | bit)
     }
 
@@ -891,6 +933,64 @@ pub fn expr_ast_references_variable(ast: &dfdl_core::expr::ast::ExprAst) -> bool
         }
         // Recurse into all function call arguments.
         ExprAst::FnCall { args, .. } => args.iter().any(expr_ast_references_variable),
+    }
+}
+
+/// Conservatively checks whether `ast` contains any path step whose bare local name
+/// matches `ovc_local_names`, or contains a wildcard/unparsed predicate that could match any node.
+#[doc(hidden)]
+pub fn expr_ast_may_read_any_local_name(
+    ast: &dfdl_core::expr::ast::ExprAst,
+    ovc_local_names: &[&str],
+) -> bool {
+    use dfdl_core::expr::ast::ExprAst;
+    use dfdl_core::types::StepTarget;
+    match ast {
+        ExprAst::Literal(_) | ExprAst::Variable(_) => false,
+        ExprAst::Path(path) => path.steps().iter().any(|step| {
+            let target_hit = match &step.target {
+                StepTarget::SelfNode | StepTarget::ParentNode => false,
+                StepTarget::Unprefixed(s) => {
+                    let local = s.rsplit(':').next().unwrap_or(s.as_str());
+                    local == "*" || ovc_local_names.contains(&local)
+                }
+                StepTarget::QName(q) => {
+                    let local = q
+                        .local_name
+                        .rsplit(':')
+                        .next()
+                        .unwrap_or(q.local_name.as_str());
+                    local == "*" || ovc_local_names.contains(&local)
+                }
+                StepTarget::Clark { local, .. } | StepTarget::Prefixed { local, .. } => {
+                    local == "*" || ovc_local_names.contains(&local.as_str())
+                }
+                StepTarget::Wildcard => true,
+            };
+            target_hit
+                || step
+                    .predicate_ast
+                    .as_ref()
+                    .is_some_and(|p| expr_ast_may_read_any_local_name(p, ovc_local_names))
+                || (step.predicate_ast.is_none() && step.predicate_expr.is_some())
+        }),
+        ExprAst::IfThenElse {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_ast_may_read_any_local_name(cond, ovc_local_names)
+                || expr_ast_may_read_any_local_name(then_expr, ovc_local_names)
+                || expr_ast_may_read_any_local_name(else_expr, ovc_local_names)
+        }
+        ExprAst::Unary { expr, .. } => expr_ast_may_read_any_local_name(expr, ovc_local_names),
+        ExprAst::Binary { left, right, .. } => {
+            expr_ast_may_read_any_local_name(left, ovc_local_names)
+                || expr_ast_may_read_any_local_name(right, ovc_local_names)
+        }
+        ExprAst::FnCall { args, .. } => args
+            .iter()
+            .any(|a| expr_ast_may_read_any_local_name(a, ovc_local_names)),
     }
 }
 

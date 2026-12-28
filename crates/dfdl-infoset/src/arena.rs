@@ -1723,6 +1723,20 @@ impl InfosetArena {
         self.push_simple_arena_value_id(name_id, value, is_hidden, location)
     }
 
+    /// Appends a leaf simple-value element from a borrowed `DfdlValue` using a pre-interned
+    /// [`ArenaNameId`], preserving `schema_uid` binding and performing zero `QName` clones.
+    #[inline]
+    pub fn push_simple_value_id(
+        &mut self,
+        name_id: ArenaNameId,
+        value: &DfdlValue,
+        is_hidden: bool,
+        location: Option<(usize, usize)>,
+    ) -> DFDLResult<ArenaNodeId> {
+        let av = self.push_dfdl_value(value)?;
+        self.push_simple_arena_value_id(name_id, av, is_hidden, location)
+    }
+
     /// Appends a leaf simple-value element from an owned `DfdlValue`, interning any string/byte slice.
     ///
     /// # Arguments
@@ -1998,6 +2012,13 @@ impl InfosetArena {
             root: Some(root_elem),
             total_nodes,
         })
+    }
+
+    /// Materializes a single subtree rooted at `id` into an owned `InfosetElement`.
+    ///
+    /// Used only on cold paths (such as unparser suspension capture or length measurement).
+    pub fn materialize_element_at(&self, id: ArenaNodeId) -> DFDLResult<InfosetElement> {
+        self.materialize_element(id).map(|(elem, _)| elem)
     }
 
     /// Iteratively materializes an `InfosetElement` and its subtree node count from `root_id`.

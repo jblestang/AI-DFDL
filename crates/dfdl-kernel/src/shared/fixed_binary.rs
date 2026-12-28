@@ -35,10 +35,10 @@ use dfdl_sir::types::TextJustification;
 
 use crate::shared::binary_scalar::{
     decode_aligned_raw_u64, decode_binary_boolean_bits, effective_int_byte_order_parse,
-    encode_aligned_int_slice, encode_bcd_layout, encode_binary_boolean_bits,
-    encode_fixed_ascii_padded_with_policy, encode_ieee_float32_bits, encode_ieee_float64_bits,
-    needs_byte_swap_unparse, reorder_float32_bits_parse, reorder_float64_bits_parse,
-    trim_fixed_ascii_slice, write_ordered_binary_int,
+    encode_aligned_int_slice, encode_bcd_layout, encode_bcd_layout_parts,
+    encode_binary_boolean_bits, encode_fixed_ascii_padded_with_policy, encode_ieee_float32_bits,
+    encode_ieee_float64_bits, needs_byte_swap_unparse, reorder_float32_bits_parse,
+    reorder_float64_bits_parse, trim_fixed_ascii_slice, write_ordered_binary_int,
 };
 
 /// Error wrapper signaling whether the failing occurrence's byte span must be committed to
@@ -568,13 +568,15 @@ pub enum FixedUnparseValue<'a> {
     Str(&'a str),
     /// Tree-infoset calendar value (`Date`, `Time`, or `DateTime`).
     TreeCalendar(&'a DfdlValue),
+    /// Pre-validated `(year, month, day, hour, minute, second)` tuple for zero-alloc arena BCD encoding.
+    BcdParts((u16, u8, u8, u8, u8, u8)),
 }
 
-/// Read-only cursor over `InfosetElement::children` for zero-mutation fallback unparsing.
+/// Sequential cursor over child infoset nodes for zero-mutation fallback unparsing.
 pub trait FixedBinaryUnparseCursor {
     /// Validates child at `offset` against `step` and returns its borrowed scalar value.
     fn read_fallback_at(
-        &self,
+        &mut self,
         offset: usize,
         step: &FixedBinaryFieldStep,
     ) -> Option<FixedUnparseValue<'_>>;
@@ -640,6 +642,13 @@ fn encode_aligned_value(
             .calendar(calendar_id)
             .and_then(|c| c.bcd_layout.as_ref())
             .is_some_and(|layout| encode_bcd_layout(layout, dv, dst)),
+        (
+            FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. },
+            FixedUnparseValue::BcdParts(parts),
+        ) => schema
+            .calendar(calendar_id)
+            .and_then(|c| c.bcd_layout.as_ref())
+            .is_some_and(|layout| encode_bcd_layout_parts(layout, parts, dst)),
         _ => false,
     }
 }
@@ -756,6 +765,7 @@ fn write_unbuffered_value<BS: ByteSink + ?Sized>(
             };
             let ok = match cal_val {
                 FixedUnparseValue::TreeCalendar(dv) => encode_bcd_layout(layout, dv, dst),
+                FixedUnparseValue::BcdParts(parts) => encode_bcd_layout_parts(layout, parts, dst),
                 _ => false,
             };
             if !ok {

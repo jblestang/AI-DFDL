@@ -711,6 +711,20 @@ pub fn fixed_binary_sequence_try_lower_with_budget(
         }
         _ => true,
     });
+    let needs_unbuffered_bcd = !all_byte_aligned || cum_bits / 8 > 256;
+    let all_bcd_unparse_ready = steps.iter().all(|s| match s.codec {
+        FixedBinaryScalarCodec::BinaryBcdCalendar {
+            calendar_id,
+            byte_len,
+            ..
+        } => {
+            calendars
+                .get(calendar_id.0 as usize)
+                .is_some_and(|c| c.bcd_layout.is_some())
+                && (!needs_unbuffered_bcd || byte_len <= 8)
+        }
+        _ => true,
+    });
 
     // Assemble the immutable fused fixed-binary execution plan.
     Ok(Ok(FixedBinarySequencePlan {
@@ -722,6 +736,7 @@ pub fn fixed_binary_sequence_try_lower_with_budget(
         all_byte_aligned,
         has_array_steps,
         all_bcd_strict_compiled,
+        all_bcd_unparse_ready,
         steps,
     }))
 }

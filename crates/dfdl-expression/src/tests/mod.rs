@@ -41,6 +41,7 @@ pub(super) use super::*;
 // Re-export expression AST nodes, infoset tree fixtures, qualified names, and `no_std` heap allocation.
 pub(super) use alloc::boxed::Box;
 pub(super) use dfdl_core::expr::ast::{BinaryOp, ExprAst, UnaryOp};
+pub(super) use dfdl_core::infoset::state::ElementState;
 pub(super) use dfdl_infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
 use dfdl_types::types::QName;
 

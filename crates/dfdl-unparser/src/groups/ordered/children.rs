@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::DFDLResult;
 use dfdl_core::infoset::state::ElementState;
-use dfdl_core::infoset::tree::{InfosetElement, InfosetNode};
+use dfdl_core::infoset::InfosetNodeRef;
 use dfdl_sir::semantic::{
     separator_obligation, DelimiterKind, EffectFlags, OccurrenceReprState, SeparatorContext,
 };
@@ -119,259 +119,251 @@ impl<'a> UnparserEngine<'a> {
                 || (m.is_element() && !self.core.schema.term_has_representation(member_id))
         });
 
-        // Borrow the contiguous element range `[c_start..c_end)` from `parent_elem.children`.
-        if let Some(children_slice) = eval_ctx.parent_elem.children.get(c_start..c_end) {
-            // Skip occurrences already emitted prior to an intra-array suspension.
-            for (idx, child_node) in children_slice
-                .iter()
-                .enumerate()
-                .skip(slice_info.next_child_idx)
-            {
-                let InfosetNode::Element(ref child_elem) = child_node;
-                let prev_idx = self.core.current_occurs_index;
-                let prev_arr = self.core.in_array_context;
-                // Establish 1-based `dfdl:occursIndex()` for array occurrences; scalars inherit
-                // their enclosing sequence context untouched.
-                let occurs_idx = if is_array {
-                    let oi = idx.saturating_add(1);
-                    self.core.current_occurs_index = oi;
-                    self.core.in_array_context = true;
-                    Some(oi)
-                } else {
-                    None
-                };
-                // Package per-occurrence state for non-rep, suppression, leading-sep, and postfix helpers.
-                let child_ctx = ChildOccCtx {
-                    eval_ctx,
-                    slice_info,
-                    m_idx,
-                    idx,
-                    occurs_idx,
-                    // Seeded with member-level lookahead; refined below with intra-array `rest_empty`.
-                    child_has_subsequent: has_subsequent_output,
-                    sep_is_dyn,
-                    can_suspend,
-                    prev_idx,
-                    prev_arr,
-                };
-                // Non-represented elements never write separators or increment `total_element_count`.
-                if is_non_repr_ivc {
-                    let suspended = self.unparse_member_child_non_repr(
-                        &child_ctx,
-                        child_elem,
-                        total_element_count,
-                        out_segments,
-                    )?;
-                    if suspended {
-                        return Ok(());
-                    }
-                    continue;
+        // Iterate the contiguous element range `[c_start..c_end)` using cached O(1) positioning.
+        let children_iter = self
+            .children_from(eval_ctx.parent_elem, c_start)
+            .take(children_count);
+        for (idx, child_elem) in children_iter.enumerate().skip(slice_info.next_child_idx) {
+            let prev_idx = self.core.current_occurs_index;
+            let prev_arr = self.core.in_array_context;
+            // Establish 1-based `dfdl:occursIndex()` for array occurrences; scalars inherit
+            // their enclosing sequence context untouched.
+            let occurs_idx = if is_array {
+                let oi = idx.saturating_add(1);
+                self.core.current_occurs_index = oi;
+                self.core.in_array_context = true;
+                Some(oi)
+            } else {
+                None
+            };
+            // Package per-occurrence state for non-rep, suppression, leading-sep, and postfix helpers.
+            let child_ctx = ChildOccCtx {
+                eval_ctx,
+                slice_info,
+                m_idx,
+                idx,
+                occurs_idx,
+                // Seeded with member-level lookahead; refined below with intra-array `rest_empty`.
+                child_has_subsequent: has_subsequent_output,
+                sep_is_dyn,
+                can_suspend,
+                prev_idx,
+                prev_arr,
+            };
+            // Non-represented elements never write separators or increment `total_element_count`.
+            if is_non_repr_ivc {
+                let suspended = self.unparse_member_child_non_repr(
+                    &child_ctx,
+                    child_elem,
+                    total_element_count,
+                    out_segments,
+                )?;
+                if suspended {
+                    return Ok(());
                 }
-
-                // Required slots (`Expression`/`Fixed`, or within `minOccurs`) cannot suppress their
-                // separator under `AnyEmpty` or `TrailingEmpty*` (except postfix non-nil complex).
-                let is_required = ock_is_expr_or_fixed
-                    || if is_array {
-                        idx < min_occurs
-                    } else {
-                        min_occurs >= 1
-                    };
-                // Look ahead within the remaining elements of this same array to decide trailingness.
-                let rest_empty = children_slice
-                    .get(idx.saturating_add(1)..)
-                    .is_none_or(|rem| {
-                        rem.iter().all(|node| match node {
-                            InfosetNode::Element(ref c) => {
-                                self.is_empty_infoset_element(c, member_id)
-                            }
-                        })
-                    });
-                // Current slot is trailing iff neither subsequent siblings nor later items emit data.
-                let is_trailing_slot = !has_following_output_or_stop && rest_empty;
-                // Pre-check suppression when an optional infoset node is statically known empty so
-                // neither separator nor element framing is written before side effects run.
-                let suppress_sep = if sep_opt.is_some() && !is_required {
-                    if self.is_empty_infoset_element(child_elem, member_id) {
-                        // Treat statically empty optional infoset nodes as `RepresentedEmpty` upfront.
-                        let pre_ctx = SeparatorContext {
-                            is_required: false,
-                            is_trailing: is_trailing_slot,
-                            is_non_nil_complex_empty: false,
-                        };
-                        separator_obligation(
-                            OccurrenceReprState::RepresentedEmpty,
-                            pre_ctx,
-                            sep_policy,
-                            sep_pos,
-                        )
-                        .is_suppress()
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                // Refine `child_has_subsequent` with intra-array lookahead so suspended postfix
-                // separators know whether later occurrences in this array emit non-empty bits.
-                let child_ctx = ChildOccCtx {
-                    child_has_subsequent: has_subsequent_output || !rest_empty,
-                    ..child_ctx
-                };
-                if suppress_sep {
-                    // Run assertions/variable statements even when separator and content suppress.
-                    let suspended = self.run_suppressed_member_child_side_effects(
-                        &child_ctx,
-                        child_elem,
-                        total_element_count,
-                        out_segments,
-                    )?;
-                    if suspended {
-                        return Ok(());
-                    }
-                    continue;
-                }
-
-                // Capture checkpoint before any leading Prefix/Infix separator so both suspension
-                // and post-unparse zero-bit suppression can rewind cleanly.
-                let cp = self.checkpoint_for_suspension();
-                let pre_sep_cp = cp.writer_cp;
-                if let Some(sep) = sep_opt {
-                    // Emit leading separator for `Prefix` always, or `Infix` after at least one slot.
-                    if (sep_pos == SeparatorPosition::Prefix
-                        || (sep_pos == SeparatorPosition::Infix && *total_element_count > 0))
-                        && self.write_member_child_leading_sep(
-                            &child_ctx,
-                            sep,
-                            &cp,
-                            total_element_count,
-                            out_segments,
-                        )?
-                    {
-                        return Ok(());
-                    }
-                }
-                // Snapshot post-separator position to measure physical bits emitted by this element.
-                let writer_cp = self.writer.checkpoint();
-                let start_pos = writer_cp.bit_position.0;
-                let elem_res = self.unparse_element_with_index(member_id, child_elem, occurs_idx);
-                // Always restore parent occursIndex immediately after element unparsing.
-                self.core.current_occurs_index = prev_idx;
-                self.core.in_array_context = prev_arr;
-                if let Err(err) = elem_res {
-                    if can_suspend && is_suspendable_ovc_error(&err) {
-                        // Roll back writer/variable mutations while keeping `pre_sep_cp` for replay.
-                        self.rollback_for_suspension(&cp, false)?;
-                        // Remaining slice starts at `idx + 1`; occurrence `idx` is carried in `origin`.
-                        let rem = suspensions::RemainingMemberSlice {
-                            next_child_idx: idx.saturating_add(1),
-                            ..slice_info
-                        };
-                        return self.suspend_ovc_and_capture_tail(
-                            eval_ctx,
-                            TailCaptureOrigin {
-                                m_idx,
-                                member_id,
-                                // Rewind writer to post-separator checkpoint when element resolves.
-                                writer_cp,
-                                // Preserve pre-separator checkpoint to roll back if element writes 0 bits.
-                                pre_sep_cp: Some(pre_sep_cp),
-                                write_leading_prefix_infix: false,
-                                write_only_postfix: false,
-                                occurs_index: occurs_idx,
-                                child_elem: Some(child_elem.clone()),
-                                // Element occurrences do not advance parent `child_cursor` directly.
-                                parent_child_cursor: 0,
-                                leading_postfix_has_subsequent: child_ctx.child_has_subsequent,
-                            },
-                            OrderedTailContinuation {
-                                remaining_member_children: Some(rem),
-                                remaining_synth: None,
-                                remaining_omitted_slots: None,
-                            },
-                            total_element_count,
-                            out_segments,
-                        );
-                    }
-                    return Err(err);
-                }
-
-                // Evaluate post-unparse separator obligation using actual bits written into `writer`.
-                let bits_written = self.writer.position().0.saturating_sub(start_pos);
-                let repr_state = if bits_written > 0 {
-                    OccurrenceReprState::RepresentedNonEmpty
-                } else {
-                    OccurrenceReprState::RepresentedEmpty
-                };
-                if let Some(sep) = sep_opt {
-                    // Check `is_non_nil_complex_empty` so `AnyEmpty` + `Postfix` suppresses trailing
-                    // separators on empty non-nil complex elements even when `is_required` is true.
-                    let post_ctx = SeparatorContext {
-                        is_required,
-                        is_trailing: is_trailing_slot,
-                        // Only query `is_non_nil_complex_element` when `bits_written == 0` to avoid
-                        // extra schema/infoset checks on non-empty occurrences.
-                        is_non_nil_complex_empty: bits_written == 0
-                            && self.is_non_nil_complex_element(child_elem, member_id),
-                    };
-                    // Prefix/Infix separators were written speculatively; roll back if suppressed.
-                    if matches!(
-                        sep_pos,
-                        SeparatorPosition::Prefix | SeparatorPosition::Infix
-                    ) && separator_obligation(repr_state, post_ctx, sep_policy, sep_pos)
-                        .is_suppress()
-                    {
-                        // Element produced 0 bits and policy suppresses its leading separator.
-                        self.writer.rollback(pre_sep_cp)?;
-                        // Skip `*total_element_count += 1` so subsequent Infix items do not emit
-                        // an extra separator for this suppressed empty occurrence.
-                        continue;
-                    }
-                    // Postfix separators are emitted only after confirming non-suppression.
-                    if sep_pos == SeparatorPosition::Postfix
-                        && !separator_obligation(
-                            repr_state,
-                            post_ctx,
-                            sep_policy,
-                            SeparatorPosition::Postfix,
-                        )
-                        .is_suppress()
-                        && self.write_member_child_postfix_sep(
-                            &child_ctx,
-                            sep,
-                            total_element_count,
-                            out_segments,
-                        )?
-                    {
-                        // Postfix separator evaluation suspended and captured the remaining tail.
-                        return Ok(());
-                    }
-                }
-                // Count this occurrence as emitted so subsequent Infix items receive separators.
-                *total_element_count = total_element_count.saturating_add(1);
+                continue;
             }
 
-            // All present occurrences completed without suspension; synthesize any trailing missing
-            // `minOccurs` items, omitted implicit slots, and/or `stopValue` sentinel.
-            // `member_plan` is `None` here because trailing synthesis only needs `occ_plan` and
-            // `has_subsequent_output` from the owning member.
-            let trailing = OrderedMemberCtx {
-                eval_ctx,
-                m_idx,
-                member_id,
-                member_plan: None,
-                occ_plan,
-                has_subsequent_output,
-                sep_is_dyn,
+            // Required slots (`Expression`/`Fixed`, or within `minOccurs`) cannot suppress their
+            // separator under `AnyEmpty` or `TrailingEmpty*` (except postfix non-nil complex).
+            let is_required = ock_is_expr_or_fixed
+                || if is_array {
+                    idx < min_occurs
+                } else {
+                    min_occurs >= 1
+                };
+            // Look ahead within the remaining elements of this same array to decide trailingness.
+            let rem_start = c_start.saturating_add(idx.saturating_add(1));
+            let rem_len = c_end.saturating_sub(rem_start);
+            let rest_empty = self
+                .children_from(eval_ctx.parent_elem, rem_start)
+                .take(rem_len)
+                .all(|c| self.is_empty_infoset_element(c, member_id));
+            // Current slot is trailing iff neither subsequent siblings nor later items emit data.
+            let is_trailing_slot = !has_following_output_or_stop && rest_empty;
+            // Pre-check suppression when an optional infoset node is statically known empty so
+            // neither separator nor element framing is written before side effects run.
+            let suppress_sep = if sep_opt.is_some() && !is_required {
+                if self.is_empty_infoset_element(child_elem, member_id) {
+                    // Treat statically empty optional infoset nodes as `RepresentedEmpty` upfront.
+                    let pre_ctx = SeparatorContext {
+                        is_required: false,
+                        is_trailing: is_trailing_slot,
+                        is_non_nil_complex_empty: false,
+                    };
+                    separator_obligation(
+                        OccurrenceReprState::RepresentedEmpty,
+                        pre_ctx,
+                        sep_policy,
+                        sep_pos,
+                    )
+                    .is_suppress()
+                } else {
+                    false
+                }
+            } else {
+                false
             };
-            self.synthesize_trailing_missing_occurrences(
-                &trailing,
-                children_count,
-                min_occurs,
-                is_array,
-                total_element_count,
-                out_segments,
-            )?;
+            // Refine `child_has_subsequent` with intra-array lookahead so suspended postfix
+            // separators know whether later occurrences in this array emit non-empty bits.
+            let child_ctx = ChildOccCtx {
+                child_has_subsequent: has_subsequent_output || !rest_empty,
+                ..child_ctx
+            };
+            if suppress_sep {
+                // Run assertions/variable statements even when separator and content suppress.
+                let suspended = self.run_suppressed_member_child_side_effects(
+                    &child_ctx,
+                    child_elem,
+                    total_element_count,
+                    out_segments,
+                )?;
+                if suspended {
+                    return Ok(());
+                }
+                continue;
+            }
+
+            // Capture checkpoint before any leading Prefix/Infix separator so both suspension
+            // and post-unparse zero-bit suppression can rewind cleanly.
+            let cp = self.checkpoint_for_suspension();
+            let pre_sep_cp = cp.writer_cp;
+            if let Some(sep) = sep_opt {
+                // Emit leading separator for `Prefix` always, or `Infix` after at least one slot.
+                if (sep_pos == SeparatorPosition::Prefix
+                    || (sep_pos == SeparatorPosition::Infix && *total_element_count > 0))
+                    && self.write_member_child_leading_sep(
+                        &child_ctx,
+                        sep,
+                        &cp,
+                        total_element_count,
+                        out_segments,
+                    )?
+                {
+                    return Ok(());
+                }
+            }
+            // Snapshot post-separator position to measure physical bits emitted by this element.
+            let writer_cp = self.writer.checkpoint();
+            let start_pos = writer_cp.bit_position.0;
+            let elem_res = self.unparse_element_with_index(member_id, child_elem, occurs_idx);
+            // Always restore parent occursIndex immediately after element unparsing.
+            self.core.current_occurs_index = prev_idx;
+            self.core.in_array_context = prev_arr;
+            if let Err(err) = elem_res {
+                if can_suspend && is_suspendable_ovc_error(&err) {
+                    // Roll back writer/variable mutations while keeping `pre_sep_cp` for replay.
+                    self.rollback_for_suspension(&cp, false)?;
+                    // Remaining slice starts at `idx + 1`; occurrence `idx` is carried in `origin`.
+                    let rem = suspensions::RemainingMemberSlice {
+                        next_child_idx: idx.saturating_add(1),
+                        ..slice_info
+                    };
+                    return self.suspend_ovc_and_capture_tail(
+                        eval_ctx,
+                        TailCaptureOrigin {
+                            m_idx,
+                            member_id,
+                            // Rewind writer to post-separator checkpoint when element resolves.
+                            writer_cp,
+                            // Preserve pre-separator checkpoint to roll back if element writes 0 bits.
+                            pre_sep_cp: Some(pre_sep_cp),
+                            write_leading_prefix_infix: false,
+                            write_only_postfix: false,
+                            occurs_index: occurs_idx,
+                            child_elem: Some(child_elem.to_owned_element()?),
+                            // Element occurrences do not advance parent `child_cursor` directly.
+                            parent_child_cursor: 0,
+                            leading_postfix_has_subsequent: child_ctx.child_has_subsequent,
+                        },
+                        OrderedTailContinuation {
+                            remaining_member_children: Some(rem),
+                            remaining_synth: None,
+                            remaining_omitted_slots: None,
+                        },
+                        total_element_count,
+                        out_segments,
+                    );
+                }
+                return Err(err);
+            }
+
+            // Evaluate post-unparse separator obligation using actual bits written into `writer`.
+            let bits_written = self.writer.position().0.saturating_sub(start_pos);
+            let repr_state = if bits_written > 0 {
+                OccurrenceReprState::RepresentedNonEmpty
+            } else {
+                OccurrenceReprState::RepresentedEmpty
+            };
+            if let Some(sep) = sep_opt {
+                // Check `is_non_nil_complex_empty` so `AnyEmpty` + `Postfix` suppresses trailing
+                // separators on empty non-nil complex elements even when `is_required` is true.
+                let post_ctx = SeparatorContext {
+                    is_required,
+                    is_trailing: is_trailing_slot,
+                    // Only query `is_non_nil_complex_element` when `bits_written == 0` to avoid
+                    // extra schema/infoset checks on non-empty occurrences.
+                    is_non_nil_complex_empty: bits_written == 0
+                        && self.is_non_nil_complex_element(child_elem, member_id),
+                };
+                // Prefix/Infix separators were written speculatively; roll back if suppressed.
+                if matches!(
+                    sep_pos,
+                    SeparatorPosition::Prefix | SeparatorPosition::Infix
+                ) && separator_obligation(repr_state, post_ctx, sep_policy, sep_pos)
+                    .is_suppress()
+                {
+                    // Element produced 0 bits and policy suppresses its leading separator.
+                    self.writer.rollback(pre_sep_cp)?;
+                    // Skip `*total_element_count += 1` so subsequent Infix items do not emit
+                    // an extra separator for this suppressed empty occurrence.
+                    continue;
+                }
+                // Postfix separators are emitted only after confirming non-suppression.
+                if sep_pos == SeparatorPosition::Postfix
+                    && !separator_obligation(
+                        repr_state,
+                        post_ctx,
+                        sep_policy,
+                        SeparatorPosition::Postfix,
+                    )
+                    .is_suppress()
+                    && self.write_member_child_postfix_sep(
+                        &child_ctx,
+                        sep,
+                        total_element_count,
+                        out_segments,
+                    )?
+                {
+                    // Postfix separator evaluation suspended and captured the remaining tail.
+                    return Ok(());
+                }
+            }
+            // Count this occurrence as emitted so subsequent Infix items receive separators.
+            *total_element_count = total_element_count.saturating_add(1);
         }
+
+        // All present occurrences completed without suspension; synthesize any trailing missing
+        // `minOccurs` items, omitted implicit slots, and/or `stopValue` sentinel.
+        // `member_plan` is `None` here because trailing synthesis only needs `occ_plan` and
+        // `has_subsequent_output` from the owning member.
+        let trailing = OrderedMemberCtx {
+            eval_ctx,
+            m_idx,
+            member_id,
+            member_plan: None,
+            occ_plan,
+            has_subsequent_output,
+            sep_is_dyn,
+        };
+        self.synthesize_trailing_missing_occurrences(
+            &trailing,
+            children_count,
+            min_occurs,
+            is_array,
+            total_element_count,
+            out_segments,
+        )?;
         Ok(())
     }
 
@@ -404,7 +396,7 @@ impl<'a> UnparserEngine<'a> {
     pub(super) fn unparse_member_child_non_repr(
         &mut self,
         ctx: &ChildOccCtx<'_>,
-        child_elem: &InfosetElement,
+        child_elem: InfosetNodeRef<'_>,
         total_element_count: &mut usize,
         out_segments: &mut Vec<suspensions::DeferredSegment>,
     ) -> DFDLResult<bool> {
@@ -436,7 +428,7 @@ impl<'a> UnparserEngine<'a> {
                         write_only_postfix: false,
                         occurs_index: ctx.occurs_idx,
                         // Replay re-evaluates this specific non-represented infoset node.
-                        child_elem: Some(child_elem.clone()),
+                        child_elem: Some(child_elem.to_owned_element()?),
                         // Array element occurrences advance via `RemainingMemberSlice`, not cursor.
                         parent_child_cursor: 0,
                         leading_postfix_has_subsequent: ctx.slice_info.has_subsequent_output,
@@ -496,7 +488,7 @@ impl<'a> UnparserEngine<'a> {
     pub(super) fn run_suppressed_member_child_side_effects(
         &mut self,
         ctx: &ChildOccCtx<'_>,
-        child_elem: &InfosetElement,
+        child_elem: InfosetNodeRef<'_>,
         total_element_count: &mut usize,
         out_segments: &mut Vec<suspensions::DeferredSegment>,
     ) -> DFDLResult<bool> {
@@ -531,7 +523,7 @@ impl<'a> UnparserEngine<'a> {
                         write_only_postfix: false,
                         occurs_index: ctx.occurs_idx,
                         // Replay this empty element's side effects when OVC resolves.
-                        child_elem: Some(child_elem.clone()),
+                        child_elem: Some(child_elem.to_owned_element()?),
                         parent_child_cursor: 0,
                         leading_postfix_has_subsequent: ctx.child_has_subsequent,
                     },

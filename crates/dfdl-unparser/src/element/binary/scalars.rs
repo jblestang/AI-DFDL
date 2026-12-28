@@ -718,7 +718,7 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §12.3.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570155) (`dfdl:lengthUnits`)
     /// - [DFDL 1.0 §12.3.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570157) (Opaque `xs:hexBinary` length)
     /// - [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176) (Opaque representation)
-    pub(super) fn unparse_binary_hex_binary(
+    pub(crate) fn unparse_binary_hex_binary(
         &mut self,
         b: &[u8],
         term: &SemanticTerm,

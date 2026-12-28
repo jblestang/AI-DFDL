@@ -849,7 +849,7 @@ impl<'a> UnparserEngine<'a> {
                     .last()
                     .map(|(seg, _, _)| *seg)
                     .or_else(|| self.current_path.last_step().map(|s| s.raw_target()))
-                    .unwrap_or("element");
+                    .unwrap_or(term.name.local_name.as_str());
                 let msg = alloc::format!(
                     "Unparse Error: failed check {name} ({raw_val}) facet maxInclusive ({max})"
                 );
@@ -864,7 +864,7 @@ impl<'a> UnparserEngine<'a> {
                     .last()
                     .map(|(seg, _, _)| *seg)
                     .or_else(|| self.current_path.last_step().map(|s| s.raw_target()))
-                    .unwrap_or("element");
+                    .unwrap_or(term.name.local_name.as_str());
                 let msg = alloc::format!(
                     "Unparse Error: failed check {name} ({raw_val}) facet minInclusive ({min})"
                 );

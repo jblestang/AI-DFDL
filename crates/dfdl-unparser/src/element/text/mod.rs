@@ -264,6 +264,39 @@ impl<'a> UnparserEngine<'a> {
         self.write_padded_text_with_trunc(s, val, term, true, allow_truncate)
     }
 
+    /// Zero-alloc fast path unparsing a borrowed `xs:string` slice straight from `InfosetArena::bytes_slab`.
+    pub(crate) fn unparse_borrowed_string_for_term(
+        &mut self,
+        s: &str,
+        term: &SemanticTerm,
+    ) -> DFDLResult<()> {
+        let eff_len_kind = self.eff_length_kind(term);
+        let eff_encoding = self.eff_encoding(term);
+        let sub_byte_cb = self.eff_encoding_char_bits(term);
+        let mut cow = alloc::borrow::Cow::Borrowed(s);
+        let dummy = DfdlValue::String(alloc::string::String::new());
+        self.apply_text_pre_truncation_and_escaping(
+            &mut cow,
+            &dummy,
+            term,
+            TextEscapeOpts {
+                eff_encoding: &eff_encoding,
+                eff_len_kind,
+                sub_byte_cb,
+                allow_truncate: true,
+            },
+        )?;
+        if let Some(cb) = sub_byte_cb {
+            return self.unparse_sub_byte_text(&cow, &dummy, term, cb, true);
+        }
+        check_unmappable_text(
+            &cow,
+            &eff_encoding,
+            term.framing.encoding_error_policy_error,
+        )?;
+        self.write_padded_text_with_trunc(cow, &dummy, term, true, true)
+    }
+
     /// Phase 1: Converts `val` into its unpadded, unescaped lexical text representation.
     fn format_lexical_text_for_type<'v>(
         &mut self,
