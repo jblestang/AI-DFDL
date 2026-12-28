@@ -655,44 +655,55 @@ impl<'a> UnparserEngine<'a> {
                     }
                 }
                 let byte_len = if is_sec { 4usize } else { 8usize };
-                // P4: Reuse pre-parsed `binaryCalendarEpoch` from `CalendarPlan` when static.
-                let (epoch_wall_ms, epoch_tz) =
-                    match cal_opt.and_then(|c| c.compiled_binary_epoch.as_ref()) {
-                        Some(Ok(compiled)) => (compiled.wall_ms, compiled.tz_suffix.as_ref()),
-                        Some(Err(def_err)) => {
-                            return Err(def_err.to_dfdl_error());
-                        }
-                        None => {
-                            let epoch_str = cal_opt
-                                .and_then(|c| c.binary_epoch.as_deref())
-                                .unwrap_or("1970-01-01T00:00:00+00:00");
+                // P4 / R04: Reuse pre-parsed `binaryCalendarEpoch` and timezone offset from `CalendarPlan`.
+                let (epoch_wall_ms, epoch_tz, pre_epoch_off) = match cal_opt
+                    .and_then(|c| c.compiled_binary_epoch.as_ref())
+                {
+                    Some(Ok(compiled)) => (
+                        compiled.wall_ms,
+                        compiled.tz_suffix.as_ref(),
+                        Some(compiled.tz_offset_minutes),
+                    ),
+                    Some(Err(def_err)) => {
+                        return Err(def_err.to_dfdl_error());
+                    }
+                    None => {
+                        let epoch_str = cal_opt
+                            .and_then(|c| c.binary_epoch.as_deref())
+                            .unwrap_or("1970-01-01T00:00:00+00:00");
+                        let (w, tz) =
                             dfdl_kernel::shared::calendar::parse_xs_date_time_wall_ms(epoch_str)
                                 .map_err(|e| {
                                     DFDLError::sde(
                                         dfdl_core::SdeKind::InvalidCalendarConfig,
                                         e.message.as_str(),
                                     )
-                                })?
-                        }
-                    };
+                                })?;
+                        (w, tz, None)
+                    }
+                };
                 // Convert optional epoch timezone suffix to signed minutes east of UTC.
-                let epoch_off = if epoch_tz.is_empty() {
-                    0
-                } else {
-                    dfdl_kernel::shared::calendar::parse_tz_offset_minutes(epoch_tz).ok_or_else(
-                        || {
-                            DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
-                                &alloc::format!(
-                                    "Schema Definition Error: Invalid binaryCalendarEpoch timezone '{}'",
-                                    epoch_tz
-                                ),
-                            )
-                        },
-                    )?
+                let epoch_off = match pre_epoch_off {
+                    Some(Some(mins)) => mins,
+                    Some(None) => 0,
+                    None if epoch_tz.is_empty() => 0,
+                    None => {
+                        dfdl_kernel::shared::calendar::parse_tz_offset_minutes(epoch_tz).ok_or_else(
+                            || {
+                                DFDLError::sde(dfdl_core::SdeKind::InvalidCalendarConfig,
+                                    &alloc::format!(
+                                        "Schema Definition Error: Invalid binaryCalendarEpoch timezone '{}'",
+                                        epoch_tz
+                                    ),
+                                )
+                            },
+                        )?
+                    }
                 };
                 // Parse runtime xs:dateTime wall-clock milliseconds and optional timezone offset.
+                let trimmed_val = s_val.trim();
                 let (val_wall_ms, val_tz) =
-                    dfdl_kernel::shared::calendar::parse_xs_date_time_wall_ms(s_val.trim())
+                    dfdl_kernel::shared::calendar::parse_xs_date_time_wall_ms(trimmed_val)
                         .map_err(|e| {
                             DFDLError::unparse(
                                 dfdl_core::UnparseKind::InvalidCalendarValue,
@@ -701,30 +712,98 @@ impl<'a> UnparserEngine<'a> {
                         })?;
                 // Convert optional runtime timezone suffix to signed minutes east of UTC.
                 // When the runtime value is unzoned, resolve its offset from effective
-                // `dfdl:calendarTimeZone`, falling back to `epoch_off` when empty/unset (`AUD-H10`).
+                // `dfdl:calendarTimeZone` at the value's civil date/time (honoring DST, `R05`),
+                // falling back to `epoch_off` when empty/unset (`AUD-H10`).
                 let (val_off, val_has_explicit_tz) = if val_tz.is_empty() {
-                    let cal_tz = self.eval_calendar_prop_opt(
-                        term,
-                        dfdl_sir::semantic::DynamicPropertyKey::CalendarTimeZone,
-                        cal_opt.and_then(|c| c.time_zone_raw.as_deref()),
-                    )?;
-                    match cal_tz.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-                        Some("UTC") | Some("GMT") | Some("Z") => (0, true),
-                        Some(tz_str) => {
-                            let Some(off) =
-                                dfdl_kernel::shared::calendar::parse_tz_offset_minutes(tz_str)
-                            else {
-                                return Err(DFDLError::sde(
-                                    dfdl_core::SdeKind::InvalidCalendarConfig,
-                                    &alloc::format!(
-                                        "Schema Definition Error: Invalid calendarTimeZone '{}'",
-                                        tz_str
-                                    ),
-                                ));
-                            };
-                            (off, true)
+                    let civil_dt =
+                        dfdl_kernel::shared::calendar::parse_xsd_datetime_str(trimmed_val, true)
+                            .map_or(
+                                dfdl_kernel::shared::calendar::CivilDateTime {
+                                    year: 1970,
+                                    month: 1,
+                                    day: 1,
+                                    hour: 0,
+                                    minute: 0,
+                                    second: 0,
+                                },
+                                |dt| dfdl_kernel::shared::calendar::CivilDateTime {
+                                    year: dt.date.year,
+                                    month: dt.date.month,
+                                    day: dt.date.day,
+                                    hour: dt.time.hour,
+                                    minute: dt.time.minute,
+                                    second: dt.time.second,
+                                },
+                            );
+                    let observe_dst = cal_opt.is_none_or(|c| c.observe_dst);
+                    if !self.core.fused_telemetry.force_general_exec
+                        && !term
+                            .framing
+                            .dynamic_props
+                            .contains(dfdl_sir::semantic::DynamicPropertyKey::CalendarTimeZone)
+                    {
+                        if let Some(cal) = cal_opt {
+                            if let Some(ref err) = cal.static_locale_tz_error {
+                                return Err(err.to_dfdl_error());
+                            }
+                            match cal.compiled_time_zone {
+                                dfdl_sir::semantic::CompiledTimeZone::None => (epoch_off, false),
+                                dfdl_sir::semantic::CompiledTimeZone::Utc => (0, true),
+                                dfdl_sir::semantic::CompiledTimeZone::FixedOffsetMinutes(off) => {
+                                    (off, true)
+                                }
+                                dfdl_sir::semantic::CompiledTimeZone::Iana(_) => {
+                                    let Some(off) =
+                                        dfdl_kernel::shared::calendar::effective_tz_offset_minutes_compiled(
+                                            cal.compiled_time_zone,
+                                            civil_dt,
+                                            observe_dst,
+                                            false,
+                                        )
+                                    else {
+                                        return Err(DFDLError::sde(
+                                            dfdl_core::SdeKind::InvalidCalendarConfig,
+                                            &alloc::format!(
+                                                "Schema Definition Error: Invalid calendarTimeZone '{}'",
+                                                cal.time_zone.as_deref().unwrap_or("")
+                                            ),
+                                        ));
+                                    };
+                                    (off, true)
+                                }
+                            }
+                        } else {
+                            (epoch_off, false)
                         }
-                        None => (epoch_off, false),
+                    } else {
+                        let cal_tz = self.eval_calendar_prop_opt(
+                            term,
+                            dfdl_sir::semantic::DynamicPropertyKey::CalendarTimeZone,
+                            cal_opt.and_then(|c| c.time_zone_raw.as_deref()),
+                        )?;
+                        match cal_tz.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                            Some("UTC") | Some("GMT") | Some("Z") => (0, true),
+                            Some(tz_str) => {
+                                let Some(off) =
+                                    dfdl_kernel::shared::calendar::effective_tz_offset_minutes_at_hms(
+                                        tz_str,
+                                        civil_dt,
+                                        observe_dst,
+                                        false,
+                                    )
+                                else {
+                                    return Err(DFDLError::sde(
+                                        dfdl_core::SdeKind::InvalidCalendarConfig,
+                                        &alloc::format!(
+                                            "Schema Definition Error: Invalid calendarTimeZone '{}'",
+                                            tz_str
+                                        ),
+                                    ));
+                                };
+                                (off, true)
+                            }
+                            None => (epoch_off, false),
+                        }
                     }
                 } else {
                     let off = dfdl_kernel::shared::calendar::parse_tz_offset_minutes(val_tz)

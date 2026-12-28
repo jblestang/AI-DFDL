@@ -534,4 +534,51 @@ impl SemanticTerm {
     pub fn nil_plan<'s>(&self, schema: &'s SemanticSchema) -> Option<&'s NilPlan> {
         schema.term_nil_plan(self.id)
     }
+
+    /// Returns the effective pre-parsed pad specification (`Char` or `RawByte`) for `simple_type` (`R10`).
+    #[inline]
+    #[must_use]
+    pub fn effective_pad_spec(
+        &self,
+        schema: &SemanticSchema,
+        simple_type: DfdlSimpleType,
+    ) -> super::super::CompiledPadSpec {
+        use super::super::CompiledPadSpec;
+        let tf = self.text_format(schema);
+        let extras = tf.and_then(|t| t.static_extras.as_deref());
+        let fallback = extras
+            .and_then(|e| e.string_pad_spec)
+            .or_else(|| tf.map(|t| CompiledPadSpec::parse(t.text_pad_char.as_str())))
+            .unwrap_or(CompiledPadSpec::Char(' '));
+        if simple_type.is_numeric() {
+            extras
+                .and_then(|e| e.number_pad_spec)
+                .or_else(|| {
+                    tf.and_then(|t| t.text_number_pad_character.as_deref())
+                        .map(CompiledPadSpec::parse)
+                })
+                .unwrap_or(fallback)
+        } else if matches!(
+            simple_type,
+            DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime
+        ) {
+            let cal = self.calendar_plan(schema);
+            cal.and_then(|c| c.calendar_pad_spec)
+                .or_else(|| {
+                    cal.and_then(|c| c.text_calendar_pad_character.as_deref())
+                        .map(CompiledPadSpec::parse)
+                })
+                .unwrap_or(fallback)
+        } else if simple_type == DfdlSimpleType::Boolean {
+            extras
+                .and_then(|e| e.boolean_pad_spec)
+                .or_else(|| {
+                    tf.and_then(|t| t.text_boolean_pad_character.as_deref())
+                        .map(CompiledPadSpec::parse)
+                })
+                .unwrap_or(fallback)
+        } else {
+            fallback
+        }
+    }
 }

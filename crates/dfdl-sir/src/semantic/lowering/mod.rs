@@ -426,8 +426,8 @@ pub struct EncodedUnparseDelimKey {
     pub delim_id: StaticDelimId,
     /// Interned character encoding ID.
     pub encoding_id: EncodingId,
-    /// Canonical `outputNewLine` tag (`0` = LF, `1` = CRLF, `2` = CR, `3` = NEL, `4` = LS).
-    pub nl_kind: u8,
+    /// Canonical `outputNewLine` kind (`R03`).
+    pub nl_kind: super::OutputNewLineKind,
     /// `true` when `dfdl:encodingErrorPolicy="error"`.
     pub strict_policy: bool,
 }

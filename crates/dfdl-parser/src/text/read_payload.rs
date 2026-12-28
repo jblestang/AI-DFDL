@@ -448,18 +448,20 @@ impl<'a> ParserEngine<'a> {
             eff_trim,
             TextTrimKind::Tail | TextTrimKind::Both | TextTrimKind::PadChar
         );
-        // Resolve type-specific pad character (`textNumberPadCharacter`, `textCalendarPadCharacter`,
-        // `textBooleanPadCharacter`, or `textPadChar`) and check whether it is a `%#rXX;` raw byte.
+        // Resolve type-specific pre-parsed pad spec (`Char` or `RawByte`, `R10`).
         let esc_scheme = term.escape_scheme(self.core.schema);
-        let pad_raw_str = super::pad_char_for_type(simple_type, self.core.schema, term);
-        let pad_raw_byte = dfdl_core::properties::parse_raw_byte_entity(pad_raw_str);
-        // Decoded pad string is only needed when an escape scheme performs character-level trimming
-        // (raw-byte pads trim before decoding; plain reads without escape schemes trim in `parse_scalar`).
-        let pad_decoded = if pad_raw_byte.is_some() || esc_scheme.is_none() {
-            String::new()
-        } else {
-            dfdl_core::properties::decode_dfdl_character_entities(pad_raw_str)
-        };
+        let (pad_raw_byte, pad_decoded) =
+            match term.effective_pad_spec(self.core.schema, simple_type) {
+                dfdl_sir::semantic::CompiledPadSpec::RawByte(rb) => (Some(rb), String::new()),
+                dfdl_sir::semantic::CompiledPadSpec::Char(ch) => {
+                    if esc_scheme.is_none() {
+                        (None, String::new())
+                    } else {
+                        let mut buf = [0u8; 4];
+                        (None, String::from(ch.encode_utf8(&mut buf)))
+                    }
+                }
+            };
         // Bundle derived encoding flags, unit sizes, and padding/trim settings for helper methods.
         let layout = TextReadLayout {
             is_utf8,

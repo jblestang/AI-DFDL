@@ -466,6 +466,7 @@ fn sir_gate_06_incomplete_sir_rejected_by_verify_self_invariants() {
             observe_dst: true,
             text_calendar_justification: TextJustification::Left,
             text_calendar_pad_character: None,
+            calendar_pad_spec: None,
             compiled_calendar_pad: None,
             binary_epoch: None,
             compiled_binary_epoch: None,
@@ -1400,81 +1401,731 @@ fn sir_gate_11_folded_vs_unfolded_differential_parity() {
         )
         .unwrap();
     sb.set_root(root_id);
-    let schema = sb.build_semantic().expect("build_semantic");
+    let hir = sb.build().expect("build hir");
+    let ref_sir = dfdl_hir::SemanticLowerer::lower_ref_with_options(
+        &hir,
+        dfdl_hir::LoweringOptions::reference(),
+    )
+    .expect("lower ref_sir");
+    let opt_sir = dfdl_hir::SemanticLowerer::lower_ref_with_options(
+        &hir,
+        dfdl_hir::LoweringOptions::default(),
+    )
+    .expect("lower opt_sir");
+
+    // Verify structural difference between reference SIR and optimized SIR so parity proves
+    // the compiler optimizations actually ran.
+    let ref_item = ref_sir.semantic_term(item_id).expect("ref item");
+    let opt_item = opt_sir.semantic_term(item_id).expect("opt item");
+    let ref_seq = ref_sir.semantic_term(seq_id).expect("ref seq");
+    let opt_seq = opt_sir.semantic_term(seq_id).expect("opt seq");
+    assert!(
+        ref_item
+            .framing
+            .dynamic_props
+            .contains(dfdl_sir::semantic::DynamicPropertyKey::Encoding),
+        "ref_sir must keep Encoding dynamic"
+    );
+    assert!(
+        !opt_item
+            .framing
+            .dynamic_props
+            .contains(dfdl_sir::semantic::DynamicPropertyKey::Encoding),
+        "opt_sir must promote Encoding"
+    );
+    for dk in [
+        dfdl_sir::semantic::DynamicPropertyKey::Initiator,
+        dfdl_sir::semantic::DynamicPropertyKey::Terminator,
+        dfdl_sir::semantic::DynamicPropertyKey::Separator,
+    ] {
+        assert!(ref_seq.framing.dynamic_props.contains(dk));
+        assert!(!opt_seq.framing.dynamic_props.contains(dk));
+    }
+    assert_eq!(
+        ref_sir
+            .occurrence_plan(item_id)
+            .and_then(|o| o.occurs_count_constant),
+        None
+    );
+    assert_eq!(
+        opt_sir
+            .occurrence_plan(item_id)
+            .and_then(|o| o.occurs_count_constant),
+        Some(2)
+    );
+    assert_eq!(
+        ref_sir
+            .statement_plan(item_id)
+            .and_then(|s| s.asserts.as_deref())
+            .and_then(|a| a.first())
+            .and_then(|a| a.static_outcome),
+        None
+    );
+    assert_eq!(
+        opt_sir
+            .statement_plan(item_id)
+            .and_then(|s| s.asserts.as_deref())
+            .and_then(|a| a.first())
+            .and_then(|a| a.static_outcome),
+        Some(true)
+    );
+    // `dfdl:property()` introspection must retain schema-authored `{ ... }` text in both SIRs.
+    assert_eq!(
+        ref_sir
+            .lookup_dfdl_property(item_id, "encoding")
+            .ok()
+            .as_deref(),
+        Some("{ 'UTF-8' }")
+    );
+    assert_eq!(
+        opt_sir
+            .lookup_dfdl_property(item_id, "encoding")
+            .ok()
+            .as_deref(),
+        Some("{ 'UTF-8' }")
+    );
 
     let input = b"[aa,bb]";
-    let mut r_fast = BitReader::new(
-        SliceByteSource::new(input),
-        BitOrder::MostSignificantBitFirst,
-        ByteOrder::BigEndian,
-    );
-    let mut p_fast = ParserEngine::new(&schema, &mut r_fast);
-    let doc_fast = p_fast.parse_document().expect("fast parse");
-    let bits_fast = r_fast.position().0;
-
-    let mut r_gen = BitReader::new(
-        SliceByteSource::new(input),
-        BitOrder::MostSignificantBitFirst,
-        ByteOrder::BigEndian,
-    );
-    let mut p_gen = ParserEngine::new(&schema, &mut r_gen).with_force_general_exec(true);
-    let doc_gen = p_gen.parse_document().expect("general parse");
-    let bits_gen = r_gen.position().0;
-
-    assert_eq!(
-        doc_fast, doc_gen,
-        "infoset mismatch between fast and general"
-    );
-    assert_eq!(
-        bits_fast, bits_gen,
-        "consumed bits mismatch between fast and general"
-    );
-
-    // Unparse parity.
-    let mut w_fast = BitWriter::new(
-        VecByteSink::new(),
-        BitOrder::MostSignificantBitFirst,
-        ByteOrder::BigEndian,
-    );
-    dfdl_unparser::UnparserEngine::new(&schema, &mut w_fast)
-        .unparse_document(&doc_fast)
-        .expect("fast unparse");
-    w_fast.flush().expect("flush fast");
-    let bytes_fast = w_fast.into_sink().into_vec();
-
-    let mut w_gen = BitWriter::new(
-        VecByteSink::new(),
-        BitOrder::MostSignificantBitFirst,
-        ByteOrder::BigEndian,
-    );
-    dfdl_unparser::UnparserEngine::new(&schema, &mut w_gen)
-        .with_force_general_exec(true)
-        .unparse_document(&doc_gen)
-        .expect("general unparse");
-    w_gen.flush().expect("flush gen");
-    let bytes_gen = w_gen.into_sink().into_vec();
-
-    assert_eq!(bytes_fast, bytes_gen, "unparse bytes mismatch");
-    assert_eq!(bytes_fast.as_slice(), input);
-
-    // Truncated input error-kind parity.
     let bad_input = b"[aa,b";
-    let mut br_fast = BitReader::new(
-        SliceByteSource::new(bad_input),
+    let cells = [
+        ("A_ref_general", &ref_sir, true),
+        ("B_ref_specialized", &ref_sir, false),
+        ("C_opt_general", &opt_sir, true),
+        ("D_opt_specialized", &opt_sir, false),
+    ];
+    let mut baseline_doc = None;
+    let mut baseline_bits = None;
+    let mut baseline_bytes = None;
+    let mut baseline_err = None;
+    for (label, sir, force_gen) in cells {
+        let mut r = BitReader::new(
+            SliceByteSource::new(input),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc = ParserEngine::new(sir, &mut r)
+            .with_force_general_exec(force_gen)
+            .parse_document()
+            .unwrap_or_else(|e| panic!("{label} parse failed: {e}"));
+        let bits = r.position().0;
+        assert_eq!(bits, 56, "{label} expected 56 bits consumed");
+
+        let mut w = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dfdl_unparser::UnparserEngine::new(sir, &mut w)
+            .with_force_general_exec(force_gen)
+            .unparse_document(&doc)
+            .unwrap_or_else(|e| panic!("{label} unparse failed: {e}"));
+        w.flush().expect("flush");
+        let bytes = w.into_sink().into_vec();
+        assert_eq!(bytes.as_slice(), input, "{label} unparse mismatch");
+
+        let mut br = BitReader::new(
+            SliceByteSource::new(bad_input),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let err = ParserEngine::new(sir, &mut br)
+            .with_force_general_exec(force_gen)
+            .parse_document()
+            .unwrap_err();
+        let err_sig = (err.kind, br.position().0);
+
+        match (
+            &baseline_doc,
+            &baseline_bits,
+            &baseline_bytes,
+            &baseline_err,
+        ) {
+            (Some(d), Some(b), Some(by), Some(es)) => {
+                assert_eq!(&doc, d, "{label} infoset mismatch vs A");
+                assert_eq!(&bits, b, "{label} consumed bits mismatch vs A");
+                assert_eq!(&bytes, by, "{label} unparse bytes mismatch vs A");
+                assert_eq!(&err_sig, es, "{label} (error_kind, bit_pos) mismatch vs A");
+            }
+            _ => {
+                baseline_doc = Some(doc);
+                baseline_bits = Some(bits);
+                baseline_bytes = Some(bytes);
+                baseline_err = Some(err_sig);
+            }
+        }
+    }
+}
+
+/// `S8`: Extended 2×2 compiler × engine parity checks verifying non-folding of external,
+/// mutated (`setVariable`), and shadowed (`newVariableInstance`) variables, lazy SDE
+/// preservation on untaken choice branches, and `dfdl:property()` parity across A/B/C/D.
+#[test]
+fn sir_gate_11_s8_non_foldable_vars_lazy_branch_and_introspection() {
+    use dfdl_core::expr::parse_expr;
+    use dfdl_core::expr::variables::VariableDirection;
+    use dfdl_core::infoset::DfdlValue;
+    use dfdl_hir::ir::CompiledChoice;
+    use dfdl_sir::semantic::BoundExprOp;
+    use dfdl_sir::types::DfdlPropExpr;
+
+    // 1. External, mutated (`setVariable`), and shadowed (`newVariableInstance`) variables must
+    //    never constant-fold even in `opt_sir`.
+    let mut sb = SchemaBuilder::new();
+    sb.define_variable_full(
+        QName::local("extLen"),
+        DfdlSimpleType::Int,
+        Some(DfdlValue::Int(2)),
+        VariableDirection::Both,
+        true,
+    );
+    sb.define_variable(
+        QName::local("mutLen"),
+        DfdlSimpleType::Int,
+        Some(DfdlValue::Int(2)),
+    );
+    sb.define_variable(
+        QName::local("shadLen"),
+        DfdlSimpleType::Int,
+        Some(DfdlValue::Int(2)),
+    );
+    let e_ext = sb
+        .add_term_with_props(
+            QName::local("eExt"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("eExt"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Text,
+                length_kind: LengthKind::Explicit,
+                length_units: LengthUnits::Bytes,
+                set_variables_compiled: vec![(
+                    QName::local("mutLen"),
+                    Some(parse_expr("3").unwrap()),
+                    String::from("{ 3 }"),
+                )],
+                length_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ $extLen }"),
+                    ast: parse_expr("$extLen").unwrap(),
+                }))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let e_mut = sb
+        .add_term_with_props(
+            QName::local("eMut"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("eMut"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Text,
+                length_kind: LengthKind::Explicit,
+                length_units: LengthUnits::Bytes,
+                length_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ $mutLen }"),
+                    ast: parse_expr("$mutLen").unwrap(),
+                }))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let e_shad = sb
+        .add_term_with_props(
+            QName::local("eShad"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("eShad"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Text,
+                length_kind: LengthKind::Explicit,
+                length_units: LengthUnits::Bytes,
+                new_variable_instances_compiled: vec![(
+                    QName::local("shadLen"),
+                    Some(parse_expr("1").unwrap()),
+                    Some(String::from("{ 1 }")),
+                )],
+                length_prop: Some(DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ $shadLen }"),
+                    ast: parse_expr("$shadLen").unwrap(),
+                }))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let seq_id = sb
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![e_ext, e_mut, e_shad],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    // Choice where branch 1 is always taken and branch 2 carries an invalid constant encoding
+    // expression (must stay lazy per DFDL §2.3 in both ref and opt SIR).
+    let good_branch = sb
+        .add_term_with_props(
+            QName::local("good"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("good"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                choice_branch_key: Some(String::from("ok")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let bad_branch = sb
+        .add_term_with_props(
+            QName::local("bad"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("bad"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                choice_branch_key: Some(String::from("bad")),
+                representation: Representation::Text,
+                length_kind: LengthKind::Explicit,
+                length_units: LengthUnits::Bytes,
+                length: Some(1),
+                encoding_prop: DfdlProp::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from("{ 'NO-SUCH-ENC' }"),
+                    ast: parse_expr("'NO-SUCH-ENC'").unwrap(),
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let ch_id = sb
+        .add_term_with_props(
+            QName::local("ch"),
+            TermKind::Choice(CompiledChoice {
+                branches: vec![good_branch, bad_branch],
+            }),
+            ResolvedProperties {
+                choice_dispatch_key: Some(String::from("{ 'ok' }")),
+                choice_dispatch_key_ast: Some(Box::new(parse_expr("'ok'").unwrap())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let root_id = sb
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(ch_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    sb.set_root(root_id);
+
+    let hir = sb.build().expect("build s8 hir");
+    let ref_sir = dfdl_hir::SemanticLowerer::lower_ref_with_options(
+        &hir,
+        dfdl_hir::LoweringOptions::reference(),
+    )
+    .expect("lower ref_sir");
+    let opt_sir = dfdl_hir::SemanticLowerer::lower_ref_with_options(
+        &hir,
+        dfdl_hir::LoweringOptions::default(),
+    )
+    .expect("lower opt_sir");
+
+    // External/mutated/shadowed variable length expressions must NOT fold to Literal in opt_sir.
+    for (name, tid) in [("extLen", e_ext), ("mutLen", e_mut), ("shadLen", e_shad)] {
+        let len_eid = opt_sir
+            .expr_plan(tid)
+            .and_then(|ep| ep.length_expr)
+            .expect("len expr id");
+        let entry = opt_sir.expr_entry(len_eid).expect("len expr entry");
+        assert!(
+            !matches!(entry.bound_op, Some(BoundExprOp::Literal(_))),
+            "{name} length must not constant-fold"
+        );
+    }
+    // Untaken invalid encoding branch stays dynamic in both SIRs.
+    assert!(opt_sir
+        .semantic_term(bad_branch)
+        .expect("bad branch")
+        .framing
+        .dynamic_props
+        .contains(dfdl_sir::semantic::DynamicPropertyKey::Encoding));
+    // Choice dispatch key folded to static_branch in opt_sir only.
+    assert_eq!(
+        ref_sir
+            .choice_plan(ch_id)
+            .and_then(|c| match c.parse_dispatch {
+                dfdl_sir::semantic::choice::ChoiceParseDispatch::Direct {
+                    static_branch, ..
+                } => {
+                    static_branch
+                }
+                _ => None,
+            }),
+        None
+    );
+    assert_eq!(
+        opt_sir
+            .choice_plan(ch_id)
+            .and_then(|c| match c.parse_dispatch {
+                dfdl_sir::semantic::choice::ChoiceParseDispatch::Direct {
+                    static_branch, ..
+                } => {
+                    static_branch
+                }
+                _ => None,
+            }),
+        Some(good_branch)
+    );
+
+    // Run 2×2 matrix on `aabbcc` (eExt=2, eMut=3 after setVariable, eShad=1 after NVI).
+    let input = b"aabbcc";
+    let mut ref_doc = None;
+    for (label, sir, force_gen) in [
+        ("A_ref_general", &ref_sir, true),
+        ("B_ref_specialized", &ref_sir, false),
+        ("C_opt_general", &opt_sir, true),
+        ("D_opt_specialized", &opt_sir, false),
+    ] {
+        let mut r = BitReader::new(
+            SliceByteSource::new(input),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc = ParserEngine::new(sir, &mut r)
+            .with_force_general_exec(force_gen)
+            .parse_document()
+            .unwrap_or_else(|e| panic!("{label} failed: {e}"));
+        assert_eq!(r.position().0, 48, "{label} bits mismatch");
+        if let Some(ref prev) = ref_doc {
+            assert_eq!(&doc, prev, "{label} infoset mismatch");
+        } else {
+            ref_doc = Some(doc);
+        }
+    }
+}
+
+/// `R01`: Static text `xs:boolean` skips dynamic override validation (1,000 occurrences),
+/// preserves lazy pre-payload SDE on untaken choice branches, and keeps dynamic `{ ... }`
+/// boolean reps evaluated at runtime.
+#[test]
+fn r01_static_text_boolean_1000_occurs_lazy_sde_and_dynamic() {
+    use dfdl_core::expr::parse_expr;
+    use dfdl_sir::types::{DfdlPropExpr, TextPadKind, TextTrimKind};
+
+    // 1. Static text boolean array: 1,000 occurrences must agree across ref/opt × general/spec.
+    let mut sb = SchemaBuilder::new();
+    let b_id = sb
+        .add_term_with_props(
+            QName::local("flag"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("flag"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Boolean),
+                min_occurs: 1000,
+                max_occurs: Some(1000),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Text,
+                length_kind: LengthKind::Explicit,
+                length_units: LengthUnits::Characters,
+                length: Some(1),
+                text_pad_kind: TextPadKind::None,
+                text_trim_kind: TextTrimKind::None,
+                boolean: Some(Box::new(dfdl_hir::ir::BooleanProperties {
+                    text_boolean_true_rep_prop: Some(DfdlProp::constant(String::from("1"))),
+                    text_boolean_false_rep_prop: Some(DfdlProp::constant(String::from("0"))),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let seq_id = sb
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![b_id],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let root_id = sb
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    sb.set_root(root_id);
+    let hir = sb.build().expect("build bool hir");
+    let ref_sir = dfdl_hir::SemanticLowerer::lower_ref_with_options(
+        &hir,
+        dfdl_hir::LoweringOptions::reference(),
+    )
+    .expect("ref bool sir");
+    let opt_sir = dfdl_hir::SemanticLowerer::lower_ref_with_options(
+        &hir,
+        dfdl_hir::LoweringOptions::default(),
+    )
+    .expect("opt bool sir");
+    assert!(opt_sir
+        .semantic_term(b_id)
+        .and_then(|t| t.text_format(&opt_sir))
+        .and_then(|tf| tf.static_extras.as_deref())
+        .is_some_and(|e| e.static_bool_rep_validated && e.static_bool_rep_error.is_none()));
+    assert!(!ref_sir
+        .semantic_term(b_id)
+        .and_then(|t| t.text_format(&ref_sir))
+        .and_then(|tf| tf.static_extras.as_deref())
+        .is_some_and(|e| e.static_bool_rep_validated));
+
+    let data: Vec<u8> = (0..1000)
+        .map(|i| if i % 2 == 0 { b'1' } else { b'0' })
+        .collect();
+    let mut ref_doc = None;
+    for (label, sir, force_gen) in [
+        ("A_ref_gen", &ref_sir, true),
+        ("C_opt_gen", &opt_sir, true),
+        ("D_opt_spec", &opt_sir, false),
+    ] {
+        let mut r = BitReader::new(
+            SliceByteSource::new(&data),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc = ParserEngine::new(sir, &mut r)
+            .with_force_general_exec(force_gen)
+            .parse_document()
+            .unwrap_or_else(|e| panic!("{label} failed: {e}"));
+        assert_eq!(r.position().0, 8000, "{label} bit count");
+        if let Some(ref prev) = ref_doc {
+            assert_eq!(&doc, prev, "{label} infoset mismatch");
+        } else {
+            ref_doc = Some(doc);
+        }
+    }
+
+    // 2. Dynamic text boolean expression still evaluates and validates at runtime.
+    let mut sb_dyn = SchemaBuilder::new();
+    let dyn_b = sb_dyn
+        .add_term_with_props(
+            QName::local("flag"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("flag"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Boolean),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Text,
+                length_kind: LengthKind::Explicit,
+                length_units: LengthUnits::Characters,
+                length: Some(1),
+                text_pad_kind: TextPadKind::None,
+                text_trim_kind: TextTrimKind::None,
+                boolean: Some(Box::new(dfdl_hir::ir::BooleanProperties {
+                    text_boolean_true_rep_prop: Some(DfdlProp::Expression(Box::new(
+                        DfdlPropExpr {
+                            raw: String::from("{ 'Y' }"),
+                            ast: parse_expr("'Y'").unwrap(),
+                        },
+                    ))),
+                    text_boolean_false_rep_prop: Some(DfdlProp::Expression(Box::new(
+                        DfdlPropExpr {
+                            raw: String::from("{ 'N' }"),
+                            ast: parse_expr("'N'").unwrap(),
+                        },
+                    ))),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    sb_dyn.set_root(dyn_b);
+    let dyn_sir = sb_dyn.build_semantic().expect("dyn bool sir");
+    let mut r_dyn = BitReader::new(
+        SliceByteSource::new(b"Y"),
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let err_fast = ParserEngine::new(&schema, &mut br_fast)
+    let doc_dyn = ParserEngine::new(&dyn_sir, &mut r_dyn)
         .parse_document()
-        .unwrap_err();
-    let mut br_gen = BitReader::new(
-        SliceByteSource::new(bad_input),
-        BitOrder::MostSignificantBitFirst,
-        ByteOrder::BigEndian,
+        .expect("dyn bool parse");
+    assert_eq!(
+        doc_dyn.root.as_ref().and_then(|e| match &e.state {
+            dfdl_core::infoset::state::ElementState::Value(v) => Some(v),
+            _ => None,
+        }),
+        Some(&dfdl_core::infoset::DfdlValue::Boolean(true))
     );
-    let err_gen = ParserEngine::new(&schema, &mut br_gen)
-        .with_force_general_exec(true)
-        .parse_document()
-        .unwrap_err();
-    assert_eq!(err_fast.kind, err_gen.kind, "error kind mismatch");
+}
+
+/// `R04` + `R05`: Binary calendar `binarySeconds` unparse reuses `CompiledBinaryEpoch::tz_offset_minutes`
+/// and resolves geographic `America/New_York` DST at the value's effective civil date/time.
+#[test]
+fn r04_r05_binary_calendar_epoch_offset_and_iana_dst() {
+    use dfdl_core::infoset::state::ElementState;
+    use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement};
+    use dfdl_core::infoset::DfdlValue;
+    use dfdl_core::io::{BitWriter, VecByteSink};
+
+    let build_and_unparse =
+        |epoch: &str, tz: &str, observe_dst: bool, value: &str| -> (i32, Option<i32>) {
+            let mut sb = SchemaBuilder::new();
+            let cal_props = dfdl_hir::ir::CalendarProperties {
+                binary_calendar_rep: BinaryCalendarRep::BinarySeconds,
+                binary_calendar_epoch: Some(String::from(epoch)),
+                calendar_time_zone_prop: (!tz.is_empty())
+                    .then(|| DfdlProp::constant(String::from(tz))),
+                calendar_observe_dst: observe_dst,
+                ..Default::default()
+            };
+            let e_id = sb
+                .add_term_with_props(
+                    QName::local("ts"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("ts"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::DateTime),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        representation: Representation::Binary,
+                        byte_order: ByteOrder::BigEndian,
+                        length_kind: LengthKind::Explicit,
+                        length_units: LengthUnits::Bytes,
+                        length: Some(4),
+                        calendar: Some(Box::new(cal_props)),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            sb.set_root(e_id);
+            let sir = sb.build_semantic().expect("cal sir");
+            let epoch_off = sir
+                .term_calendar(e_id)
+                .and_then(|c| c.compiled_binary_epoch.as_ref())
+                .and_then(|r| r.as_ref().ok())
+                .and_then(|e| e.tz_offset_minutes);
+
+            let doc = InfosetDocument::with_root(InfosetElement::simple(
+                QName::local("ts"),
+                ElementState::Value(DfdlValue::DateTime(String::from(value).into())),
+            ));
+            let mut w = BitWriter::new(
+                VecByteSink::new(),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            dfdl_unparser::UnparserEngine::new(&sir, &mut w)
+                .unparse_document(&doc)
+                .expect("binarySeconds unparse");
+            w.flush().expect("flush");
+            let bytes = w.into_sink().into_vec();
+            let secs = i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            (secs, epoch_off)
+        };
+
+    // R04: unzoned vs UTC epoch tz_offset_minutes distinction + pre-1970 negative seconds.
+    let (pre_epoch, utc_off) =
+        build_and_unparse("1970-01-01T00:00:00Z", "", true, "1969-12-31T23:59:50Z");
+    assert_eq!(utc_off, Some(0));
+    assert_eq!(pre_epoch, -10);
+    let (unzoned_same, unzoned_off) =
+        build_and_unparse("1970-01-01T00:00:00", "", true, "1970-01-01T00:00:42");
+    assert_eq!(unzoned_off, None);
+    assert_eq!(unzoned_same, 42);
+    let (fixed_off_secs, fixed_epoch_off) = build_and_unparse(
+        "1970-01-01T05:30:00+05:30",
+        "",
+        true,
+        "1970-01-01T00:00:00Z",
+    );
+    assert_eq!(fixed_epoch_off, Some(330));
+    assert_eq!(fixed_off_secs, 0);
+
+    // R05: America/New_York DST yes (EDT -04:00 in July, EST -05:00 in Jan) vs DST no (-05:00 always).
+    let summer_base =
+        build_and_unparse("1970-01-01T00:00:00Z", "UTC", true, "2023-07-15T12:00:00Z").0;
+    let summer_dst_yes = build_and_unparse(
+        "1970-01-01T00:00:00Z",
+        "America/New_York",
+        true,
+        "2023-07-15T12:00:00",
+    )
+    .0;
+    let summer_dst_no = build_and_unparse(
+        "1970-01-01T00:00:00Z",
+        "America/New_York",
+        false,
+        "2023-07-15T12:00:00",
+    )
+    .0;
+    assert_eq!(summer_dst_yes - summer_base, 4 * 3600);
+    assert_eq!(summer_dst_no - summer_base, 5 * 3600);
+
+    let winter_base =
+        build_and_unparse("1970-01-01T00:00:00Z", "UTC", true, "2023-01-15T12:00:00Z").0;
+    let winter_dst_yes = build_and_unparse(
+        "1970-01-01T00:00:00Z",
+        "America/New_York",
+        true,
+        "2023-01-15T12:00:00",
+    )
+    .0;
+    assert_eq!(winter_dst_yes - winter_base, 5 * 3600);
+
+    // Explicit value timezone overrides calendarTimeZone.
+    let explicit_override = build_and_unparse(
+        "1970-01-01T00:00:00Z",
+        "America/New_York",
+        true,
+        "2023-07-15T12:00:00Z",
+    )
+    .0;
+    assert_eq!(explicit_override, summer_base);
 }

@@ -167,6 +167,75 @@ impl PropertyIntrospectionId {
     }
 }
 
+/// Canonical static `dfdl:outputNewLine` values (DFDL §12.2) (`R03`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[repr(u8)]
+pub enum OutputNewLineKind {
+    /// Line feed (`%LF;` / `\n`).
+    #[default]
+    Lf = 0,
+    /// Carriage return + line feed (`%CR;%LF;` / `\r\n`).
+    CrLf = 1,
+    /// Carriage return (`%CR;` / `\r`).
+    Cr = 2,
+    /// Next line (`%NEL;` / `\u{0085}`).
+    Nel = 3,
+    /// Line separator (`%LS;` / `\u{2028}`).
+    Ls = 4,
+}
+
+impl OutputNewLineKind {
+    /// Parses one of the five canonical DFDL §12.2 `dfdl:outputNewLine` entity/literal spellings.
+    #[inline]
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "%LF;" | "\n" => Some(Self::Lf),
+            "%CR;%LF;" | "\r\n" => Some(Self::CrLf),
+            "%CR;" | "\r" => Some(Self::Cr),
+            "%NEL;" | "\u{0085}" => Some(Self::Nel),
+            "%LS;" | "\u{2028}" => Some(Self::Ls),
+            _ => None,
+        }
+    }
+
+    /// Returns the decoded Unicode line-ending string for this canonical kind.
+    #[inline]
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lf => "\n",
+            Self::CrLf => "\r\n",
+            Self::Cr => "\r",
+            Self::Nel => "\u{0085}",
+            Self::Ls => "\u{2028}",
+        }
+    }
+}
+
+/// Pre-parsed DFDL pad character specification (`R10`): a decoded Unicode scalar or raw byte (`%#rXX;`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CompiledPadSpec {
+    /// Single Unicode scalar value (after decoding DFDL character entities such as `%SP;`).
+    Char(char),
+    /// Single raw byte entity (`%#rXX;`).
+    RawByte(u8),
+}
+
+impl CompiledPadSpec {
+    /// Parses a raw DFDL pad property string into a typed `Char` or `RawByte` specification.
+    #[inline]
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(raw) {
+            Self::RawByte(rb)
+        } else {
+            let decoded = dfdl_core::properties::decode_dfdl_character_entities(raw);
+            Self::Char(decoded.chars().next().unwrap_or(' '))
+        }
+    }
+}
+
 /// Pre-encoded pad character payload for static character encodings (`Lot S3`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompiledPadEncoding {
@@ -196,6 +265,12 @@ pub struct StaticTextFormatExtras {
     pub compiled_bool_true_tokens: Option<Box<[Box<str>]>>,
     /// Pre-split, entity-decoded static `dfdl:textBooleanFalseRep` tokens (when valid and non-dynamic).
     pub compiled_bool_false_tokens: Option<Box<[Box<str>]>>,
+    /// Pre-parsed `dfdl:textStringPadCharacter` (`R10`), `None` when default `" "`.
+    pub string_pad_spec: Option<CompiledPadSpec>,
+    /// Pre-parsed `dfdl:textNumberPadCharacter` (`R10`), when set.
+    pub number_pad_spec: Option<CompiledPadSpec>,
+    /// Pre-parsed `dfdl:textBooleanPadCharacter` (`R10`), when set.
+    pub boolean_pad_spec: Option<CompiledPadSpec>,
     /// Pre-encoded `dfdl:textStringPadCharacter` for static encoding (`Lot S3`).
     pub encoded_string_pad: Option<CompiledPadEncoding>,
     /// Pre-encoded `dfdl:textNumberPadCharacter` for static encoding (`Lot S3`).
@@ -588,6 +663,8 @@ pub struct ExtendedFramingPlan {
     pub layer: Option<Box<str>>,
     /// Constant or raw `{ expr }` specification for `dfdl:outputNewLine`.
     pub output_new_line: Option<Box<str>>,
+    /// Pre-parsed canonical `dfdl:outputNewLine` when static and valid (`R03`).
+    pub output_new_line_kind: Option<OutputNewLineKind>,
     /// Precompiled executable stop-value plan for `dfdl:occursStopValue` (`SIR-02`).
     pub occurs_stop_value_plan: Option<Box<StopValuePlan>>,
     /// Precomputed prefix-length pattern and local type name (`P4`).
@@ -742,5 +819,48 @@ impl Default for PropertyIntrospectionPlan {
             occurs_count_constant: None,
             dyn_prop_raw: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CompiledPadSpec, OutputNewLineKind};
+
+    #[test]
+    fn output_new_line_kind_roundtrips_all_canonical_spellings() {
+        for (raw, expected, decoded) in [
+            ("%LF;", OutputNewLineKind::Lf, "\n"),
+            ("\n", OutputNewLineKind::Lf, "\n"),
+            ("%CR;%LF;", OutputNewLineKind::CrLf, "\r\n"),
+            ("\r\n", OutputNewLineKind::CrLf, "\r\n"),
+            ("%CR;", OutputNewLineKind::Cr, "\r"),
+            ("\r", OutputNewLineKind::Cr, "\r"),
+            ("%NEL;", OutputNewLineKind::Nel, "\u{0085}"),
+            ("\u{0085}", OutputNewLineKind::Nel, "\u{0085}"),
+            ("%LS;", OutputNewLineKind::Ls, "\u{2028}"),
+            ("\u{2028}", OutputNewLineKind::Ls, "\u{2028}"),
+        ] {
+            let parsed = OutputNewLineKind::parse(raw);
+            assert_eq!(parsed, Some(expected), "failed parsing '{raw:?}'");
+            assert_eq!(expected.as_str(), decoded);
+        }
+        for invalid in ["", "%NL;", "%ES;", "CRLF", "\n\r"] {
+            assert_eq!(OutputNewLineKind::parse(invalid), None);
+        }
+    }
+
+    #[test]
+    fn compiled_pad_spec_parses_raw_byte_entity_and_literal() {
+        assert_eq!(
+            CompiledPadSpec::parse("%#r00;"),
+            CompiledPadSpec::RawByte(0)
+        );
+        assert_eq!(
+            CompiledPadSpec::parse("%#rFF;"),
+            CompiledPadSpec::RawByte(0xFF)
+        );
+        assert_eq!(CompiledPadSpec::parse("%SP;"), CompiledPadSpec::Char(' '));
+        assert_eq!(CompiledPadSpec::parse("0"), CompiledPadSpec::Char('0'));
+        assert_eq!(CompiledPadSpec::parse(""), CompiledPadSpec::Char(' '));
     }
 }

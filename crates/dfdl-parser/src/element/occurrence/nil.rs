@@ -1117,7 +1117,6 @@ impl<'a> ParserEngine<'a> {
         // effective trim kind across text, numeric, calendar, and boolean format plans.
         let trim_kind = match term.simple_type() {
             Some(_) if !self.core.fused_telemetry.force_general_exec => term.effective_trim_kind(),
-            Some(_) if !self.core.fused_telemetry.force_general_exec => term.effective_trim_kind(),
             Some(st) => {
                 TextFormatPlan::effective_trim_kind(term.framing.text_trim_kind, tf, cal, st)
             }
@@ -1170,15 +1169,37 @@ impl<'a> ParserEngine<'a> {
         text_bytes: &[u8],
     ) -> DFDLResult<bool> {
         let raw_eff_enc = self.eff_encoding_sir(term);
-        let (raw_pad_str, raw_trim_kind) = self.nil_pad_char_and_trim(term);
-        // Convert the active pad character (raw-byte entity or text character) to bytes
-        // in `raw_eff_enc` so `LiteralValue` trimming operates consistently at byte level.
-        let raw_pad_bytes =
-            if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(raw_pad_str) {
-                alloc::vec![rb]
-            } else {
-                dfdl_core::encoding::try_encode_text_string(raw_pad_str, raw_eff_enc)?
-            };
+        let raw_trim_kind = match term.simple_type() {
+            Some(_) if !self.core.fused_telemetry.force_general_exec => term.effective_trim_kind(),
+            Some(st) => TextFormatPlan::effective_trim_kind(
+                term.framing.text_trim_kind,
+                term.text_format(self.core.schema),
+                term.calendar_plan(self.core.schema),
+                st,
+            ),
+            None => TextTrimKind::None,
+        };
+        // Convert the active pre-parsed pad spec (`Char` or `RawByte`, `R10`) to bytes in `raw_eff_enc`.
+        let raw_pad_bytes = match term.simple_type() {
+            Some(st) => match term.effective_pad_spec(self.core.schema, st) {
+                dfdl_sir::semantic::CompiledPadSpec::RawByte(rb) => alloc::vec![rb],
+                dfdl_sir::semantic::CompiledPadSpec::Char(ch) => {
+                    let mut buf = [0u8; 4];
+                    dfdl_core::encoding::try_encode_text_string(
+                        ch.encode_utf8(&mut buf),
+                        raw_eff_enc,
+                    )?
+                }
+            },
+            None => {
+                let (raw_pad_str, _) = self.nil_pad_char_and_trim(term);
+                if let Some(rb) = dfdl_core::properties::parse_raw_byte_entity(raw_pad_str) {
+                    alloc::vec![rb]
+                } else {
+                    dfdl_core::encoding::try_encode_text_string(raw_pad_str, raw_eff_enc)?
+                }
+            }
+        };
         for alt in alternatives {
             // Alternatives without `%#rXX;` are handled by `match_nil_decoded_text_alternatives`.
             if !alt.has_raw_byte {

@@ -294,6 +294,16 @@ pub fn extended_framing_plan_from_props_typed(
         })
     });
 
+    let output_new_line_kind = if props
+        .output_new_line_prop()
+        .is_some_and(dfdl_sir::types::DfdlProp::is_expression)
+    {
+        None
+    } else {
+        props
+            .output_new_line_str()
+            .and_then(dfdl_sir::semantic::OutputNewLineKind::parse)
+    };
     let plan = ExtendedFramingPlan {
         length_pattern: props.length_pattern().map(Box::from),
         length_pattern_regex: props.length_pattern_regex().cloned(),
@@ -301,6 +311,7 @@ pub fn extended_framing_plan_from_props_typed(
         prefix_includes_prefix_length: props.prefix_includes_prefix_length,
         layer: props.layer().map(Box::from),
         output_new_line: props.output_new_line_str().map(Box::from),
+        output_new_line_kind,
         occurs_stop_value_plan,
         prefix_extras,
     };
@@ -439,6 +450,14 @@ fn build_static_text_format_extras(
 
     // Preserve default-plan elision (`text_format_id == None`): ASCII space on UTF-8/ASCII-superset
     // encodings is handled directly by a zero-allocation `b" "` fast path at runtime.
+    let string_pad_spec = (string_pad_raw != " " && !is_expr(string_pad_raw))
+        .then(|| dfdl_sir::semantic::CompiledPadSpec::parse(string_pad_raw));
+    let number_pad_spec = number_pad_raw
+        .filter(|r| !r.is_empty() && !is_expr(r))
+        .map(dfdl_sir::semantic::CompiledPadSpec::parse);
+    let boolean_pad_spec = boolean_pad_raw
+        .filter(|r| !r.is_empty() && !is_expr(r))
+        .map(dfdl_sir::semantic::CompiledPadSpec::parse);
     let encoded_string_pad = if string_pad_raw == " "
         && dfdl_core::encoding::encoding_char_bits(props.encoding).is_none()
         && (props.encoding.is_utf8() || props.encoding.is_ascii_superset())
@@ -556,6 +575,9 @@ fn build_static_text_format_extras(
         compiled_zero_reps,
         compiled_bool_true_tokens,
         compiled_bool_false_tokens,
+        string_pad_spec,
+        number_pad_spec,
+        boolean_pad_spec,
         encoded_string_pad,
         encoded_number_pad,
         encoded_boolean_pad,

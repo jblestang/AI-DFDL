@@ -282,6 +282,25 @@ pub fn lower_expr_and_suspension_plans(
     unqualified_path_step_policy: UnqualifiedPathStepPolicy,
     slot_len: usize,
 ) -> DFDLResult<LoweredExprPlans> {
+    lower_expr_and_suspension_plans_with_options(
+        root_element_id,
+        terms,
+        variable_map,
+        unqualified_path_step_policy,
+        slot_len,
+        true,
+    )
+}
+
+/// Like [`lower_expr_and_suspension_plans`], with explicit control over constant folding (`S8`).
+pub fn lower_expr_and_suspension_plans_with_options(
+    root_element_id: NodeId,
+    terms: &[CompiledTerm],
+    variable_map: &VariableMap,
+    unqualified_path_step_policy: UnqualifiedPathStepPolicy,
+    slot_len: usize,
+    enable_const_folding: bool,
+) -> DFDLResult<LoweredExprPlans> {
     // Degenerate empty-arena fast exit requires no DFS or start-bit tracking.
     if slot_len == 0 {
         return Ok(LoweredExprPlans {
@@ -461,16 +480,18 @@ pub fn lower_expr_and_suspension_plans(
                 (ExprDependencies::default(), false)
             };
             // Lot S1: fold pure constant OVC expressions (eliminates suspensions while retaining AST).
-            let folded_val = ast_opt.as_ref().and_then(|ast| {
-                try_fold_const_expr(
-                    ast,
-                    ovc_origin,
-                    root_element_id,
-                    terms,
-                    ovc_ns,
-                    variable_map,
-                    &static_vars,
-                )
+            let folded_val = enable_const_folding.then_some(()).and_then(|()| {
+                ast_opt.as_ref().and_then(|ast| {
+                    try_fold_const_expr(
+                        ast,
+                        ovc_origin,
+                        root_element_id,
+                        terms,
+                        ovc_ns,
+                        variable_map,
+                        &static_vars,
+                    )
+                })
             });
             let (deps, bound_op) = if let Some(val) = folded_val {
                 let const_deps = ExprDependencies {
@@ -601,16 +622,18 @@ pub fn lower_expr_and_suspension_plans(
                 (ExprDependencies::default(), true, None, None)
             };
             // Lot S1: fold pure constant `setVariable` expression (preserves AST for parity testing).
-            let folded_sv = entry_ast.as_ref().and_then(|ast| {
-                try_fold_const_expr(
-                    ast,
-                    sv_origin,
-                    root_element_id,
-                    terms,
-                    &term.properties.in_scope_namespaces,
-                    variable_map,
-                    &static_vars,
-                )
+            let folded_sv = enable_const_folding.then_some(()).and_then(|()| {
+                entry_ast.as_ref().and_then(|ast| {
+                    try_fold_const_expr(
+                        ast,
+                        sv_origin,
+                        root_element_id,
+                        terms,
+                        &term.properties.in_scope_namespaces,
+                        variable_map,
+                        &static_vars,
+                    )
+                })
             });
             let (deps, bound_op) = if let Some(val) = folded_sv {
                 let const_deps = ExprDependencies {
@@ -716,16 +739,18 @@ pub fn lower_expr_and_suspension_plans(
             };
             // Lot S1: fold pure constant expressions (dynamic props, length, occursCount, assert,
             // discriminator, choiceDispatchKey, NVI, IVC) while keeping `ast` for parity checks.
-            let folded_val = ast_opt.as_ref().and_then(|ast| {
-                try_fold_const_expr(
-                    ast,
-                    origin,
-                    root_element_id,
-                    terms,
-                    origin_ns,
-                    variable_map,
-                    &static_vars,
-                )
+            let folded_val = enable_const_folding.then_some(()).and_then(|()| {
+                ast_opt.as_ref().and_then(|ast| {
+                    try_fold_const_expr(
+                        ast,
+                        origin,
+                        root_element_id,
+                        terms,
+                        origin_ns,
+                        variable_map,
+                        &static_vars,
+                    )
+                })
             });
             let (deps, bound_op) = if let Some(val) = folded_val {
                 let const_deps = ExprDependencies {

@@ -259,11 +259,41 @@ impl<'a> ParserEngine<'a> {
             other => other,
         };
         // Resolve per-element dynamic overrides only when outer framing set an override, the element
-        // is a text `xs:boolean` (requiring runtime true/false rep validation), or Semantic IR flagged
+        // is a text `xs:boolean` not yet statically validated (`R01`), or Semantic IR flagged
         // `HAS_SIMPLE_DYNAMIC_OVERRIDES`.
+        let is_text_bool = simple_type == DfdlSimpleType::Boolean
+            && term.framing.representation == Representation::Text;
+        let tf_extras = is_text_bool
+            .then(|| {
+                term.text_format(self.core.schema)
+                    .and_then(|t| t.static_extras.as_deref())
+            })
+            .flatten();
+        let static_text_bool = is_text_bool
+            && !self.core.fused_telemetry.force_general_exec
+            && self.dynamic_overrides.is_empty()
+            && !term
+                .framing
+                .dynamic_props
+                .contains(dfdl_sir::semantic::DynamicPropertyKey::TextBooleanTrueRep)
+            && !term
+                .framing
+                .dynamic_props
+                .contains(dfdl_sir::semantic::DynamicPropertyKey::TextBooleanFalseRep)
+            && !term
+                .framing
+                .dynamic_props
+                .contains(dfdl_sir::semantic::DynamicPropertyKey::Encoding);
+        // Preserve exact pre-payload SDE timing for statically invalid text booleans (`R01`).
+        if static_text_bool {
+            if let Some(err) = tf_extras.and_then(|e| e.static_bool_rep_error.as_ref()) {
+                return Err(err.to_dfdl_error());
+            }
+        }
+        let bool_needs_runtime_validation = is_text_bool
+            && !(static_text_bool && tf_extras.is_some_and(|e| e.static_bool_rep_validated));
         let needs_dynamic_overrides = !self.dynamic_overrides.is_empty()
-            || (simple_type == DfdlSimpleType::Boolean
-                && term.framing.representation == Representation::Text)
+            || bool_needs_runtime_validation
             || self.core.schema.term_analysis(term.id).is_some_and(|a| {
                 a.local_effects
                     .contains(dfdl_sir::semantic::EffectFlags::HAS_SIMPLE_DYNAMIC_OVERRIDES)
@@ -600,30 +630,59 @@ impl<'a> ParserEngine<'a> {
             }
         }
         // Validate text boolean representations against the effective encoding and framing rules
-        // (including equal-length constraints when `lengthKind` requires fixed-width comparison).
+        // (skipping re-validation when lowering already validated static props, `R01`).
         if simple_type == DfdlSimpleType::Boolean
             && term.framing.representation == Representation::Text
         {
-            let tr = overrides
-                .text_boolean_true_rep
-                .as_deref()
-                .or_else(|| tf.and_then(|t| t.text_boolean_true_rep.as_deref()));
-            let fr = overrides
-                .text_boolean_false_rep
-                .as_deref()
-                .or_else(|| tf.and_then(|t| t.text_boolean_false_rep.as_deref()));
-            let enc = overrides
-                .encoding
-                .as_ref()
-                .unwrap_or_else(|| self.core.schema.encoding(term.framing.encoding_id));
-            let _ = dfdl_core::properties::entities::validate_and_decode_text_boolean_reps(
-                tr,
-                fr,
-                term.framing.ignore_case,
-                dfdl_sir::semantic::text_boolean_requires_equal_length_from_framing(&term.framing),
-                term.framing.length_units == LengthUnits::Characters,
-                enc,
-            )?;
+            let extras = tf.and_then(|t| t.static_extras.as_deref());
+            let no_runtime_bool_overrides = overrides.text_boolean_true_rep.is_none()
+                && overrides.text_boolean_false_rep.is_none()
+                && overrides.encoding.is_none();
+            if !self.core.fused_telemetry.force_general_exec && no_runtime_bool_overrides {
+                if let Some(err) = extras.and_then(|e| e.static_bool_rep_error.as_ref()) {
+                    return Err(err.to_dfdl_error());
+                }
+                if extras.is_some_and(|e| e.static_bool_rep_validated) {
+                    // Already validated during lowering.
+                } else {
+                    let tr = tf.and_then(|t| t.text_boolean_true_rep.as_deref());
+                    let fr = tf.and_then(|t| t.text_boolean_false_rep.as_deref());
+                    let enc = self.core.schema.encoding(term.framing.encoding_id);
+                    let _ = dfdl_core::properties::entities::validate_and_decode_text_boolean_reps(
+                        tr,
+                        fr,
+                        term.framing.ignore_case,
+                        dfdl_sir::semantic::text_boolean_requires_equal_length_from_framing(
+                            &term.framing,
+                        ),
+                        term.framing.length_units == LengthUnits::Characters,
+                        enc,
+                    )?;
+                }
+            } else {
+                let tr = overrides
+                    .text_boolean_true_rep
+                    .as_deref()
+                    .or_else(|| tf.and_then(|t| t.text_boolean_true_rep.as_deref()));
+                let fr = overrides
+                    .text_boolean_false_rep
+                    .as_deref()
+                    .or_else(|| tf.and_then(|t| t.text_boolean_false_rep.as_deref()));
+                let enc = overrides
+                    .encoding
+                    .as_ref()
+                    .unwrap_or_else(|| self.core.schema.encoding(term.framing.encoding_id));
+                let _ = dfdl_core::properties::entities::validate_and_decode_text_boolean_reps(
+                    tr,
+                    fr,
+                    term.framing.ignore_case,
+                    dfdl_sir::semantic::text_boolean_requires_equal_length_from_framing(
+                        &term.framing,
+                    ),
+                    term.framing.length_units == LengthUnits::Characters,
+                    enc,
+                )?;
+            }
         }
         // Evaluate and DFDL-entity-decode dynamic `textStandardExponentRep`.
         if needs_exp_rep {

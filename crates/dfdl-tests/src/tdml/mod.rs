@@ -266,6 +266,8 @@ pub struct TdmlReport {
     pub failed: usize,
     /// Ordered diagnostic failure descriptions for each failing test case.
     pub failure_messages: Vec<String>,
+    /// Case names (`tc.name`) that recorded a failure in this suite run.
+    pub failed_cases: Vec<String>,
 }
 
 impl TdmlReport {

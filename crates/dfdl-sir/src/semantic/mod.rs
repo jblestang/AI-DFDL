@@ -126,9 +126,10 @@ pub use expr_plan::{
     VarSlot,
 };
 pub use format::{
-    BinaryFormatPlan, BinaryFormatPlanId, CompiledPadEncoding, ExtendedFramingId,
-    ExtendedFramingPlan, PrefixLengthExtras, PropertyIntrospectionId, PropertyIntrospectionPlan,
-    StaticTextFormatExtras, StopValueAlt, StopValuePlan, TextFormatPlan, TextFormatPlanId,
+    BinaryFormatPlan, BinaryFormatPlanId, CompiledPadEncoding, CompiledPadSpec, ExtendedFramingId,
+    ExtendedFramingPlan, OutputNewLineKind, PrefixLengthExtras, PropertyIntrospectionId,
+    PropertyIntrospectionPlan, StaticTextFormatExtras, StopValueAlt, StopValuePlan, TextFormatPlan,
+    TextFormatPlanId,
 };
 pub use frame_plan::{
     AlignedFieldKind, AlignedFieldOp, DirectBranchBody, DirectBranchPlan, DirectFramePlan,

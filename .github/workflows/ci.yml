@@ -199,9 +199,10 @@ jobs:
   strict-tdml:
     name: Strict-Property TDML Telemetry
     runs-on: ubuntu-latest
-    # Regression ceiling: upstream Daffodil TDML includes legacy Compat-only schemas
-    # and Daffodil RSDE expectations. Enforce `TDML_STRICT_MAX_FAILURES` so strict-mode
-    # regressions fail CI immediately without masking new property/backtracking breaks.
+    # Regression gate: upstream Daffodil TDML includes legacy Compat-only schemas
+    # and Daffodil RSDE expectations. Enforces BOTH the nominative baseline
+    # (`crates/dfdl-tests/strict_tdml_baseline.txt`) AND `TDML_STRICT_MAX_FAILURES`
+    # so no new failure can be masked by an unrelated fix.
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

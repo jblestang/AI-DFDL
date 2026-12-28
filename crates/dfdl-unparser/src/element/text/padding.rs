@@ -131,17 +131,14 @@ impl<'a> UnparserEngine<'a> {
             return self.writer.write_bytes(s.as_bytes());
         }
 
-        // Resolve pad specification: either a raw byte entity (`%#rXX;`) or a Unicode character.
+        // Resolve pre-parsed pad specification: either a raw byte entity (`%#rXX;`) or a Unicode scalar (`R10`).
+        // Retain `pad_str` strictly for diagnostic messages and raw-pad helper calls.
         let pad_str = pad_char_for_value(self.core.schema, term, val);
-        let pad_raw_byte = dfdl_core::properties::parse_raw_byte_entity(pad_str);
-        // Use NUL as a dummy `char` when `pad_raw_byte` is `Some` so `pad_char_str` stays initialized;
-        // raw-byte branches never read `pad_ch` or `pad_char_str`.
-        let pad_ch = if pad_raw_byte.is_some() {
-            '\0'
-        } else {
-            // Fall back to ASCII space `' '` if the resolved pad string is empty.
-            pad_str.chars().next().unwrap_or(' ')
-        };
+        let (pad_raw_byte, pad_ch) =
+            match term.effective_pad_spec(self.core.schema, val.simple_type()) {
+                dfdl_sir::semantic::CompiledPadSpec::RawByte(rb) => (Some(rb), '\0'),
+                dfdl_sir::semantic::CompiledPadSpec::Char(ch) => (None, ch),
+            };
         // Encode `pad_ch` once into a 4-byte stack UTF-8 buffer for `check_unmappable_text`.
         let mut pad_char_buf = [0u8; 4];
         let pad_char_str = pad_ch.encode_utf8(&mut pad_char_buf);

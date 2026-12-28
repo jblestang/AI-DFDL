@@ -234,10 +234,32 @@ pub fn calendar_plan_from_props_any(
         } else {
             Some(
                 match dfdl_infoset::iso_calendar::parse_xs_date_time_wall_ms(epoch_str) {
-                    Ok((wall_ms, tz_suffix)) => Ok(CompiledBinaryEpoch {
-                        wall_ms,
-                        tz_suffix: Box::from(tz_suffix),
-                    }),
+                    Ok((wall_ms, tz_suffix)) => {
+                        let tz_res = if tz_suffix.is_empty() {
+                            Ok(None)
+                        } else {
+                            match dfdl_sir::common::calendar_props::parse_numeric_tz_offset(
+                                tz_suffix,
+                            ) {
+                                Ok(Some(mins)) => Ok(Some(mins)),
+                                _ => Err(Box::new(DeferredExprError::from_dfdl_error(
+                                    &dfdl_types::error::DFDLError::sde(
+                                        dfdl_types::SdeKind::InvalidCalendarConfig,
+                                        &alloc::format!(
+                                            "Schema Definition Error: Invalid binaryCalendarEpoch timezone '{}'",
+                                            tz_suffix
+                                        ),
+                                    ),
+                                    dfdl_types::SdeKind::InvalidCalendarConfig,
+                                ))),
+                            }
+                        };
+                        tz_res.map(|tz_offset_minutes| CompiledBinaryEpoch {
+                            wall_ms,
+                            tz_suffix: Box::from(tz_suffix),
+                            tz_offset_minutes,
+                        })
+                    }
                     Err(e) => Err(Box::new(DeferredExprError::from_dfdl_error(
                         &e,
                         dfdl_types::SdeKind::InvalidCalendarConfig,
@@ -334,6 +356,10 @@ pub fn calendar_plan_from_props_any(
         observe_dst: props.calendar_observe_dst(),
         text_calendar_justification: props.text_calendar_justification(),
         text_calendar_pad_character: props.text_calendar_pad_character().map(String::from),
+        calendar_pad_spec: props
+            .text_calendar_pad_character()
+            .filter(|raw| !raw.is_empty())
+            .map(dfdl_sir::semantic::CompiledPadSpec::parse),
         compiled_calendar_pad: props
             .text_calendar_pad_character()
             .and_then(|raw| super::format::preencode_pad_char(raw, props))

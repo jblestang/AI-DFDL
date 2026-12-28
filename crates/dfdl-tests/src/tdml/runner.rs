@@ -674,6 +674,7 @@ impl TdmlRunner {
             xfailed: 0,
             failed: 0,
             failure_messages: Vec::new(),
+            failed_cases: Vec::new(),
         };
 
         // Share imported schema file contents and compiled SemanticSchemas across cases in the suite.
@@ -692,7 +693,11 @@ impl TdmlRunner {
         };
         // Execute test cases sequentially so schema_cache maximizes reuse across sibling cases.
         for tc in &suite.test_cases {
+            let prev_failed = run_env.report.failed;
             Self::run_single_test_case(suite, tc, &mut run_env);
+            if run_env.report.failed > prev_failed {
+                run_env.report.failed_cases.push(tc.name.clone());
+            }
         }
 
         // Emit clustered failure summary to stderr only when TDML_DEBUG is enabled.

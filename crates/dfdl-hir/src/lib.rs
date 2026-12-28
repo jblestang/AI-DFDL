@@ -27,7 +27,7 @@ pub use ir::{
     CompiledChoice, CompiledElement, CompiledSchema, CompiledSequence, CompiledTerm, CompiledType,
     ResolvedProperties, TermKind,
 };
-pub use lowering::SemanticLowerer;
+pub use lowering::{LoweringOptions, SemanticLowerer};
 pub use properties::{PropertyMergePolicy, PropertyMeta, PropertyScope, PropertyStore};
 
 #[cfg(any(test, feature = "test-helpers"))]

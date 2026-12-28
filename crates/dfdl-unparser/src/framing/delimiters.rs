@@ -296,25 +296,15 @@ impl<'a> UnparserEngine<'a> {
         {
             return self.resolve_output_new_line(term).map(Cow::Owned);
         }
-        // Fast path for the five DFDL-permitted static `outputNewLine` values (and default `%LF;`).
-        match self
-            .core
-            .schema
-            .term_extended_framing(term.id)
-            .and_then(|e| e.output_new_line.as_deref())
-        {
-            // `%LF;` (and unspecified default) maps to Unix LF (U+000A).
-            Some("%LF;" | "\n") | None => Ok(Cow::Borrowed("\n")),
-            // `%CR;%LF;` maps to Windows/Internet CRLF.
-            Some("%CR;%LF;" | "\r\n") => Ok(Cow::Borrowed("\r\n")),
-            // `%CR;` maps to bare Carriage Return (U+000D).
-            Some("%CR;" | "\r") => Ok(Cow::Borrowed("\r")),
-            // `%NEL;` maps to EBCDIC/Unicode Next Line (U+0085).
-            Some("%NEL;" | "\u{0085}") => Ok(Cow::Borrowed("\u{0085}")),
-            // `%LS;` maps to Unicode Line Separator (U+2028).
-            Some("%LS;" | "\u{2028}") => Ok(Cow::Borrowed("\u{2028}")),
-            // Delegate non-canonical or invalid static literals to `resolve_output_new_line` for SDE reporting.
-            Some(_) => self.resolve_output_new_line(term).map(Cow::Owned),
+        // Fast path for the five DFDL-permitted static `outputNewLine` values (and default `%LF;`, `R03`).
+        let ext_opt = self.core.schema.term_extended_framing(term.id);
+        match ext_opt.and_then(|e| e.output_new_line.as_deref()) {
+            None => Ok(Cow::Borrowed("\n")),
+            Some(_) => match ext_opt.and_then(|e| e.output_new_line_kind) {
+                Some(kind) => Ok(Cow::Borrowed(kind.as_str())),
+                // Delegate non-canonical or invalid static literals to `resolve_output_new_line` for SDE reporting.
+                None => self.resolve_output_new_line(term).map(Cow::Owned),
+            },
         }
     }
 
@@ -687,7 +677,7 @@ impl<'a> UnparserEngine<'a> {
                     let needs_nl = sd.unparse_decoded_text.is_none()
                         && Self::contains_unescaped_nl_entity(&sd.unparse_first_alt);
                     let nl_kind_opt = if !needs_nl {
-                        Some(0u8)
+                        Some(dfdl_sir::semantic::OutputNewLineKind::Lf)
                     } else if term
                         .framing
                         .dynamic_props
@@ -695,18 +685,10 @@ impl<'a> UnparserEngine<'a> {
                     {
                         None
                     } else {
-                        match self
-                            .core
-                            .schema
-                            .term_extended_framing(term.id)
-                            .and_then(|e| e.output_new_line.as_deref())
-                        {
-                            None | Some("%LF;" | "\n") => Some(0u8),
-                            Some("%CR;%LF;" | "\r\n") => Some(1u8),
-                            Some("%CR;" | "\r") => Some(2u8),
-                            Some("%NEL;" | "\u{0085}") => Some(3u8),
-                            Some("%LS;" | "\u{2028}") => Some(4u8),
-                            Some(_) => None,
+                        let ext_opt = self.core.schema.term_extended_framing(term.id);
+                        match ext_opt.and_then(|e| e.output_new_line.as_deref()) {
+                            None => Some(dfdl_sir::semantic::OutputNewLineKind::Lf),
+                            Some(_) => ext_opt.and_then(|e| e.output_new_line_kind),
                         }
                     };
                     if let Some(nl_kind) = nl_kind_opt {

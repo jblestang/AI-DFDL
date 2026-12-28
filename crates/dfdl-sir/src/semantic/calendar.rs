@@ -259,13 +259,15 @@ impl BcdNumericLayout {
     }
 }
 
-/// Pre-parsed `dfdl:binaryCalendarEpoch` wall-clock milliseconds and timezone suffix (`P4`).
+/// Pre-parsed `dfdl:binaryCalendarEpoch` wall-clock milliseconds and timezone offset (`P4`, `R04`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledBinaryEpoch {
     /// Wall-clock milliseconds since `0001-01-01T00:00:00`.
     pub wall_ms: i64,
     /// Raw timezone suffix slice (e.g. `""`, `"Z"`, `"+00:00"`, `"-05:00"`).
     pub tz_suffix: alloc::boxed::Box<str>,
+    /// Pre-parsed signed UTC offset in minutes (`None` = unzoned, `Some(0)` = UTC) (`R04`).
+    pub tz_offset_minutes: Option<i32>,
 }
 
 pub use crate::common::calendar_props::CompiledTimeZone;
@@ -323,6 +325,8 @@ pub struct CalendarPlan {
     pub text_calendar_justification: TextJustification,
     /// DFDL `dfdl:textCalendarPadCharacter`, if defined.
     pub text_calendar_pad_character: Option<String>,
+    /// Pre-parsed `dfdl:textCalendarPadCharacter` (`R10`), when defined.
+    pub calendar_pad_spec: Option<super::format::CompiledPadSpec>,
     /// Pre-encoded `dfdl:textCalendarPadCharacter` for static encoding (`Lot S3`).
     pub compiled_calendar_pad: Option<alloc::boxed::Box<super::format::CompiledPadEncoding>>,
     /// Reference epoch for binary seconds/milliseconds (`dfdl:binaryCalendarEpoch`).

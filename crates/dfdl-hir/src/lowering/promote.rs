@@ -40,23 +40,6 @@ fn value_as_nonneg_usize(val: &DfdlValue) -> Option<usize> {
     }
 }
 
-/// Validates a static `dfdl:outputNewLine` literal against the 5 DFDL §12.2 values.
-fn is_valid_output_new_line(raw: &str) -> bool {
-    matches!(
-        raw,
-        "%LF;"
-            | "\n"
-            | "%CR;%LF;"
-            | "\r\n"
-            | "%CR;"
-            | "\r"
-            | "%NEL;"
-            | "\u{0085}"
-            | "%LS;"
-            | "\u{2028}"
-    )
-}
-
 /// Converts a folded [`DfdlValue`] to its lexical string representation.
 #[inline]
 fn value_to_string(val: &DfdlValue) -> String {
@@ -266,7 +249,7 @@ pub(super) fn promote_folded_terms(
                     }
                     DynamicPropertyKey::OutputNewLine => {
                         let s = value_to_string(lit);
-                        if is_valid_output_new_line(&s) {
+                        if dfdl_sir::semantic::OutputNewLineKind::parse(&s).is_some() {
                             let props = ensure_props(&mut local_clone, term);
                             if let Some(ref mut ext) = props.ext {
                                 ext.output_new_line_prop = Some(DfdlProp::constant(s));

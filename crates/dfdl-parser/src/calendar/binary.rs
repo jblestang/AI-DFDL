@@ -614,39 +614,49 @@ impl<'a> ParserEngine<'a> {
             _ => i128::from(raw_val),
         };
 
-        // P4: Reuse pre-parsed `binaryCalendarEpoch` from `CalendarPlan` when static.
-        let (epoch_wall_ms, tz_str) = match cal.and_then(|c| c.compiled_binary_epoch.as_ref()) {
-            Some(Ok(compiled)) => (compiled.wall_ms, compiled.tz_suffix.as_ref()),
-            Some(Err(def_err)) => {
-                return Err(def_err.to_dfdl_error());
-            }
-            None => parse_xs_date_time_wall_ms(
-                cal.and_then(|c| c.binary_epoch.as_deref())
-                    .unwrap_or("1970-01-01T00:00:00+00:00"),
-            )
-            .map_err(|e| {
-                DFDLError::sde(
-                    dfdl_core::SdeKind::InvalidCalendarConfig,
-                    e.message.as_str(),
-                )
-            })?,
-        };
+        // P4 / R04: Reuse pre-parsed `binaryCalendarEpoch` and timezone offset from `CalendarPlan`.
+        let (epoch_wall_ms, tz_str, pre_tz_off) =
+            match cal.and_then(|c| c.compiled_binary_epoch.as_ref()) {
+                Some(Ok(compiled)) => (
+                    compiled.wall_ms,
+                    compiled.tz_suffix.as_ref(),
+                    Some(compiled.tz_offset_minutes),
+                ),
+                Some(Err(def_err)) => {
+                    return Err(def_err.to_dfdl_error());
+                }
+                None => {
+                    let (w, tz) = parse_xs_date_time_wall_ms(
+                        cal.and_then(|c| c.binary_epoch.as_deref())
+                            .unwrap_or("1970-01-01T00:00:00+00:00"),
+                    )
+                    .map_err(|e| {
+                        DFDLError::sde(
+                            dfdl_core::SdeKind::InvalidCalendarConfig,
+                            e.message.as_str(),
+                        )
+                    })?;
+                    (w, tz, None)
+                }
+            };
         // Convert the epoch's timezone suffix (e.g., `+02:00`) into millisecond offset for UTC normalization.
-        let epoch_tz_offset_ms = if tz_str.is_empty() {
-            // Unzoned epochs carry no explicit UTC offset shift and emit unzoned infoset strings.
-            0i64
-        } else {
-            // Parse `Z` or `±HH:MM` into signed minutes and scale to milliseconds (`60_000` ms/min).
-            let mins = super::parse_tz_offset_minutes(tz_str).ok_or_else(|| {
-                DFDLError::sde(
-                    dfdl_core::SdeKind::InvalidCalendarConfig,
-                    &alloc::format!(
-                        "Schema Definition Error: Invalid binaryCalendarEpoch timezone '{}'",
-                        tz_str
-                    ),
-                )
-            })?;
-            i64::from(mins).saturating_mul(60_000)
+        let epoch_tz_offset_ms = match pre_tz_off {
+            Some(Some(mins)) => i64::from(mins).saturating_mul(60_000),
+            Some(None) => 0i64,
+            None if tz_str.is_empty() => 0i64,
+            None => {
+                // Fallback for uncompiled/dynamic epochs.
+                let mins = super::parse_tz_offset_minutes(tz_str).ok_or_else(|| {
+                    DFDLError::sde(
+                        dfdl_core::SdeKind::InvalidCalendarConfig,
+                        &alloc::format!(
+                            "Schema Definition Error: Invalid binaryCalendarEpoch timezone '{}'",
+                            tz_str
+                        ),
+                    )
+                })?;
+                i64::from(mins).saturating_mul(60_000)
+            }
         };
 
         // Millisecond offset of `1970-01-01T00:00:00` relative to `0001-01-01T00:00:00` (`719_162 * 86_400_000` ms).

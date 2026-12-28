@@ -67,6 +67,44 @@ use wire_bounds::{
     compute_complex_element_bounds, compute_simple_bounds_and_constant, min_eq_max_static,
 };
 
+/// Controls HIR-to-SIR static optimization passes so differential tests (`S8`) can lower
+/// an unoptimized reference SIR and an optimized SIR from the same immutable `CompiledSchema`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoweringOptions {
+    /// Fold pure constant expressions and immutable static variables into `BoundExprOp::Literal`.
+    pub enable_const_folding: bool,
+    /// Promote folded `BoundExprOp::Literal` property expressions into static `DfdlProp::Constant`.
+    pub enable_property_promotion: bool,
+    /// Populate Lot S3 pre-encoded unparse delimiter, pad, and nil byte caches.
+    pub enable_static_preencoding: bool,
+    /// Populate static specialization hints (`static_outcome`, `static_branch`, pre-validated flags).
+    pub enable_static_specialization: bool,
+}
+
+impl Default for LoweringOptions {
+    fn default() -> Self {
+        Self {
+            enable_const_folding: true,
+            enable_property_promotion: true,
+            enable_static_preencoding: true,
+            enable_static_specialization: true,
+        }
+    }
+}
+
+impl LoweringOptions {
+    /// Returns an unoptimized reference configuration with every optional static pass disabled.
+    #[must_use]
+    pub const fn reference() -> Self {
+        Self {
+            enable_const_folding: false,
+            enable_property_promotion: false,
+            enable_static_preencoding: false,
+            enable_static_specialization: false,
+        }
+    }
+}
+
 /// Lowers a slice of HIR [`CompiledTerm`]s into a [`SemanticSchema`].
 pub fn lower_schema_from_terms(
     root_element_id: NodeId,
@@ -163,6 +201,23 @@ pub fn try_lower_with_context(
     variable_map: &VariableMap,
     unqualified_path_step_policy: UnqualifiedPathStepPolicy,
 ) -> DFDLResult<SemanticSchema> {
+    try_lower_with_options(
+        root_element_id,
+        terms,
+        variable_map,
+        unqualified_path_step_policy,
+        LoweringOptions::default(),
+    )
+}
+
+/// Lowers compiled HIR terms into [`SemanticSchema`] with explicit [`LoweringOptions`] (`S8`).
+pub fn try_lower_with_options(
+    root_element_id: NodeId,
+    terms: &[CompiledTerm],
+    variable_map: &VariableMap,
+    unqualified_path_step_policy: UnqualifiedPathStepPolicy,
+    opts: LoweringOptions,
+) -> DFDLResult<SemanticSchema> {
     // Compute dense `NodeId`-indexed table capacity so every term occupies slot `term.id.0`.
     let max_id = terms.iter().map(|t| t.id.0 as usize).max().unwrap_or(0);
     let slot_len = if terms.is_empty() {
@@ -201,20 +256,27 @@ pub fn try_lower_with_context(
         suspensions,
         expr_inventory,
         unparsed_start_bits_req,
-    } = expr_plan::lower_expr_and_suspension_plans(
+    } = expr_plan::lower_expr_and_suspension_plans_with_options(
         root_element_id,
         terms,
         variable_map,
         unqualified_path_step_policy,
         slot_len,
+        opts.enable_const_folding,
     )?;
 
     // Phase 1C (Lot S1): Promote constant-folded `BoundExprOp::Literal` property expressions
     // into static `DfdlProp::Constant` entries on a sparse clone, keeping `orig_terms` intact
     // for `dfdl:property()` introspection.
     let orig_terms = terms;
-    let promoted =
-        promote::promote_folded_terms(orig_terms, &expr_plans, &expr_inventory, slot_len);
+    let promoted = if opts.enable_property_promotion {
+        promote::promote_folded_terms(orig_terms, &expr_plans, &expr_inventory, slot_len)
+    } else {
+        promote::PromotedTerms {
+            terms: None,
+            promoted_keys: vec![dfdl_sir::semantic::DynamicPropMask::EMPTY; slot_len],
+        }
+    };
     let terms: &[CompiledTerm] = promoted.terms.as_deref().unwrap_or(orig_terms);
 
     // Allocate `NodeId`-indexed scratch tables populated in Phases 2–9 and consumed in Phase 10.
@@ -286,7 +348,10 @@ pub fn try_lower_with_context(
                 dfdl_sir::semantic::expr_plan::ExprOrigin::Discriminator => {
                     sp.discriminator_expr = Some(entry.id);
                     if let Some(ref mut disc) = sp.discriminator {
-                        disc.static_outcome = const_ebv(entry);
+                        disc.static_outcome = opts
+                            .enable_static_specialization
+                            .then(|| const_ebv(entry))
+                            .flatten();
                     }
                 }
                 // Preserve declaration order of `dfdl:assert` test expressions.
@@ -294,7 +359,10 @@ pub fn try_lower_with_context(
                     sp.assert_exprs.push(entry.id);
                     if let Some(ref mut asserts) = sp.asserts {
                         if let Some(a) = asserts.get_mut(idx) {
-                            a.static_outcome = const_ebv(entry);
+                            a.static_outcome = opts
+                                .enable_static_specialization
+                                .then(|| const_ebv(entry))
+                                .flatten();
                         }
                     }
                 }
@@ -404,14 +472,24 @@ pub fn try_lower_with_context(
                     .and_then(|e| e.bound_op.as_ref())
             });
             if let Some(choice_slot) = choices.get_mut(slot) {
-                *choice_slot = Some(choice::lower_choice_plan(
+                let mut ch_plan = choice::lower_choice_plan(
                     terms,
                     term,
                     ch,
                     &can_be_empty,
                     &skippable,
                     dispatch_bound_op,
-                )?);
+                )?;
+                if !opts.enable_static_specialization {
+                    if let dfdl_sir::semantic::choice::ChoiceParseDispatch::Direct {
+                        ref mut static_branch,
+                        ..
+                    } = ch_plan.parse_dispatch
+                    {
+                        *static_branch = None;
+                    }
+                }
+                *choice_slot = Some(ch_plan);
             }
         }
     }
@@ -430,9 +508,12 @@ pub fn try_lower_with_context(
             _ => None,
         };
         // Intern non-empty calendar plans so binary/text dateTime codecs share identical configs.
-        if let Some(plan) =
+        if let Some(mut plan) =
             calendar::calendar_plan_from_props_any(elem_simple_type, &term.properties)
         {
+            if !opts.enable_static_preencoding {
+                plan.compiled_calendar_pad = None;
+            }
             let cal_id = intern_u16_pool(
                 &mut calendars,
                 plan,
@@ -580,24 +661,47 @@ pub fn try_lower_with_context(
         };
         // Intern `NilPlan` only for nillable elements or terms declaring explicit nil properties.
         framing.nil_plan_id = match framing::nil_plan_from_term(term) {
-            Some(plan) => Some(intern_u16_pool(
-                &mut nil_plans,
-                plan,
-                NilPlanId,
-                "Implementation Limit Exceeded: nil plan pool index overflow",
-            )?),
+            Some(mut plan) => {
+                if !opts.enable_static_preencoding {
+                    plan.encoded_extras = None;
+                }
+                Some(intern_u16_pool(
+                    &mut nil_plans,
+                    plan,
+                    NilPlanId,
+                    "Implementation Limit Exceeded: nil plan pool index overflow",
+                )?)
+            }
             None => None,
         };
         // Reuse calendar handle interned earlier in Phase 8.
         framing.calendar_plan_id = term_calendars.get(slot).copied().flatten();
         // Intern `TextFormatPlan` only when text formatting differs from defaults.
         framing.text_format_id = match format::text_format_plan_from_props(&term.properties) {
-            Some(plan) => Some(intern_u16_pool(
-                &mut text_formats,
-                plan,
-                TextFormatPlanId,
-                "Implementation Limit Exceeded: text format pool index overflow",
-            )?),
+            Some(mut plan) => {
+                if let Some(ref mut extras) = plan.static_extras {
+                    if !opts.enable_static_preencoding {
+                        extras.encoded_string_pad = None;
+                        extras.encoded_number_pad = None;
+                        extras.encoded_boolean_pad = None;
+                    }
+                    if !opts.enable_static_specialization {
+                        extras.static_number_sep_validated = false;
+                        extras.static_number_sep_error = None;
+                        extras.static_bool_rep_validated = false;
+                        extras.static_bool_rep_error = None;
+                    }
+                    if **extras == dfdl_sir::semantic::StaticTextFormatExtras::default() {
+                        plan.static_extras = None;
+                    }
+                }
+                Some(intern_u16_pool(
+                    &mut text_formats,
+                    plan,
+                    TextFormatPlanId,
+                    "Implementation Limit Exceeded: text format pool index overflow",
+                )?)
+            }
             None => None,
         };
         // Intern `BinaryFormatPlan` only when binary formatting differs from defaults.
@@ -983,7 +1087,14 @@ pub fn try_lower_with_context(
     // Lot S3: Pre-encode static unparse delimiter bytes for static byte-aligned encodings.
     let mut encoded_unparse_delim_keys: Vec<dfdl_sir::semantic::EncodedUnparseDelimKey> =
         Vec::new();
-    for term_opt in &semantic_terms {
+    for term_opt in semantic_terms
+        .iter()
+        .take(if opts.enable_static_preencoding {
+            semantic_terms.len()
+        } else {
+            0
+        })
+    {
         let Some(st) = term_opt.as_ref() else {
             continue;
         };
@@ -1005,20 +1116,17 @@ pub fn try_lower_with_context(
             .framing
             .extended_framing_id
             .and_then(|id| extended_framing.get(id.as_usize()));
-        let nl_kind_opt: Option<u8> = if st
+        let nl_kind_opt: Option<dfdl_sir::semantic::OutputNewLineKind> = if st
             .framing
             .dynamic_props
             .contains(dfdl_sir::semantic::DynamicPropertyKey::OutputNewLine)
         {
             None
         } else {
-            match ext.and_then(|e| e.output_new_line.as_deref()) {
-                None | Some("%LF;" | "\n") => Some(0),
-                Some("%CR;%LF;" | "\r\n") => Some(1),
-                Some("%CR;" | "\r") => Some(2),
-                Some("%NEL;" | "\u{0085}") => Some(3),
-                Some("%LS;" | "\u{2028}") => Some(4),
-                Some(_) => None,
+            let ext_opt = ext;
+            match ext_opt.and_then(|e| e.output_new_line.as_deref()) {
+                None => Some(dfdl_sir::semantic::OutputNewLineKind::Lf),
+                Some(_) => ext_opt.and_then(|e| e.output_new_line_kind),
             }
         };
         let strict_policy = st.framing.encoding_error_policy_error;
@@ -1037,7 +1145,7 @@ pub fn try_lower_with_context(
                 };
                 nk
             } else {
-                0
+                dfdl_sir::semantic::OutputNewLineKind::Lf
             };
             encoded_unparse_delim_keys.push(dfdl_sir::semantic::EncodedUnparseDelimKey {
                 delim_id: d_id,
@@ -1065,13 +1173,7 @@ pub fn try_lower_with_context(
         let Some(enc) = encodings.get(key.encoding_id.0 as usize) else {
             continue;
         };
-        let nl = match key.nl_kind {
-            1 => "\r\n",
-            2 => "\r",
-            3 => "\u{0085}",
-            4 => "\u{2028}",
-            _ => "\n",
-        };
+        let nl = key.nl_kind.as_str();
         let mut out = Vec::new();
         let mut ok = true;
         for piece in dfdl_sir::common::decode_unparse_delimiter_pieces(&sd.unparse_first_alt, nl) {
@@ -1383,17 +1485,29 @@ impl SemanticLowerer {
     ///
     /// Returns `DFDLError` if lowering limits, SIR invariants, or SIR semantic validation fail.
     pub fn lower_ref(hir: &CompiledSchema) -> DFDLResult<SemanticSchema> {
+        Self::lower_ref_with_options(hir, LoweringOptions::default())
+    }
+
+    /// Borrows an HIR `CompiledSchema` and lowers it with explicit [`LoweringOptions`] (`S8`).
+    pub fn lower_ref_with_options(
+        hir: &CompiledSchema,
+        opts: LoweringOptions,
+    ) -> DFDLResult<SemanticSchema> {
         // Step 1: Lower SIR from borrowed HIR terms and variable declarations.
-        let mut semantic = try_lower_with_context(
+        let mut semantic = try_lower_with_options(
             hir.root_element_id(),
             hir.terms(),
             hir.variable_map(),
             hir.unqualified_path_step_policy(),
+            opts,
         )?;
-        // Step 2: Verify self-invariants in all builds (`AUD-M13`), full cross-IR invariants in debug/test.
+        // Step 2: Verify self-invariants in all builds (`AUD-M13`), full cross-IR invariants
+        // when lowering with default options in debug/test.
         semantic.verify_self_invariants()?;
         #[cfg(any(debug_assertions, test))]
-        verify_invariants(&semantic, hir.terms())?;
+        if opts == LoweringOptions::default() {
+            verify_invariants(&semantic, hir.terms())?;
+        }
         crate::ir::validation::validate_sir_semantic_parts(hir, &semantic)?;
         // Step 3: Copy tunables and clone warnings/source metadata from borrowed HIR.
         semantic.set_schema_metadata(
