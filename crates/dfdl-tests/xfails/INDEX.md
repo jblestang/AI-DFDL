@@ -147,8 +147,8 @@ AI-DFDL conformance & documented limitations: [`CONFORMANCE.md`](../../../CONFOR
 | Test | Suite | Category (`UpstreamDefectKind`) | Verdict |
 | :--- | :--- | :--- | :--- |
 | [`indexLimit`](standard-non-compliance/indexLimit.md) | `section23/dfdl_expressions/expressions.tdml` | `MissingFixture` | Missing external fixture in upstream repository. |
-| [`alignmentPacked7BitASCII_02`](standard-non-compliance/alignmentPacked7BitASCII_02.md) | `section11/content_framing_properties/ContentFramingProps.tdml` | `TruncatedTestInput` | Truncated upstream input fixture (19 bits provided for 20 required). |
-| [`substringbefore_09`](standard-non-compliance/substringbefore_09.md) | `section23/dfdl_functions/Functions.tdml` | `MissingRootElement` | Confirmed upstream test defect (non-existent global root element). |
+| [`alignmentPacked7BitASCII_02`](standard-non-compliance/alignmentPacked7BitASCII_02.md) | `section11/content_framing_properties/ContentFramingProps.tdml` | `TruncatedTestInput` | Truncated upstream input fixture — 19 bits supplied (spaces carry 0 bits) vs 20 bits required (`5` `LeadingSkip` + `1` `AlignmentFill` + `14` payload). |
+| [`substringbefore_09`](standard-non-compliance/substringbefore_09.md) | `section23/dfdl_functions/Functions.tdml` | `MissingRootElement` | Confirmed upstream test defect (non-existent global root element `e_substringbefore8`). |
 | [`textNumberPattern_negativeIgnored01b`](standard-non-compliance/textNumberPattern_negativeIgnored01b.md) | `section13/text_number_props/TextNumberProps.tdml` | `MissingRootElement` | Confirmed upstream test defect (non-existent global root element `tnp04b`). |
 | [`multifile_choice_02b`](standard-non-compliance/multifile_choice_02b.md) | `section06/namespaces/namespaces.tdml` | `EmptyExpectedInfoset` | Incomplete upstream TDML fixture (empty expected infoset). |
 | [`dateEpochFillIn2`](standard-non-compliance/dateEpochFillIn2.md) | `section05/simple_types/SimpleTypes.tdml` | `UpstreamTypo` | Confirmed literal typo in upstream TDML expectation (`calendarPatttern`). |

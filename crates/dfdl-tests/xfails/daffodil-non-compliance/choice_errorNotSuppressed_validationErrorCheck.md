@@ -5,11 +5,54 @@
 | TDML Test | `choice_errorNotSuppressed_validationErrorCheck` |
 | Bucket | `daffodil-non-compliance/` |
 | Suite | [`crates/dfdl-tests/tests/daffodil/section02/validation_errors/Validation.tdml`](../../tests/daffodil/section02/validation_errors/Validation.tdml#L1965-L1994) (lines 1965–1994) |
+| Schema | [`Validation.tdml` (`dfdl:format`)](../../tests/daffodil/section02/validation_errors/Validation.tdml#L1531-L1531) & [`root4b`](../../tests/daffodil/section02/validation_errors/Validation.tdml#L1639-L1671) |
 | Classification | `ExpectedRunnerSelfTestFailure` (Negative Scala runner self-test (`DUMMYERROR`)) |
 | AI-DFDL Registry | [`upstream_defects.rs:L1030-L1038`](../../src/tdml/upstream_defects.rs#L1030-L1038) |
 | Verified Substring | `DUMMYERROR` |
 
 ## Upstream TDML Excerpt
+
+### Schema definition (`choiceValidation` in `Validation.tdml`)
+
+```xml
+<!-- <dfdl:format> lines 1531–1531 -->
+    <dfdl:format ref="ex:GeneralFormat" />
+
+<!-- <xs:element name="root4b"> lines 1639–1671 -->
+    <xs:element name="root4b">
+      <xs:complexType>
+        <xs:choice>
+          <xs:element name="branch1">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="e1" dfdl:lengthKind="delimited">
+                  <xs:simpleType>
+                    <xs:restriction base="xs:integer">
+                      <xs:minInclusive value="30"/>
+                    </xs:restriction>
+                  </xs:simpleType>
+                </xs:element>
+                <xs:element name="e2" dfdl:terminator="B" dfdl:lengthKind="delimited">
+                  <xs:simpleType>
+                    <xs:restriction base="xs:nonNegativeInteger">
+                      <xs:minInclusive value="10"/>
+                    </xs:restriction>
+                  </xs:simpleType>
+                </xs:element>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+          <xs:element name="branch2" dfdl:initiator="C" dfdl:lengthKind="delimited">
+            <xs:simpleType>
+              <xs:restriction base="xs:int">
+                <xs:minInclusive value="10"/>
+              </xs:restriction>
+            </xs:simpleType>
+          </xs:element>
+<!-- truncated; full element spans lines 1639–1671 -->
+```
+
+### Test case (lines 1965–1994)
 
 ```xml
   <tdml:parserTestCase name="choice_errorNotSuppressed_validationErrorCheck"
@@ -46,14 +89,28 @@
 
 ## 1. Our Understanding of the Standard
 
-This case is an **Apache Daffodil TDML runner self-test**, not a DFDL 1.0 conformance test.
+This test is an **Apache Daffodil TDML runner negative self-test**, not a DFDL 1.0 conformance test.
+
+| TDML Assertion | Expected by Schema? | Purpose |
+| :--- | :--- | :--- |
+| `<tdml:errors>` | Yes | Verified strictly by AI-DFDL |
+| `<tdml:validationErrors><tdml:error>DUMMYERROR</tdml:error>` | **No (impossible)** | Ensures `TestValidation.scala` catches `TDMLException` |
 
 ## 2. What Our Implementation Does Today
 
-AI-DFDL produces the expected runtime error in `<tdml:errors>`; [`crates/dfdl-tests/src/tdml/upstream_defects.rs`](../../src/tdml/upstream_defects.rs) checks via `is_runner_self_test_failure` that the `DUMMYERROR` sentinel is present in `<tdml:validationErrors>`.
+AI-DFDL satisfies `<tdml:errors>` strictly, then [`upstream_defects.rs`](../../src/tdml/upstream_defects.rs#L1030-L1038) matches `DUMMYERROR` via `is_runner_self_test_failure` and records `xfailed`.
+
+| Step | Action | Result |
+| :--- | :--- | :--- |
+| 1 | Execute test & check `<tdml:errors>` | Matches strictly |
+| 2 | Check `<tdml:validationErrors>` for `DUMMYERROR` | Absent as designed; recorded as `xfailed` |
 
 ## 3. Why We Believe the Test Is Incorrect (or Not Applicable)
 
-`Validation.tdml` intentionally asserts a nonexistent `<tdml:validationErrors><tdml:error>DUMMYERROR</tdml:error>` so `TestValidation.scala` can verify it catches a `TDMLException`. The test is designed to fail in any compliant TDML runner.
+| Aspect | Standalone TDML Runner | Daffodil Scala Driver |
+| :--- | :--- | :--- |
+| `DUMMYERROR` sentinel | Designed to fail | Wrapped in `intercept[TDMLException]` |
+
+Any spec-compliant TDML runner must fail this case unless it knows it is an intentional runner self-test.
 
 **Verdict:** Apache Daffodil Scala harness self-test (not applicable as a DFDL test).

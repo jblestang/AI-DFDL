@@ -5,10 +5,26 @@
 | TDML Test | `base64GzipLayers1` |
 | Bucket | `daffodil-non-compliance/` |
 | Suite | [`crates/dfdl-tests/tests/daffodil/layers/TestGzipFoldB64.tdml`](../../tests/daffodil/layers/TestGzipFoldB64.tdml#L108-L157) (lines 108–157) |
+| Schema | [`exampleGzipLayer2.dfdl.xsd` (`dfdl:format`)](../../tests/daffodil/layers/exampleGzipLayer2.dfdl.xsd#L44-L47) & [`file`](../../tests/daffodil/layers/exampleGzipLayer2.dfdl.xsd#L63-L63) |
 | Classification | `NonDeterministicCodecOutput` (Non-deterministic DEFLATE compressed output (RFC 1951/1952)) |
 | AI-DFDL Registry | [`upstream_defects.rs:L364-L372`](../../src/tdml/upstream_defects.rs#L364-L372) |
 
 ## Upstream TDML Excerpt
+
+### Schema definition (`exampleGzipLayer2.dfdl.xsd`)
+
+```xml
+<!-- <dfdl:format> lines 44–47 -->
+        <dfdl:format
+          ref="ex:GeneralFormat"
+          lengthKind="delimited"
+          outputNewLine="%CR;%LF;"/>
+
+<!-- <xs:element name="file"> lines 63–63 -->
+  <element name="file" type="ex:fileType" />
+```
+
+### Test case (lines 108–157)
 
 ```xml
   <tdml:unparserTestCase name="base64GzipLayers1" root="file" model="exampleGzipLayer2.dfdl.xsd" roundTrip="true">
@@ -62,14 +78,29 @@
 
 ## 1. Our Understanding of the Standard
 
-**RFC 1951 (DEFLATE)** and **RFC 1952 (GZIP)** permit multiple valid compressed byte streams for the same uncompressed payload (depending on LZ77/Huffman heuristics and header fields). Bit-for-bit identity across distinct DEFLATE encoders is not required by the standard.
+**RFC 1951 (DEFLATE)** and **RFC 1952 (GZIP)** define a decoding format, **not** a unique byte-level encoder output. Different LZ77/Huffman matchers and GZIP header bytes legitimately produce different valid compressed streams that decompress to the exact same payload.
+
+| Encoder | Valid RFC 1951/1952? | Byte-Identical? | Decompresses to Same Payload? |
+| :--- | :--- | :--- | :--- |
+| OpenJDK `java.util.zip.GZIPOutputStream` | Yes | Reference fixture | **Yes** |
+| Rust `miniz_oxide` (`dfdl-layers::gzip`) | Yes | **No** (expected) | **Yes** |
 
 ## 2. What Our Implementation Does Today
 
-AI-DFDL uses its pure-Rust GZIP layer ([`crates/dfdl-layers/src/gzip.rs`](../../../dfdl-layers/src/gzip.rs)) backed by `miniz_oxide`. The runner ([`crates/dfdl-tests/src/tdml/roundtrip.rs`](../../src/tdml/roundtrip.rs#L796) and [`roundtrip.rs`](../../src/tdml/roundtrip.rs#L1000)) verifies that decompressing the emitted stream reproduces the exact same infoset (`twoPass`).
+AI-DFDL uses its pure-Rust GZIP layer ([`crates/dfdl-layers/src/gzip.rs`](../../../dfdl-layers/src/gzip.rs)). The runner ([`roundtrip.rs:L796`](../../src/tdml/roundtrip.rs#L796) & [`L1000`](../../src/tdml/roundtrip.rs#L1000)) verifies lossless decompression.
+
+| Step | Action | Result |
+| :--- | :--- | :--- |
+| 1 | Execution mode | Unparser test: emits compressed GZIP + Base64 bytes directly and compares against OpenJDK bytes |
+| 2 | Byte comparison vs JDK fixture | Differs (different valid DEFLATE bitstream) |
+| 3 | `twoPass` re-parse verification | **Identical infoset recovered**; recorded as `xfailed` |
 
 ## 3. Why We Believe the Test Is Incorrect (or Not Applicable)
 
-The test unparses directly and compares the compressed bytes against OpenJDK's fixture byte-for-byte. Bytes emitted by `miniz_oxide` legitimately differ from OpenJDK's `java.util.zip.GZIPOutputStream` while remaining valid, lossless GZIP streams.
+| Aspect | OpenJDK-Pinned Fixture | RFC 1951/1952 / AI-DFDL |
+| :--- | :--- | :--- |
+| Round-trip invariant | Byte equality with `GZIPOutputStream` | **Semantic equality after decompression (`twoPass`)** |
+
+Requiring byte-for-byte DEFLATE identity couples the test suite to one specific OpenJDK zlib build rather than RFC 1951/1952 or DFDL 1.0.
 
 **Verdict:** OpenJDK `GZIPOutputStream` byte-identity assumption (DEFLATE is non-deterministic; `twoPass` passes).
