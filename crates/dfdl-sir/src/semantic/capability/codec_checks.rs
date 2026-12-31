@@ -1,10 +1,6 @@
 //! Simple-type physical codec capability checks across text, binary, and calendar representations.
 
-
-use crate::types::{
-    BinaryBooleanRep, BinaryFloatRep,
-    Representation,
-};
+use crate::types::{BinaryBooleanRep, BinaryFloatRep, Representation};
 use dfdl_core::encoding::EncodingKind;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_infoset::DfdlSimpleType;
@@ -364,4 +360,3 @@ pub(super) fn check_simple_codec(
         }
     }
 }
-

@@ -495,5 +495,4 @@ impl JitRecordLayout {
 
         Ok(())
     }
-
 }

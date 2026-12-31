@@ -46,8 +46,8 @@ use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
 
-use crate::annotation::{extract_dfdl_attributes, is_any_dfdl_ns, is_dfdl_ns};
 use super::common;
+use crate::annotation::{extract_dfdl_attributes, is_any_dfdl_ns, is_dfdl_ns};
 
 /// Parses a `<dfdl:defineEscapeScheme>` annotation element and registers it.
 ///
@@ -147,7 +147,8 @@ pub(crate) fn parse_define_escape_scheme_element(
                 let sub_local = sub_n.local_name.as_str();
                 if sub_local == "defineEscapeScheme" {
                     // Nested `<dfdl:defineEscapeScheme>` is illegal per DFDL 1.0 §6.2 / §13.2.1 (`AUD-H06`).
-                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidEscapeScheme,
+                    return Err(DFDLError::sde_static(
+                        dfdl_core::SdeKind::InvalidEscapeScheme,
                         "Schema Definition Error: Nested <dfdl:defineEscapeScheme> is not allowed",
                     ));
                 } else if sub_local == "escapeScheme"
@@ -357,9 +358,7 @@ pub(crate) fn validate_escape_delimiter_conflict(
             dfdl_core::expr::PropertySyntax::Literal(lit) => {
                 let t = lit.trim();
                 // Skip empty literals and whitespace/empty character-class entities.
-                if !t.is_empty()
-                    && !matches!(t, "%NL;" | "%WSP;" | "%WSP*;" | "%WSP+;" | "%ES;")
-                {
+                if !t.is_empty() && !matches!(t, "%NL;" | "%WSP;" | "%WSP*;" | "%WSP+;" | "%ES;") {
                     escapes.push(dfdl_core::properties::decode_dfdl_character_entities(lit));
                 }
                 Ok(())

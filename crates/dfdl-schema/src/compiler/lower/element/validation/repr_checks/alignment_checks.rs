@@ -176,9 +176,7 @@ pub(super) fn validate_boolean_and_framing_resolved(
                             dfdl_core::expr::PropertySyntax::Expression(_) => {}
                             // Malformed `{...` without closing brace is an immediate schema definition error.
                             dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-                                return Err(
-                                    dfdl_core::expr::PropertySyntax::unterminated_error(u),
-                                );
+                                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
                             }
                             dfdl_core::expr::PropertySyntax::Literal(tr_lit) => {
                                 let tr_t = tr_lit.trim();
@@ -226,9 +224,7 @@ pub(super) fn validate_boolean_and_framing_resolved(
                             dfdl_core::expr::PropertySyntax::Expression(_) => {}
                             // Report unterminated expression braces as a schema definition error.
                             dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
-                                return Err(
-                                    dfdl_core::expr::PropertySyntax::unterminated_error(u),
-                                );
+                                return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
                             }
                             dfdl_core::expr::PropertySyntax::Literal(fr_lit) => {
                                 let fr_t = fr_lit.trim();
@@ -253,10 +249,7 @@ pub(super) fn validate_boolean_and_framing_resolved(
                                     };
                                     // Avoid shifting `u128` by 127+ bits; check `val < 2^bits`.
                                     // `val >= 0` was enforced above, so `val as u128` preserves value.
-                                    if bits > 0
-                                        && bits < 127
-                                        && (val as u128) >= (1u128 << bits)
-                                    {
+                                    if bits > 0 && bits < 127 && (val as u128) >= (1u128 << bits) {
                                         return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyRange,
                                         &alloc::format!("Schema Definition Error: binaryBooleanFalseRep ({}) exceeds width of {} bits", fr_raw, bits),
                                     ));
@@ -288,16 +281,18 @@ pub(super) fn validate_boolean_and_framing_resolved(
                     let true_rep = elem_scope.get_property(PropertyKey::TextBooleanTrueRep);
                     if true_rep.is_none() {
                         // Fail early if `textBooleanTrueRep` is absent from all enclosing scopes.
-                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
-                        "Schema Definition Error: Property textBooleanTrueRep is not defined.",
-                    ));
+                        return Err(DFDLError::sde_static(
+                            dfdl_core::SdeKind::General,
+                            "Schema Definition Error: Property textBooleanTrueRep is not defined.",
+                        ));
                     }
                     let false_rep = elem_scope.get_property(PropertyKey::TextBooleanFalseRep);
                     if false_rep.is_none() {
                         // Fail early if `textBooleanFalseRep` is absent from all enclosing scopes.
-                        return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
-                        "Schema Definition Error: Property textBooleanFalseRep is not defined.",
-                    ));
+                        return Err(DFDLError::sde_static(
+                            dfdl_core::SdeKind::General,
+                            "Schema Definition Error: Property textBooleanFalseRep is not defined.",
+                        ));
                     }
                     // Note: only unpadded `explicit`-length text booleans require identical token widths;
                     // padded or delimited booleans allow distinct lengths across `trueRep`/`falseRep` tokens.
@@ -305,14 +300,10 @@ pub(super) fn validate_boolean_and_framing_resolved(
                         // Parse both properties to catch unterminated DFDL `{...` expressions before literal checks.
                         let tr_syn = dfdl_core::expr::PropertySyntax::parse(tr);
                         let fr_syn = dfdl_core::expr::PropertySyntax::parse(fr);
-                        if let dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) =
-                            tr_syn
-                        {
+                        if let dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) = tr_syn {
                             return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
                         }
-                        if let dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) =
-                            fr_syn
-                        {
+                        if let dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) = fr_syn {
                             return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
                         }
                         // Extract literal strings; `None` indicates a runtime expression, which skips static checks.
@@ -320,14 +311,16 @@ pub(super) fn validate_boolean_and_framing_resolved(
                         let fr_lit = fr_syn.as_literal();
                         // Literal DFDL whitespace-separated token lists must contain at least one token.
                         if tr_lit.is_some_and(|s| s.split_whitespace().next().is_none()) {
-                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
-                            "Schema Definition Error: dfdl:textBooleanTrueRep cannot be empty",
-                        ));
+                            return Err(DFDLError::sde_static(
+                                dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
+                                "Schema Definition Error: dfdl:textBooleanTrueRep cannot be empty",
+                            ));
                         }
                         if fr_lit.is_some_and(|s| s.split_whitespace().next().is_none()) {
-                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
-                            "Schema Definition Error: dfdl:textBooleanFalseRep cannot be empty",
-                        ));
+                            return Err(DFDLError::sde_static(
+                                dfdl_core::SdeKind::EmptyNonEmptyStringLiteral,
+                                "Schema Definition Error: dfdl:textBooleanFalseRep cannot be empty",
+                            ));
                         }
                         // When both reps are static literals, decode DFDL character entities and cross-check tokens.
                         if let (Some(tr_lit), Some(fr_lit)) = (tr_lit, fr_lit) {
@@ -364,8 +357,7 @@ pub(super) fn validate_boolean_and_framing_resolved(
                             // Per DFDL 1.0 §13.10, with `lengthKind="explicit"` and `textPadKind="none"`,
                             // all true/false tokens must have identical length in the declared `lengthUnits`.
                             // Read canonical `resolved_props` so defaults match `dfdl-hir`.
-                            if resolved_props.length_kind
-                                == dfdl_hir::types::LengthKind::Explicit
+                            if resolved_props.length_kind == dfdl_hir::types::LengthKind::Explicit
                                 && resolved_props.text_pad_kind
                                     == dfdl_hir::types::TextPadKind::None
                             {
@@ -383,9 +375,7 @@ pub(super) fn validate_boolean_and_framing_resolved(
                                         Ok(resolved_props
                                             .encoding
                                             .try_encode_text_string(tok)
-                                            .map_err(
-                                                dfdl_core::encoding::encoding_error_to_dfdl,
-                                            )?
+                                            .map_err(dfdl_core::encoding::encoding_error_to_dfdl)?
                                             .len())
                                     }
                                 };
@@ -486,8 +476,7 @@ pub(super) fn validate_boolean_and_framing_resolved(
     // Multi-byte fixed-endian Unicode encodings (UTF-16BE/LE, UTF-32BE/LE) prohibit LSBF bit order
     // per DFDL 1.0 §11.1 because code units span multiple bytes with fixed byte-level endianness.
     // Generic `Utf16`/`Utf32` (whose endianness comes from `byteOrder`) and 8-bit encodings are unaffected.
-    let enc_forbids_lsbf =
-        resolved_props.encoding.is_utf16() || resolved_props.encoding.is_utf32();
+    let enc_forbids_lsbf = resolved_props.encoding.is_utf16() || resolved_props.encoding.is_utf32();
     // Reject `bitOrder="leastSignificantBitFirst"` on physical text simple elements using UTF-16/UTF-32.
     if matches!(compiled_type, CompiledType::Simple(_))
         && resolved_props.input_value_calc_prop.is_none()

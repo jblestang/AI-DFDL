@@ -146,21 +146,20 @@ pub struct UnparseValueValidationSpec {
     pub has_output_value_calc: bool,
 }
 
-
 mod blob_and_types;
 mod text_number;
 
 pub(crate) use blob_and_types::is_file_blob_uri;
+use blob_and_types::{
+    check_explicit_binary_int_bit_bounds_core, validate_unparse_boolean, validate_unparse_calendar,
+    validate_unparse_decimal_or_integer, validate_unparse_hex_binary,
+};
 #[cfg(feature = "std")]
 pub(crate) use blob_and_types::{read_file_blob_bytes, BlobReadError, DEFAULT_MAX_BLOB_READ_BYTES};
-use blob_and_types::{
-    check_explicit_binary_int_bit_bounds_core, validate_unparse_boolean,
-    validate_unparse_calendar, validate_unparse_decimal_or_integer, validate_unparse_hex_binary,
-};
-pub use text_number::validate_text_number_rounding_core;
-pub(crate) use text_number::validate_text_number_rounding_sir;
 #[cfg(test)]
 pub use text_number::validate_text_number_rounding;
+pub use text_number::validate_text_number_rounding_core;
+pub(crate) use text_number::validate_text_number_rounding_sir;
 
 /// Validates an unparsed scalar value against its schema type, representation, and bit-length
 /// constraints using lowered SIR plans.

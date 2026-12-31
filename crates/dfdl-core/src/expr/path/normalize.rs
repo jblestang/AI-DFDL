@@ -240,4 +240,3 @@ pub fn normalize_plain_infoset_path(
     }
     Ok(norm)
 }
-

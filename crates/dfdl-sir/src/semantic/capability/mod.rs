@@ -68,9 +68,7 @@ use self::walker::{walk_subtree, WalkCtx, WalkState};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::types::{
-    LengthKind, NodeId,
-};
+use crate::types::{LengthKind, NodeId};
 
 use super::lowering::{SemanticSchema, SemanticTermKind};
 
@@ -195,7 +193,16 @@ pub fn analyze_capability(
             reasons: &mut reasons,
             supported_term_count: &mut supported_term_count,
         };
-        walk_subtree(WalkCtx { node_id: root_id, depth: 0, is_root_elem: true, is_choice_branch_root: false }, &mut visiting, &mut ctx);
+        walk_subtree(
+            WalkCtx {
+                node_id: root_id,
+                depth: 0,
+                is_root_elem: true,
+                is_choice_branch_root: false,
+            },
+            &mut visiting,
+            &mut ctx,
+        );
     }
 
     // Derive final status: any diagnostic forces `Unsupported`, otherwise `Supported`.
@@ -257,7 +264,16 @@ pub fn analyze_choice_branch_capability(
         };
         // Branch roots disallow branch-level delimiters/skips (`allow_framing = false`) except for
         // singular 1-byte JIT initiators permitted when `is_choice_branch_root = true`.
-        walk_subtree(WalkCtx { node_id: branch_id, depth: 0, is_root_elem: false, is_choice_branch_root: true }, &mut visiting, &mut ctx);
+        walk_subtree(
+            WalkCtx {
+                node_id: branch_id,
+                depth: 0,
+                is_root_elem: false,
+                is_choice_branch_root: true,
+            },
+            &mut visiting,
+            &mut ctx,
+        );
     }
     // Aggregate branch status from collected diagnostics.
     let status = if !reasons.is_empty() {
@@ -392,4 +408,3 @@ pub fn is_direct_dispatch_key_ast(ast: &dfdl_core::expr::ast::ExprAst) -> bool {
     use dfdl_core::expr::ast::ExprAst;
     matches!(ast, ExprAst::Path(_)) || is_string_wrapped_dispatch_key_ast(ast)
 }
-

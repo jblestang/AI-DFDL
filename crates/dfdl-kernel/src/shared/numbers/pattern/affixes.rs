@@ -5,7 +5,6 @@ extern crate alloc;
 use dfdl_sir::semantic::{CompiledNumberPattern, PatternPadPos};
 use dfdl_sir::types::TextTrimKind;
 
-
 /// Strips a single leading or trailing `'+'` or `'-'` sign in lax parsing mode.
 ///
 /// Used when `textNumberCheckPolicy="lax"` and the matched positive subpattern carries empty affixes
@@ -41,7 +40,6 @@ fn strip_lax_outer_sign(s: &str) -> (bool, &str) {
     }
 }
 
-
 /// Output of `resolve_pattern_affixes_and_sign_compiled` describing the stripped body and pattern metadata.
 ///
 /// Carries the resolved sign polarity, the un-affixed numeric body slice, and pattern-level grouping
@@ -59,7 +57,6 @@ pub struct ResolvedPatternMatch<'a> {
     pub scale_pow10: i32,
 }
 
-
 /// Matches a two-subpattern (`pos;neg`) compiled number pattern against `clean`.
 fn match_two_subpatterns<'a>(
     clean: &'a str,
@@ -71,119 +68,119 @@ fn match_two_subpatterns<'a>(
     let pos_pad = pos.pad;
     let scale_pow10 = compiled.scale_pow10;
     Some({
-    // Two-subpattern form (`pos;neg`): per ICU DecimalFormat, the pad character comes from the
-    // positive subpattern while the negative subpattern may override pad position.
-    let effective_neg_pad = pos_pad.map(|(pos_ch, pos_pos)| {
-        if let Some((_, neg_pos)) = neg.pad {
-            (pos_ch, neg_pos)
-        } else {
-            (pos_ch, pos_pos)
-        }
-    });
-    let neg_pre_clean = neg.prefix.clean.as_str();
-    let neg_suf_clean = neg.suffix.clean.as_str();
-    let pos_pre_clean = pos.prefix.clean.as_str();
-    let pos_suf_clean = pos.suffix.clean.as_str();
+        // Two-subpattern form (`pos;neg`): per ICU DecimalFormat, the pad character comes from the
+        // positive subpattern while the negative subpattern may override pad position.
+        let effective_neg_pad = pos_pad.map(|(pos_ch, pos_pos)| {
+            if let Some((_, neg_pos)) = neg.pad {
+                (pos_ch, neg_pos)
+            } else {
+                (pos_ch, pos_pos)
+            }
+        });
+        let neg_pre_clean = neg.prefix.clean.as_str();
+        let neg_suf_clean = neg.suffix.clean.as_str();
+        let pos_pre_clean = pos.prefix.clean.as_str();
+        let pos_suf_clean = pos.suffix.clean.as_str();
 
-    // Attempt affix+pad matching for both negative and positive subpatterns independently.
-    let neg_match =
-        strip_clean_affixes_and_pad(clean, neg_pre_clean, neg_suf_clean, effective_neg_pad);
-    let pos_match = strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad);
-    match (neg_match, pos_match) {
-        // Tie-break when both affixes match: prefer positive if affixes are identical or
-        // positive affixes are strictly more specific (longer) than negative affixes.
-        (Some(_neg_inner), Some(pos_inner))
-            if (neg_pre_clean, neg_suf_clean, effective_neg_pad)
-                == (pos_pre_clean, pos_suf_clean, pos_pad)
-                || pos_pre_clean.len().saturating_add(pos_suf_clean.len())
-                    > neg_pre_clean.len().saturating_add(neg_suf_clean.len()) =>
-        {
-            // When positive affixes are empty in lax mode, still honor an explicit outer '+'/'-'.
-            if !strict && pos_pre_clean.is_empty() && pos_suf_clean.is_empty() {
-                strip_lax_outer_sign(pos_inner.trim())
-            } else {
-                (false, pos_inner)
-            }
-        }
-        // Negative subpattern matched unambiguously (or won tie-break).
-        (Some(neg_inner), _) => (true, neg_inner),
-        // In lax mode, reject a bare '-' sign when the negative subpattern mandates parentheses.
-        (None, _)
-            if !strict
-                && (clean.starts_with('-') || clean.ends_with('-'))
-                && (neg_pre_clean.contains('(') || neg_suf_clean.contains(')')) =>
-        {
-            return None;
-        }
-        // Positive subpattern matched; in lax mode with empty positive affixes, allow outer '+'/'-'.
-        (None, Some(pos_inner)) => {
-            if !strict && pos_pre_clean.is_empty() && pos_suf_clean.is_empty() {
-                strip_lax_outer_sign(pos_inner.trim())
-            } else {
-                (false, pos_inner)
-            }
-        }
-        // Strict mode requires one of the two subpatterns to match verbatim.
-        (None, None) if strict => return None,
-        // Lax fallback when neither subpattern matched directly: try omitting an unquoted '+'
-        // or stripping an outer '+'/'-' around positive affixes.
-        (None, None) => {
-            let pos_has_plus = pos.prefix.has_unquoted_plus || pos.suffix.has_unquoted_plus;
-            // First retry positive affixes with unquoted '+' omitted (e.g. pattern "+#0" on "42").
-            let no_plus_match = if pos_has_plus {
-                strip_clean_affixes_and_pad(
-                    clean,
-                    &pos.prefix.clean_strip_plus,
-                    &pos.suffix.clean_strip_plus,
-                    pos_pad,
-                )
-            } else {
-                None
-            };
-            if let Some(inner) = no_plus_match {
-                (false, inner)
-            } else {
-                // Strip at most one leading or trailing '+'/'-', still forbidding '-' when
-                // the negative subpattern requires parenthesized negatives.
-                let (is_neg_sign, trimmed_sign) =
-                    if let Some(stripped) = clean.strip_prefix('-') {
-                        if neg_pre_clean.contains('(') || neg_suf_clean.contains(')') {
-                            return None;
-                        }
-                        (true, stripped)
-                    } else if let Some(stripped) = clean.strip_prefix('+') {
-                        (false, stripped)
-                    } else if let Some(stripped) = clean.strip_suffix('-') {
-                        if neg_pre_clean.contains('(') || neg_suf_clean.contains(')') {
-                            return None;
-                        }
-                        (true, stripped)
-                    } else if let Some(stripped) = clean.strip_suffix('+') {
-                        (false, stripped)
-                    } else {
-                        (false, clean)
-                    };
-                // Retry positive affixes after removing the outer sign; otherwise accept bare
-                // digits only when the pattern is unscaled and positive affixes are lax-optional.
-                if let Some(inner) = strip_clean_affixes_and_pad(
-                    trimmed_sign,
-                    pos_pre_clean,
-                    pos_suf_clean,
-                    pos_pad,
-                ) {
-                    (is_neg_sign, inner)
-                } else if scale_pow10 == 0
-                    && pos.prefix.lax_optional_allow_plus
-                    && pos.suffix.lax_optional_allow_plus
-                {
-                    // Unscaled patterns whose affixes are marked optional in lax mode accept bare numbers.
-                    (is_neg_sign, trimmed_sign)
+        // Attempt affix+pad matching for both negative and positive subpatterns independently.
+        let neg_match =
+            strip_clean_affixes_and_pad(clean, neg_pre_clean, neg_suf_clean, effective_neg_pad);
+        let pos_match = strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad);
+        match (neg_match, pos_match) {
+            // Tie-break when both affixes match: prefer positive if affixes are identical or
+            // positive affixes are strictly more specific (longer) than negative affixes.
+            (Some(_neg_inner), Some(pos_inner))
+                if (neg_pre_clean, neg_suf_clean, effective_neg_pad)
+                    == (pos_pre_clean, pos_suf_clean, pos_pad)
+                    || pos_pre_clean.len().saturating_add(pos_suf_clean.len())
+                        > neg_pre_clean.len().saturating_add(neg_suf_clean.len()) =>
+            {
+                // When positive affixes are empty in lax mode, still honor an explicit outer '+'/'-'.
+                if !strict && pos_pre_clean.is_empty() && pos_suf_clean.is_empty() {
+                    strip_lax_outer_sign(pos_inner.trim())
                 } else {
-                    return None;
+                    (false, pos_inner)
+                }
+            }
+            // Negative subpattern matched unambiguously (or won tie-break).
+            (Some(neg_inner), _) => (true, neg_inner),
+            // In lax mode, reject a bare '-' sign when the negative subpattern mandates parentheses.
+            (None, _)
+                if !strict
+                    && (clean.starts_with('-') || clean.ends_with('-'))
+                    && (neg_pre_clean.contains('(') || neg_suf_clean.contains(')')) =>
+            {
+                return None;
+            }
+            // Positive subpattern matched; in lax mode with empty positive affixes, allow outer '+'/'-'.
+            (None, Some(pos_inner)) => {
+                if !strict && pos_pre_clean.is_empty() && pos_suf_clean.is_empty() {
+                    strip_lax_outer_sign(pos_inner.trim())
+                } else {
+                    (false, pos_inner)
+                }
+            }
+            // Strict mode requires one of the two subpatterns to match verbatim.
+            (None, None) if strict => return None,
+            // Lax fallback when neither subpattern matched directly: try omitting an unquoted '+'
+            // or stripping an outer '+'/'-' around positive affixes.
+            (None, None) => {
+                let pos_has_plus = pos.prefix.has_unquoted_plus || pos.suffix.has_unquoted_plus;
+                // First retry positive affixes with unquoted '+' omitted (e.g. pattern "+#0" on "42").
+                let no_plus_match = if pos_has_plus {
+                    strip_clean_affixes_and_pad(
+                        clean,
+                        &pos.prefix.clean_strip_plus,
+                        &pos.suffix.clean_strip_plus,
+                        pos_pad,
+                    )
+                } else {
+                    None
+                };
+                if let Some(inner) = no_plus_match {
+                    (false, inner)
+                } else {
+                    // Strip at most one leading or trailing '+'/'-', still forbidding '-' when
+                    // the negative subpattern requires parenthesized negatives.
+                    let (is_neg_sign, trimmed_sign) =
+                        if let Some(stripped) = clean.strip_prefix('-') {
+                            if neg_pre_clean.contains('(') || neg_suf_clean.contains(')') {
+                                return None;
+                            }
+                            (true, stripped)
+                        } else if let Some(stripped) = clean.strip_prefix('+') {
+                            (false, stripped)
+                        } else if let Some(stripped) = clean.strip_suffix('-') {
+                            if neg_pre_clean.contains('(') || neg_suf_clean.contains(')') {
+                                return None;
+                            }
+                            (true, stripped)
+                        } else if let Some(stripped) = clean.strip_suffix('+') {
+                            (false, stripped)
+                        } else {
+                            (false, clean)
+                        };
+                    // Retry positive affixes after removing the outer sign; otherwise accept bare
+                    // digits only when the pattern is unscaled and positive affixes are lax-optional.
+                    if let Some(inner) = strip_clean_affixes_and_pad(
+                        trimmed_sign,
+                        pos_pre_clean,
+                        pos_suf_clean,
+                        pos_pad,
+                    ) {
+                        (is_neg_sign, inner)
+                    } else if scale_pow10 == 0
+                        && pos.prefix.lax_optional_allow_plus
+                        && pos.suffix.lax_optional_allow_plus
+                    {
+                        // Unscaled patterns whose affixes are marked optional in lax mode accept bare numbers.
+                        (is_neg_sign, trimmed_sign)
+                    } else {
+                        return None;
+                    }
                 }
             }
         }
-    }
     })
 }
 
@@ -197,165 +194,192 @@ fn match_single_subpattern<'a>(
     let pos_pad = pos.pad;
     let scale_pow10 = compiled.scale_pow10;
     Some({
-    // Single-subpattern form (`pos` only): negative representation is derived from `pos`.
-    let pos_has_plus = pos.prefix.has_unquoted_plus || pos.suffix.has_unquoted_plus;
-    let has_pos_affix =
-        !pos.prefix.raw.is_empty() || !pos.suffix.raw.is_empty() || pos_pad.is_some();
-    let pos_pre_clean = pos.prefix.clean.as_str();
-    let pos_suf_clean = pos.suffix.clean.as_str();
+        // Single-subpattern form (`pos` only): negative representation is derived from `pos`.
+        let pos_has_plus = pos.prefix.has_unquoted_plus || pos.suffix.has_unquoted_plus;
+        let has_pos_affix =
+            !pos.prefix.raw.is_empty() || !pos.suffix.raw.is_empty() || pos_pad.is_some();
+        let pos_pre_clean = pos.prefix.clean.as_str();
+        let pos_suf_clean = pos.suffix.clean.as_str();
 
-    if strict {
-        if has_pos_affix {
+        if strict {
+            if has_pos_affix {
+                if pos_has_plus {
+                    // Explicit '+' in positive subpattern: match '+' for positive or '-' at the same
+                    // affix slot (`clean_negate_plus`) for negative.
+                    if let Some(inner) =
+                        strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad)
+                    {
+                        (false, inner)
+                    } else {
+                        let inner = strip_clean_affixes_and_pad(
+                            clean,
+                            &pos.prefix.clean_negate_plus,
+                            &pos.suffix.clean_negate_plus,
+                            pos_pad,
+                        )?;
+                        (true, inner)
+                    }
+                } else if let Some(inner) = clean.strip_prefix('-').and_then(|rest| {
+                    strip_clean_affixes_and_pad(rest, pos_pre_clean, pos_suf_clean, pos_pad)
+                }) {
+                    // Negative sign placed before the positive prefix/pad (e.g. "-$100").
+                    (true, inner)
+                } else if let Some(inner) = pos_pad.and_then(|(ch, pad_pos)| {
+                    // Negative sign placed after `BeforePrefix` padding (e.g. "***-$100").
+                    if pad_pos == PatternPadPos::BeforePrefix && ch != '-' {
+                        clean
+                            .trim_start_matches(ch)
+                            .strip_prefix('-')
+                            .and_then(|rest| {
+                                strip_clean_affixes_and_pad(
+                                    rest,
+                                    pos_pre_clean,
+                                    pos_suf_clean,
+                                    None,
+                                )
+                            })
+                    } else {
+                        None
+                    }
+                }) {
+                    (true, inner)
+                } else {
+                    // Match positive affixes/pad directly; when prefix is empty (e.g. AfterPrefix pad
+                    // or suffix-only pattern), allow a leading '-' inside the pad, while rejecting '+'.
+                    let inner =
+                        strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad)?;
+                    if pos.prefix.raw.is_empty() {
+                        if let Some(stripped) = inner.strip_prefix('-') {
+                            (true, stripped)
+                        } else if inner.starts_with('+') {
+                            // Strict single-subpattern without '+' forbids an explicit '+' sign.
+                            return None;
+                        } else {
+                            (false, inner)
+                        }
+                    } else {
+                        (false, inner)
+                    }
+                }
+            } else if let Some(stripped) = clean.strip_prefix('-') {
+                // No affixes/pad in pattern: strict mode accepts optional leading '-' only.
+                (true, stripped)
+            } else {
+                // Strict mode rejects unpatterned leading '+' when the pattern specifies no '+'.
+                if clean.starts_with('+') {
+                    return None;
+                }
+                (false, clean)
+            }
+        } else if has_pos_affix {
+            // Lax mode with positive affixes or pad character.
             if pos_has_plus {
-                // Explicit '+' in positive subpattern: match '+' for positive or '-' at the same
-                // affix slot (`clean_negate_plus`) for negative.
+                // 5-tier lax cascade for patterns with unquoted '+':
+                // 1) exact '+' affixes, 2) negated '-' affixes, 3) '+' omitted,
+                // 4) leading/trailing '-' with '+' omitted, 5) bare optional-affix fallback.
                 if let Some(inner) =
                     strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad)
                 {
                     (false, inner)
-                } else {
-                    let inner = strip_clean_affixes_and_pad(
-                        clean,
-                        &pos.prefix.clean_negate_plus,
-                        &pos.suffix.clean_negate_plus,
-                        pos_pad,
-                    )?;
+                } else if let Some(inner) = strip_clean_affixes_and_pad(
+                    clean,
+                    &pos.prefix.clean_negate_plus,
+                    &pos.suffix.clean_negate_plus,
+                    pos_pad,
+                ) {
                     (true, inner)
+                } else if let Some(inner) = strip_clean_affixes_and_pad(
+                    clean,
+                    &pos.prefix.clean_strip_plus,
+                    &pos.suffix.clean_strip_plus,
+                    pos_pad,
+                ) {
+                    (false, inner)
+                } else if let Some(inner) = clean
+                    .strip_prefix('-')
+                    .or_else(|| clean.strip_suffix('-'))
+                    .and_then(|rest| {
+                        strip_clean_affixes_and_pad(
+                            rest,
+                            &pos.prefix.clean_strip_plus,
+                            &pos.suffix.clean_strip_plus,
+                            pos_pad,
+                        )
+                    })
+                {
+                    (true, inner)
+                } else if scale_pow10 == 0
+                    && pos.prefix.lax_optional_allow_plus
+                    && pos.suffix.lax_optional_allow_plus
+                {
+                    strip_lax_outer_sign(clean)
+                } else {
+                    return None;
                 }
             } else if let Some(inner) = clean.strip_prefix('-').and_then(|rest| {
                 strip_clean_affixes_and_pad(rest, pos_pre_clean, pos_suf_clean, pos_pad)
             }) {
-                // Negative sign placed before the positive prefix/pad (e.g. "-$100").
+                // Leading '-' before positive prefix/pad (e.g. "-$100").
                 (true, inner)
             } else if let Some(inner) = pos_pad.and_then(|(ch, pad_pos)| {
-                // Negative sign placed after `BeforePrefix` padding (e.g. "***-$100").
+                // Leading `BeforePrefix` pad followed by '-' before prefix (e.g. "***-$100").
                 if pad_pos == PatternPadPos::BeforePrefix && ch != '-' {
                     clean
                         .trim_start_matches(ch)
                         .strip_prefix('-')
                         .and_then(|rest| {
-                            strip_clean_affixes_and_pad(
-                                rest,
-                                pos_pre_clean,
-                                pos_suf_clean,
-                                None,
-                            )
+                            strip_clean_affixes_and_pad(rest, pos_pre_clean, pos_suf_clean, None)
                         })
                 } else {
                     None
                 }
             }) {
                 (true, inner)
-            } else {
-                // Match positive affixes/pad directly; when prefix is empty (e.g. AfterPrefix pad
-                // or suffix-only pattern), allow a leading '-' inside the pad, while rejecting '+'.
-                let inner =
-                    strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad)?;
+            } else if let Some(inner) =
+                strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad)
+            {
+                // Positive affixes matched directly; if prefix is empty, accept inner leading '-' or '+'.
                 if pos.prefix.raw.is_empty() {
                     if let Some(stripped) = inner.strip_prefix('-') {
                         (true, stripped)
-                    } else if inner.starts_with('+') {
-                        // Strict single-subpattern without '+' forbids an explicit '+' sign.
-                        return None;
+                    } else if let Some(stripped) = inner.strip_prefix('+') {
+                        (false, stripped)
                     } else {
                         (false, inner)
                     }
                 } else {
                     (false, inner)
                 }
-            }
-        } else if let Some(stripped) = clean.strip_prefix('-') {
-            // No affixes/pad in pattern: strict mode accepts optional leading '-' only.
-            (true, stripped)
-        } else {
-            // Strict mode rejects unpatterned leading '+' when the pattern specifies no '+'.
-            if clean.starts_with('+') {
-                return None;
-            }
-            (false, clean)
-        }
-    } else if has_pos_affix {
-        // Lax mode with positive affixes or pad character.
-        if pos_has_plus {
-            // 5-tier lax cascade for patterns with unquoted '+':
-            // 1) exact '+' affixes, 2) negated '-' affixes, 3) '+' omitted,
-            // 4) leading/trailing '-' with '+' omitted, 5) bare optional-affix fallback.
-            if let Some(inner) =
-                strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad)
-            {
-                (false, inner)
-            } else if let Some(inner) = strip_clean_affixes_and_pad(
-                clean,
-                &pos.prefix.clean_negate_plus,
-                &pos.suffix.clean_negate_plus,
-                pos_pad,
-            ) {
-                (true, inner)
-            } else if let Some(inner) = strip_clean_affixes_and_pad(
-                clean,
-                &pos.prefix.clean_strip_plus,
-                &pos.suffix.clean_strip_plus,
-                pos_pad,
-            ) {
-                (false, inner)
-            } else if let Some(inner) = clean
-                .strip_prefix('-')
-                .or_else(|| clean.strip_suffix('-'))
-                .and_then(|rest| {
-                    strip_clean_affixes_and_pad(
-                        rest,
-                        &pos.prefix.clean_strip_plus,
-                        &pos.suffix.clean_strip_plus,
-                        pos_pad,
-                    )
-                })
-            {
-                (true, inner)
-            } else if scale_pow10 == 0
-                && pos.prefix.lax_optional_allow_plus
-                && pos.suffix.lax_optional_allow_plus
-            {
-                strip_lax_outer_sign(clean)
             } else {
-                return None;
-            }
-        } else if let Some(inner) = clean.strip_prefix('-').and_then(|rest| {
-            strip_clean_affixes_and_pad(rest, pos_pre_clean, pos_suf_clean, pos_pad)
-        }) {
-            // Leading '-' before positive prefix/pad (e.g. "-$100").
-            (true, inner)
-        } else if let Some(inner) = pos_pad.and_then(|(ch, pad_pos)| {
-            // Leading `BeforePrefix` pad followed by '-' before prefix (e.g. "***-$100").
-            if pad_pos == PatternPadPos::BeforePrefix && ch != '-' {
-                clean
-                    .trim_start_matches(ch)
-                    .strip_prefix('-')
-                    .and_then(|rest| {
-                        strip_clean_affixes_and_pad(rest, pos_pre_clean, pos_suf_clean, None)
-                    })
-            } else {
-                None
-            }
-        }) {
-            (true, inner)
-        } else if let Some(inner) =
-            strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad)
-        {
-            // Positive affixes matched directly; if prefix is empty, accept inner leading '-' or '+'.
-            if pos.prefix.raw.is_empty() {
-                if let Some(stripped) = inner.strip_prefix('-') {
+                // Lax fallback: strip leading/trailing '+'/'-' first, then retry affix/pad stripping
+                // or accept bare digits if affixes are optional under lax rules (`lax_optional_no_plus`).
+                let (neg, trimmed_sign) = if let Some(stripped) = clean.strip_prefix('-') {
                     (true, stripped)
-                } else if let Some(stripped) = inner.strip_prefix('+') {
+                } else if let Some(stripped) = clean.strip_prefix('+') {
+                    (false, stripped)
+                } else if let Some(stripped) = clean.strip_suffix('-') {
+                    (true, stripped)
+                } else if let Some(stripped) = clean.strip_suffix('+') {
                     (false, stripped)
                 } else {
-                    (false, inner)
+                    (false, clean)
+                };
+                if let Some(inner) =
+                    strip_clean_affixes_and_pad(trimmed_sign, pos_pre_clean, pos_suf_clean, pos_pad)
+                {
+                    (neg, inner)
+                } else if scale_pow10 == 0
+                    && pos.prefix.lax_optional_no_plus
+                    && pos.suffix.lax_optional_no_plus
+                {
+                    // Unscaled pattern with optional non-plus affixes accepts bare signed/unsigned body.
+                    (neg, trimmed_sign)
+                } else {
+                    return None;
                 }
-            } else {
-                (false, inner)
             }
         } else {
-            // Lax fallback: strip leading/trailing '+'/'-' first, then retry affix/pad stripping
-            // or accept bare digits if affixes are optional under lax rules (`lax_optional_no_plus`).
+            // Lax mode with no pattern affixes/padding: strip any leading or trailing '+'/'-'.
             let (neg, trimmed_sign) = if let Some(stripped) = clean.strip_prefix('-') {
                 (true, stripped)
             } else if let Some(stripped) = clean.strip_prefix('+') {
@@ -367,35 +391,8 @@ fn match_single_subpattern<'a>(
             } else {
                 (false, clean)
             };
-            if let Some(inner) =
-                strip_clean_affixes_and_pad(trimmed_sign, pos_pre_clean, pos_suf_clean, pos_pad)
-            {
-                (neg, inner)
-            } else if scale_pow10 == 0
-                && pos.prefix.lax_optional_no_plus
-                && pos.suffix.lax_optional_no_plus
-            {
-                // Unscaled pattern with optional non-plus affixes accepts bare signed/unsigned body.
-                (neg, trimmed_sign)
-            } else {
-                return None;
-            }
+            (neg, trimmed_sign)
         }
-    } else {
-        // Lax mode with no pattern affixes/padding: strip any leading or trailing '+'/'-'.
-        let (neg, trimmed_sign) = if let Some(stripped) = clean.strip_prefix('-') {
-            (true, stripped)
-        } else if let Some(stripped) = clean.strip_prefix('+') {
-            (false, stripped)
-        } else if let Some(stripped) = clean.strip_suffix('-') {
-            (true, stripped)
-        } else if let Some(stripped) = clean.strip_suffix('+') {
-            (false, stripped)
-        } else {
-            (false, clean)
-        };
-        (neg, trimmed_sign)
-    }
     })
 }
 
@@ -475,7 +472,6 @@ pub fn resolve_pattern_affixes_and_sign_compiled<'a>(
     })
 }
 
-
 /// Strips leading occurrences of pad character `ch` while preserving at least one digit when `ch`
 /// itself is an ASCII digit (`'0'`–`'9'`).
 ///
@@ -507,7 +503,6 @@ fn trim_leading_pad_preserve_digit(mut s: &str, ch: char) -> &str {
     }
     s
 }
-
 
 /// Strips already-unquoted `pre_clean` / `suf_clean` affixes and optional `*<pad_char>` padding.
 ///
@@ -635,7 +630,6 @@ pub fn strip_clean_affixes_and_pad<'a>(
     Some(s)
 }
 
-
 /// Test helper that unquotes pattern-syntax `prefix` and `suffix` strings and delegates to
 /// `strip_clean_affixes_and_pad`.
 ///
@@ -668,7 +662,6 @@ pub fn strip_pattern_affixes_and_pad<'a>(
         .clean;
     strip_clean_affixes_and_pad(input, &pre, &suf, pad)
 }
-
 
 /// Trims occurrences of any character in `pad` from `val` according to `trim_kind`.
 ///
@@ -710,7 +703,6 @@ pub fn trim_pad_directional<'a>(val: &'a str, pad: &str, trim_kind: TextTrimKind
         trimmed
     }
 }
-
 
 /// Matches `needle` at the start of `haystack`, optionally ignoring case, and returns the matched
 /// byte length in `haystack`.
@@ -754,7 +746,6 @@ fn match_prefix_case(haystack: &str, needle: &str, ignore_case: bool) -> Option<
     Some(h_chars.next().map_or(haystack.len(), |(idx, _)| idx))
 }
 
-
 /// Finds the first occurrence of `needle` in `haystack`, optionally ignoring case.
 ///
 /// # Arguments
@@ -780,7 +771,6 @@ fn find_substr_case(haystack: &str, needle: &str, ignore_case: bool) -> Option<(
     }
     None
 }
-
 
 /// Splits a trimmed number body `raw` into `(mantissa, Some(exponent_tail))` or `(raw, None)`
 /// according to `dfdl:textStandardExponentRep` (`exp_rep`), `ignore_case`, and strict casing rules.

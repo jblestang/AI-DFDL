@@ -217,8 +217,7 @@ pub(in crate::compiler::lower) fn validate_strict_required_element_properties(
                 let needs_length_units = matches!(
                     resolved_props.length_kind,
                     LengthKind::Explicit | LengthKind::Prefixed
-                ) || (resolved_props.length_kind
-                    == LengthKind::Implicit
+                ) || (resolved_props.length_kind == LengthKind::Implicit
                     && matches!(st, DfdlSimpleType::String | DfdlSimpleType::HexBinary));
                 if needs_length_units {
                     require(def, PropertyKey::LengthUnits, "element", name)?;
@@ -248,21 +247,9 @@ pub(in crate::compiler::lower) fn validate_strict_required_element_properties(
                 }
 
                 if is_text {
-                    validate_strict_text_simple_props(
-                        def,
-                        st,
-                        resolved_props,
-                        "element",
-                        name,
-                    )?;
+                    validate_strict_text_simple_props(def, st, resolved_props, "element", name)?;
                 } else if !matches!(st, DfdlSimpleType::HexBinary) {
-                    validate_strict_binary_simple_props(
-                        def,
-                        st,
-                        resolved_props,
-                        "element",
-                        name,
-                    )?;
+                    validate_strict_binary_simple_props(def, st, resolved_props, "element", name)?;
                 }
             } else if has_initiator || has_terminator {
                 // GFD.240 §10: even on `dfdlx:repType` elements, framing delimiters require
@@ -297,8 +284,7 @@ pub(in crate::compiler::lower) fn validate_strict_required_element_properties(
         if effective_nillable {
             require(def, PropertyKey::NilKind, "element", name)?;
             require(def, PropertyKey::NilValue, "element", name)?;
-            if resolved_props.nil_kind != NilKind::LogicalValue
-                && (has_initiator || has_terminator)
+            if resolved_props.nil_kind != NilKind::LogicalValue && (has_initiator || has_terminator)
             {
                 require(def, PropertyKey::NilValueDelimiterPolicy, "element", name)?;
             }
@@ -374,21 +360,9 @@ pub(in crate::compiler::lower) fn validate_strict_required_simple_type_propertie
         require_encoding_group(def, resolved_props, kind_label, type_name)?;
     }
     if is_text {
-        validate_strict_text_simple_props(
-            def,
-            st,
-            resolved_props,
-            kind_label,
-            type_name,
-        )?;
+        validate_strict_text_simple_props(def, st, resolved_props, kind_label, type_name)?;
     } else if !matches!(st, DfdlSimpleType::HexBinary) {
-        validate_strict_binary_simple_props(
-            def,
-            st,
-            resolved_props,
-            kind_label,
-            type_name,
-        )?;
+        validate_strict_binary_simple_props(def, st, resolved_props, kind_label, type_name)?;
     }
     Ok(())
 }

@@ -1,15 +1,12 @@
 //! Modular thematic invariant checks backing `SemanticSchema::verify_self_invariants`.
 
-use super::super::{
-    SemanticSchema, SemanticTermKind, DISALLOWED_CONST_LEN_EFFECTS,
-};
+use super::super::{SemanticSchema, SemanticTermKind, DISALLOWED_CONST_LEN_EFFECTS};
 use crate::semantic::choice::ChoiceParseDispatch;
 use crate::semantic::expr_plan::{BoundExprOp, ExprId};
 use crate::semantic::framing::DelimiterKind;
 use crate::semantic::validation::StatementFlags;
 use crate::types::{NodeId, SequenceKind};
 use dfdl_types::error::DFDLResult;
-
 
 use super::codec_matches_simple_type;
 
@@ -471,7 +468,10 @@ impl SemanticSchema {
     }
 
     /// Validates prebound fast-path ops across `expr_inventory` in all builds (`AUD-M02`).
-    pub(super) fn verify_expr_inventory_invariants(&self, missing: &dyn Fn(&'static str) -> DFDLResult<()>) -> DFDLResult<()> {
+    pub(super) fn verify_expr_inventory_invariants(
+        &self,
+        missing: &dyn Fn(&'static str) -> DFDLResult<()>,
+    ) -> DFDLResult<()> {
         // Validate prebound fast-path ops across `expr_inventory` in all builds (`AUD-M02`).
         for entry in self.expr_inventory() {
             if let Some(ref bound) = entry.bound_op {
@@ -519,7 +519,10 @@ impl SemanticSchema {
     }
 
     /// Verifies that every dynamic framing or separator delimiter has a compiled inventory entry.
-    pub(super) fn verify_dynamic_delimiter_invariants(&self, missing: &dyn Fn(&'static str) -> DFDLResult<()>) -> DFDLResult<()> {
+    pub(super) fn verify_dynamic_delimiter_invariants(
+        &self,
+        missing: &dyn Fn(&'static str) -> DFDLResult<()>,
+    ) -> DFDLResult<()> {
         // SIR-GATE-06: every `DelimiterKind::Dynamic` on framing or sequence separator must have
         // a matching `CompiledExprEntry` (with either a compiled AST or a deferred error).
         for sem in self.terms_iter() {
@@ -563,7 +566,10 @@ impl SemanticSchema {
     }
 
     /// Verifies `NilPlan`, `CalendarPlan`, `StaticDelim`, `ExtendedFraming`, and regex precompilation invariants.
-    pub(super) fn verify_pool_and_pattern_invariants(&self, missing: &dyn Fn(&'static str) -> DFDLResult<()>) -> DFDLResult<()> {
+    pub(super) fn verify_pool_and_pattern_invariants(
+        &self,
+        missing: &dyn Fn(&'static str) -> DFDLResult<()>,
+    ) -> DFDLResult<()> {
         // SIR-GATE-06: `NilPlan` precomputed delimiter flags must match `nil_value_delimiter_policy`.
         for np in &self.nil_plans {
             use crate::types::NilValueDelimiterPolicy;
@@ -707,5 +713,3 @@ fn ast_has_uncompiled_predicate(ast: &dfdl_core::expr::ExprAst) -> bool {
         ExprAst::FnCall { args, .. } => args.iter().any(ast_has_uncompiled_predicate),
     }
 }
-
-

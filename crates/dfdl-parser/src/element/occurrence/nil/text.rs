@@ -899,7 +899,10 @@ impl<'a> ParserEngine<'a> {
     ///
     /// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (Text Trimming and Pad Characters)
     /// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nil Value Matching with Text Trimming)
-    pub(super) fn nil_pad_char_and_trim<'p>(&'p self, term: &SemanticTerm) -> (&'p str, TextTrimKind) {
+    pub(super) fn nil_pad_char_and_trim<'p>(
+        &'p self,
+        term: &SemanticTerm,
+    ) -> (&'p str, TextTrimKind) {
         let tf = term.text_format(self.core.schema);
         let cal = term.calendar_plan(self.core.schema);
         let default_pad = tf.map_or(" ", |t| t.text_pad_char.as_str());
@@ -1383,5 +1386,4 @@ impl<'a> ParserEngine<'a> {
         }
         Ok(false)
     }
-
 }

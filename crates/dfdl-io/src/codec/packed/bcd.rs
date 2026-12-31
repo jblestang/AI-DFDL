@@ -104,4 +104,3 @@ pub fn encode_bcd(value: u64, min_bytes: Option<usize>) -> DFDLResult<Vec<u8>> {
     // Format magnitude in base-10 and delegate nibble packing and width enforcement.
     encode_bcd_digits(&alloc::format!("{}", value), min_bytes)
 }
-

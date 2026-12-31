@@ -1335,7 +1335,10 @@ impl<'a> SchemaCompiler<'a> {
         };
         // Resolve `dfdl:ref` chains on each document's local `dfdl:format` defaults before HIR lowering.
         for (doc_key, doc_fmt) in &mut xsd_schema.doc_formats {
-            if let Err(e) = crate::compiler::annotations::resolve_ref_formats(doc_fmt, &xsd_schema.defined_formats) {
+            if let Err(e) = crate::compiler::annotations::resolve_ref_formats(
+                doc_fmt,
+                &xsd_schema.defined_formats,
+            ) {
                 // Always report circular format definitions; otherwise fail only if the document is the root or defines components.
                 let is_cycle = e.code == Some(dfdl_core::DFDLErrorCode::CircularDefineFormat);
                 let is_active_doc = match doc_key.as_deref() {
@@ -1351,9 +1354,10 @@ impl<'a> SchemaCompiler<'a> {
             }
         }
         // Resolve `dfdl:ref` chains on the root schema's global `dfdl:format` defaults.
-        if let Err(e) =
-            crate::compiler::annotations::resolve_ref_formats(&mut xsd_schema.global_format, &xsd_schema.defined_formats)
-        {
+        if let Err(e) = crate::compiler::annotations::resolve_ref_formats(
+            &mut xsd_schema.global_format,
+            &xsd_schema.defined_formats,
+        ) {
             let warns = self.filter_error_warnings(xsd_schema.warnings, &e);
             return (Err(e), warns);
         }

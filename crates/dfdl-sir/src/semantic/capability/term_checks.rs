@@ -1,9 +1,6 @@
 //! Term-level framing, statement, occurrence, and choice-dispatch capability checks.
 
-
-use crate::types::{
-    NodeId, OccursCountKind, ParseUnparsePolicy,
-};
+use crate::types::{NodeId, OccursCountKind, ParseUnparsePolicy};
 use dfdl_core::io::traits::BitOrder;
 
 use super::super::analysis::EffectFlags;
@@ -34,10 +31,9 @@ const JIT_MAX_SCALAR_ARRAY: usize = 65_536;
 /// - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Arrays and `occursCountKind`)
 const JIT_MAX_COMPLEX_ARRAY: usize = 64;
 
-
-use super::{is_direct_dispatch_key_ast, is_string_wrapped_dispatch_key_ast};
 use super::types::*;
 use super::walker::WalkState;
+use super::{is_direct_dispatch_key_ast, is_string_wrapped_dispatch_key_ast};
 
 /// Validates term-level properties, framing, statements, and element multiplicity shared across
 /// all restricted execution profiles (`PortableBinaryValidator`, `NativeJitDecoder`,
@@ -382,7 +378,6 @@ pub(super) fn check_common_term(
     true
 }
 
-
 pub(super) fn check_choice_dispatch_validator(
     term_id: NodeId,
     choice_plan: &ChoicePlan,
@@ -465,4 +460,3 @@ pub(super) fn check_choice_dispatch_validator(
         ChoiceParseDispatch::Sequential { .. } => false,
     }
 }
-

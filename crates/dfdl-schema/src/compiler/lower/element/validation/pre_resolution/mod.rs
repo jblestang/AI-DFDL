@@ -84,7 +84,6 @@ pub(in super::super) fn validate_element_pre_resolution(
     // 1. Validate XML Schema value facets and static minOccurs/maxOccurs constraints.
     occurrence_checks::validate_pre_resolution_facets_and_occurs(
         cfg.invalid_restriction_policy,
-        
         elem,
         compiled_type,
         effective_elem_props,
@@ -99,7 +98,6 @@ pub(in super::super) fn validate_element_pre_resolution(
         .is_some();
     // 3. Validate representation, lengthKind compatibility, delimiters, and hexBinary/BLOB constraints.
     framing_checks::validate_pre_resolution_representation_lengths(
-        
         elem,
         compiled_type,
         effective_elem_props,
@@ -117,7 +115,6 @@ pub(in super::super) fn validate_element_pre_resolution(
     // 5. Validate inputValueCalc/outputValueCalc constraints and dynamic occursCount expressions.
     calc_checks::validate_pre_resolution_calcs_and_occurs_expr(
         cfg.disallow_expression_result_coercion,
-        
         schema,
         elem,
         compiled_type,
@@ -128,7 +125,6 @@ pub(in super::super) fn validate_element_pre_resolution(
     // 6. Enforce mandatory framing properties (`lengthKind`, `representation`, symmetric skips, `length`).
     framing_checks::validate_pre_resolution_required_lengths(
         cfg.source_name,
-        
         schema,
         elem,
         is_ref,

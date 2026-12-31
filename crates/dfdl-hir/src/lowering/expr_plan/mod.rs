@@ -334,7 +334,6 @@ pub fn lower_expr_and_suspension_plans_with_options(
     // Build reverse index mapping each `VarSlot` to every term that mutates it.
     let var_writers = collect_var_writers(terms, &expr_plans, variable_map);
 
-
     let mut pass3 = analyze_all_term_exprs(
         ctx,
         &Pass3Env {
@@ -856,7 +855,6 @@ fn analyze_all_term_exprs(
         }
     }
 
-
     Pass3Output {
         expr_inventory,
         suspensions,
@@ -926,11 +924,13 @@ fn propagate_suspension_fixed_point(
                 if let Some(ep) = expr_plans.get_mut(slot) {
                     // OVC expression suspension requirement (also back-populates `has_forward_length_dep`).
                     if let Some(ref mut ovc) = ep.ovc_deps {
-                        term_req = term_req.join(deps_suspension_requirement(&dep_ctx, term.id, ovc));
+                        term_req =
+                            term_req.join(deps_suspension_requirement(&dep_ctx, term.id, ovc));
                     }
                     // `dfdl:setVariable` expression suspension requirements.
                     for sv_dep in &mut ep.set_var_deps {
-                        term_req = term_req.join(deps_suspension_requirement(&dep_ctx, term.id, sv_dep));
+                        term_req =
+                            term_req.join(deps_suspension_requirement(&dep_ctx, term.id, sv_dep));
                     }
                     // Any dynamic framing/representation property with forward/unknown deps suspends the term.
                     if ep.dynamic_prop_has_forward_dep {
@@ -941,7 +941,8 @@ fn propagate_suspension_fixed_point(
                 if let Some(dyn_deps) = dyn_unparse_deps_per_term.get_mut(slot) {
                     // Re-evaluate each unparse-affecting dynamic dependency against updated `suspension_reqs`.
                     for dyn_dep in dyn_deps {
-                        term_req = term_req.join(deps_suspension_requirement(&dep_ctx, term.id, dyn_dep));
+                        term_req =
+                            term_req.join(deps_suspension_requirement(&dep_ctx, term.id, dyn_dep));
                     }
                 }
             }
@@ -1044,6 +1045,4 @@ fn propagate_suspension_fixed_point(
             sp.has_unknown_dep = true;
         }
     }
-
-
 }

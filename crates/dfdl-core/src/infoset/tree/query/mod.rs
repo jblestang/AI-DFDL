@@ -22,7 +22,6 @@
 //! - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233) (Expression Language)
 //! - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 
-
 pub mod arena;
 pub mod builder;
 pub mod document;

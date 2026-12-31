@@ -93,8 +93,8 @@ use dfdl_types::types::{QName, UnqualifiedPathStepPolicy};
 
 mod pools;
 mod queries;
-mod validation_ops;
 mod term;
+mod validation_ops;
 mod verify;
 
 pub use term::SemanticTerm;
@@ -993,13 +993,28 @@ pub fn expr_ast_may_read_any_local_name(
     ast: &dfdl_core::expr::ast::ExprAst,
     ovc_local_names: &[&str],
 ) -> bool {
+    expr_ast_may_read_any_local_name_or_self(ast, ovc_local_names, false)
+}
+
+/// Conservatively checks whether `ast` may read any node in `ovc_local_names` or, when
+/// `match_self` is `true`, references the current node via `.` (`StepTarget::SelfNode`).
+///
+/// Used when computing `HAS_OVC_READERS` so post-OVC statements attached to an OVC element
+/// (such as `dfdl:setVariable` reading `{ . }`) trigger `ovc_values` caching during unparse.
+#[doc(hidden)]
+pub fn expr_ast_may_read_any_local_name_or_self(
+    ast: &dfdl_core::expr::ast::ExprAst,
+    ovc_local_names: &[&str],
+    match_self: bool,
+) -> bool {
     use dfdl_core::expr::ast::ExprAst;
     use dfdl_core::types::StepTarget;
     match ast {
         ExprAst::Literal(_) | ExprAst::Variable(_) => false,
         ExprAst::Path(path) => path.steps().iter().any(|step| {
             let target_hit = match &step.target {
-                StepTarget::SelfNode | StepTarget::ParentNode => false,
+                StepTarget::SelfNode => match_self,
+                StepTarget::ParentNode => false,
                 StepTarget::Unprefixed(s) => {
                     let local = s.rsplit(':').next().unwrap_or(s.as_str());
                     local == "*" || ovc_local_names.contains(&local)
@@ -1018,10 +1033,9 @@ pub fn expr_ast_may_read_any_local_name(
                 StepTarget::Wildcard => true,
             };
             target_hit
-                || step
-                    .predicate_ast
-                    .as_ref()
-                    .is_some_and(|p| expr_ast_may_read_any_local_name(p, ovc_local_names))
+                || step.predicate_ast.as_ref().is_some_and(|p| {
+                    expr_ast_may_read_any_local_name_or_self(p, ovc_local_names, match_self)
+                })
                 || (step.predicate_ast.is_none() && step.predicate_expr.is_some())
         }),
         ExprAst::IfThenElse {
@@ -1029,18 +1043,20 @@ pub fn expr_ast_may_read_any_local_name(
             then_expr,
             else_expr,
         } => {
-            expr_ast_may_read_any_local_name(cond, ovc_local_names)
-                || expr_ast_may_read_any_local_name(then_expr, ovc_local_names)
-                || expr_ast_may_read_any_local_name(else_expr, ovc_local_names)
+            expr_ast_may_read_any_local_name_or_self(cond, ovc_local_names, match_self)
+                || expr_ast_may_read_any_local_name_or_self(then_expr, ovc_local_names, match_self)
+                || expr_ast_may_read_any_local_name_or_self(else_expr, ovc_local_names, match_self)
         }
-        ExprAst::Unary { expr, .. } => expr_ast_may_read_any_local_name(expr, ovc_local_names),
+        ExprAst::Unary { expr, .. } => {
+            expr_ast_may_read_any_local_name_or_self(expr, ovc_local_names, match_self)
+        }
         ExprAst::Binary { left, right, .. } => {
-            expr_ast_may_read_any_local_name(left, ovc_local_names)
-                || expr_ast_may_read_any_local_name(right, ovc_local_names)
+            expr_ast_may_read_any_local_name_or_self(left, ovc_local_names, match_self)
+                || expr_ast_may_read_any_local_name_or_self(right, ovc_local_names, match_self)
         }
         ExprAst::FnCall { args, .. } => args
             .iter()
-            .any(|a| expr_ast_may_read_any_local_name(a, ovc_local_names)),
+            .any(|a| expr_ast_may_read_any_local_name_or_self(a, ovc_local_names, match_self)),
     }
 }
 

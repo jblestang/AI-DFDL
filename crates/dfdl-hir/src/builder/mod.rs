@@ -111,11 +111,11 @@
 extern crate alloc;
 
 mod alignment;
+use alignment::apply_implicit_alignment_bits;
 pub use alignment::{
     compute_term_implicit_alignment_bits, compute_type_implicit_alignment,
     compute_type_implicit_alignment_bits,
 };
-use alignment::apply_implicit_alignment_bits;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -579,9 +579,7 @@ impl SchemaBuilder {
         Ok(id)
     }
     /// Stages 1–3: normalizes encoding/length wrappers and upgrades constant calc strings to ASTs.
-    fn normalize_term_properties(
-        properties: &mut crate::ir::ResolvedProperties,
-    ) -> DFDLResult<()> {
+    fn normalize_term_properties(properties: &mut crate::ir::ResolvedProperties) -> DFDLResult<()> {
         // Stage 1: Normalize `encoding` / `encoding_prop` and cache encoding bit widths.
         // When callers construct ResolvedProperties with an expression string in `encoding`
         // (e.g. `"{ ../enc }"`), `encoding_prop` may still be a `Constant`; promote it to an
@@ -993,7 +991,6 @@ impl SchemaBuilder {
         Ok(())
     }
 
-
     /// Returns a reference to the resolved properties of a term by [`NodeId`].
     ///
     /// Performs a linear scan over `self.terms` during builder construction before `CompiledSchema`
@@ -1265,7 +1262,6 @@ impl SchemaBuilder {
         crate::SemanticLowerer::lower_with_path_validation(hir)
     }
 }
-
 
 /// Unit test suite verifying programmatic schema construction, property interning,
 /// expression/regex precompilation, HIR structural graph validation, and SIR semantic checks.

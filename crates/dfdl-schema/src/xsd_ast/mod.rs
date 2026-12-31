@@ -223,7 +223,6 @@ pub struct XsdNamedSimpleType {
     pub effective_props: PropertyStore,
 }
 
-
 /// Root parsed XSD + DFDL Schema AST container.
 ///
 /// Aggregates all top-level XSD declarations (elements, groups, complex/simple
@@ -318,7 +317,6 @@ impl Default for XsdSchema {
         }
     }
 }
-
 
 #[cfg(test)]
 #[allow(

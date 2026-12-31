@@ -326,7 +326,6 @@ dependencies = [
  "dfdl-core",
  "dfdl-expression",
  "dfdl-infoset",
- "dfdl-io",
  "dfdl-sir",
  "dfdl-types",
 ]
@@ -419,7 +418,6 @@ version = "0.1.0"
 dependencies = [
  "dfdl-core",
  "dfdl-infoset",
- "dfdl-io",
  "dfdl-types",
  "pest",
  "pest_derive",

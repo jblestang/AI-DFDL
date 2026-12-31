@@ -230,7 +230,13 @@ impl SchemaCompiler<'_> {
         // Parse the `<xs:element>` subtree as a global/top-level declaration (`true`).
         let elem = crate::compiler::elements::parse_element_node(
             self.missing_property_policy,
-            reader, name, attributes, location, node_ctx, true)?;
+            reader,
+            name,
+            attributes,
+            location,
+            node_ctx,
+            true,
+        )?;
         // Propagate per-element validation diagnostics to the schema-wide list.
         for v_err in &elem.properties.meta().validation_errors {
             schema.validation_errors.push(v_err.clone());
@@ -362,7 +368,6 @@ impl SchemaCompiler<'_> {
         // Parse the inner `<xs:sequence>` or `<xs:choice>` content of the group.
         let seq = crate::compiler::groups::parse_group_definition(
             self.missing_property_policy,
-            
             reader,
             &schema.xsd_prefixes,
             schema.target_namespace.as_deref(),
@@ -868,12 +873,18 @@ impl SchemaCompiler<'_> {
                         // Top-level named `<xs:complexType>` definition.
                         types::parse_top_level_complex_type(
                             self.missing_property_policy,
-                            reader, &mut schema, &attributes)?;
+                            reader,
+                            &mut schema,
+                            &attributes,
+                        )?;
                     } else if in_schema && is_xsd && local == "simpleType" {
                         // Top-level named `<xs:simpleType>` definition.
                         types::parse_top_level_simple_type(
                             self.missing_property_policy,
-                            reader, &mut schema, &attributes)?;
+                            reader,
+                            &mut schema,
+                            &attributes,
+                        )?;
                     } else if in_schema && is_xsd && (local == "import" || local == "include") {
                         // Schema composition via `<xs:import>` or `<xs:include>`.
                         self.parse_schema_import_or_include(
@@ -950,7 +961,10 @@ impl SchemaCompiler<'_> {
                     } else if in_schema && is_xsd && (local == "annotation" || local == "appinfo") {
                         // Skip `<xs:appinfo>` blocks whose `source` is not a recognized DFDL URI.
                         if local == "appinfo"
-                            && !crate::compiler::annotations::appinfo_source_is_dfdl(&attributes, &mut schema.global_format)
+                            && !crate::compiler::annotations::appinfo_source_is_dfdl(
+                                &attributes,
+                                &mut schema.global_format,
+                            )
                         {
                             crate::compiler::annotations::skip_element_subtree(reader, local)?;
                             continue;
@@ -971,8 +985,7 @@ impl SchemaCompiler<'_> {
                             element_form_default: schema.element_form_default,
                         };
                         crate::compiler::annotations::parse_annotation_container(
-                self.missing_property_policy,
-                
+                            self.missing_property_policy,
                             reader,
                             local,
                             &mut targets,

@@ -480,4 +480,3 @@ pub fn eq_ignore_case(a: &str, b: &str) -> bool {
         a.to_lowercase() == b.to_lowercase()
     }
 }
-

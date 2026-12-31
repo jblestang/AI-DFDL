@@ -121,9 +121,7 @@ where
     F: FnOnce(&InfosetPath, bool, &SlotBinding<'_>) -> Result<SlotValue, SlotError>,
 {
     let slot_idx = usize::try_from(slot.0).map_err(|_| SlotError::InvalidSlot(slot))?;
-    let binding = bindings
-        .get(slot_idx)
-        .ok_or(SlotError::InvalidSlot(slot))?;
+    let binding = bindings.get(slot_idx).ok_or(SlotError::InvalidSlot(slot))?;
     if binding
         .path
         .steps()

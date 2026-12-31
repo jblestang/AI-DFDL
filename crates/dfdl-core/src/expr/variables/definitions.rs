@@ -116,7 +116,8 @@ pub struct DfdlVariable {
     ///
     /// Stored on `DfdlVariable` (heap-allocated inside `VariableMap::variables`) so `VariableMap`
     /// and `SemanticSchema` keep their compact inline layout with zero allocation when unused.
-    pub(super) lazy_values: core::cell::RefCell<Option<alloc::collections::BTreeMap<usize, DfdlValue>>>,
+    pub(super) lazy_values:
+        core::cell::RefCell<Option<alloc::collections::BTreeMap<usize, DfdlValue>>>,
 }
 
 /// Reversible mutation record logged by `VariableMap` to support O(k) speculative parser
@@ -343,4 +344,3 @@ impl VariableDefinitions {
         self.definitions.iter().find(|def| &def.name == qname)
     }
 }
-

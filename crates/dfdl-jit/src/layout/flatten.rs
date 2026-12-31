@@ -251,12 +251,7 @@ impl JitRecordLayout {
             ));
         }
         // Apply sequence-level framing alignment before visiting member terms.
-        Self::apply_framing_alignment(
-            wire_bit_cursor,
-            framing,
-            "sequence",
-            record_fill_byte,
-        )?;
+        Self::apply_framing_alignment(wire_bit_cursor, framing, "sequence", record_fill_byte)?;
         // Flatten each sequence member sequentially in schema declaration order.
         for mp in &seq_plan.members {
             // Choices must terminate the top-level layout because branch wire lengths diverge,
@@ -492,12 +487,7 @@ impl JitRecordLayout {
         }
 
         // Apply element-level alignment after leadingSkip and before any initiator.
-        Self::apply_framing_alignment(
-            wire_bit_cursor,
-            framing,
-            elem_name,
-            record_fill_byte,
-        )?;
+        Self::apply_framing_alignment(wire_bit_cursor, framing, elem_name, record_fill_byte)?;
 
         // Advance wire cursor past the 1-byte static choice-branch initiator if present;
         // the initiator byte acts as the branch discriminator tag checked before field reads.
@@ -563,8 +553,7 @@ impl JitRecordLayout {
                         }
                         // Only IEEE-754 floats map directly to Cranelift f32/f64 values;
                         // IBM 390 / VAX floating representations require the interpreter.
-                        if !matches!(float_rep, RuntimeValue::Static(BinaryFloatRep::Ieee))
-                        {
+                        if !matches!(float_rep, RuntimeValue::Static(BinaryFloatRep::Ieee)) {
                             return Err(JitError::UnsupportedSchema(format!(
                                 "element '{}' uses non-IEEE binaryFloatRep (requires interpreter)",
                                 elem_name
@@ -683,9 +672,7 @@ impl JitRecordLayout {
                         if !*is_plain_raw_text
                             || !matches!(
                                 encoding,
-                                RuntimeValue::Static(
-                                    dfdl_core::encoding::EncodingKind::Iso8859_1
-                                )
+                                RuntimeValue::Static(dfdl_core::encoding::EncodingKind::Iso8859_1)
                             )
                         {
                             return Err(JitError::UnsupportedSchema(format!(
@@ -723,8 +710,7 @@ impl JitRecordLayout {
                 };
 
                 // Derive destination storage width, signedness, and floating-point flags.
-                let (dst_size, is_signed, is_float) =
-                    Self::get_dst_storage_info(*st, bit_len);
+                let (dst_size, is_signed, is_float) = Self::get_dst_storage_info(*st, bit_len);
                 // Determine whether both wire start offset and bit length fall on byte boundaries;
                 // if either is unaligned, sub-byte bitfield extraction rules apply.
                 let is_byte_aligned =
@@ -784,8 +770,7 @@ impl JitRecordLayout {
                         _ => {
                             bit_len > 0
                                 && bit_len <= dst_size.saturating_mul(8)
-                                && (!is_byte_aligned
-                                    || bit_len == dst_size.saturating_mul(8))
+                                && (!is_byte_aligned || bit_len == dst_size.saturating_mul(8))
                         }
                     };
                     if !width_ok {
@@ -868,8 +853,7 @@ impl JitRecordLayout {
                                     .saturating_add(i.saturating_mul(bit_len)),
                                 wire_bit_length: bit_len,
                                 byte_order: wire_byte_order,
-                                dst_offset: dst_base
-                                    .saturating_add(i.saturating_mul(dst_size)),
+                                dst_offset: dst_base.saturating_add(i.saturating_mul(dst_size)),
                                 dst_size,
                                 is_signed,
                                 is_float,
@@ -878,10 +862,8 @@ impl JitRecordLayout {
                     }
                     // Always record the array metadata descriptor and advance cursors by `count * stride`.
                     arrays.push(arr_meta);
-                    *wire_bit_cursor =
-                        elem0_bit.saturating_add(bit_len.saturating_mul(count));
-                    *dst_byte_cursor =
-                        dst_base.saturating_add(dst_size.saturating_mul(count));
+                    *wire_bit_cursor = elem0_bit.saturating_add(bit_len.saturating_mul(count));
+                    *dst_byte_cursor = dst_base.saturating_add(dst_size.saturating_mul(count));
                 }
                 Ok(())
             }
@@ -927,12 +909,7 @@ impl JitRecordLayout {
         let framing = &term.framing;
         // Align wire cursor before reading the 1-byte branch discriminator tag;
         // the resulting bit offset becomes the shared `tag_bit_offset` for all branches.
-        Self::apply_framing_alignment(
-            wire_bit_cursor,
-            framing,
-            "choice",
-            record_fill_byte,
-        )?;
+        Self::apply_framing_alignment(wire_bit_cursor, framing, "choice", record_fill_byte)?;
         // Choice records cannot have preceding sibling fields or nested choice branches,
         // because Cranelift codegen expects a single top-level branch dispatch table.
         if !fields.is_empty() || !branches.is_empty() {
@@ -1009,10 +986,7 @@ impl JitRecordLayout {
                 ) && (bf.leading_skip_bits > 0
                     || bf.alignment_bits > 8
                     || bf.ignore_case
-                    || !matches!(
-                        bf.initiator,
-                        dfdl_sir::semantic::DelimiterKind::Static(_)
-                    ))
+                    || !matches!(bf.initiator, dfdl_sir::semantic::DelimiterKind::Static(_)))
                 {
                     return Err(JitError::UnsupportedSchema(
                         "sequential choice branch with skip/alignment/ignoreCase requires interpreter"
@@ -1068,8 +1042,7 @@ impl JitRecordLayout {
                 });
                 if init_byte.map(u64::from) != Some(tag_val) {
                     return Err(JitError::UnsupportedSchema(
-                        "choice branch initiator byte does not match choiceBranchKey"
-                            .to_string(),
+                        "choice branch initiator byte does not match choiceBranchKey".to_string(),
                     ));
                 }
                 true
@@ -1098,7 +1071,6 @@ impl JitRecordLayout {
         }
         Ok(())
     }
-
 
     /// Maps a [`DfdlSimpleType`] and wire bit width to `(dst_size, is_signed, is_float)`.
     ///

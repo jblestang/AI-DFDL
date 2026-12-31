@@ -116,7 +116,8 @@ pub(super) fn parse_top_level_complex_type(
             && a.name.local_name == "mixed"
             && matches!(a.value.trim(), "true" | "1")
     }) {
-        return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
+        return Err(DFDLError::sde_static(
+            dfdl_core::SdeKind::InvalidPropertyValue,
             "Schema Definition Error: mixed=\"true\" is not supported on xs:complexType in DFDL",
         ));
     }
@@ -245,16 +246,18 @@ pub(super) fn parse_top_level_complex_type(
                             element_form_default: schema.element_form_default,
                         };
                         let seq = crate::compiler::groups::parse_sequence_node(
-                        missing_property_policy,
-                        reader, attributes, node_ctx)?;
+                            missing_property_policy,
+                            reader,
+                            attributes,
+                            node_ctx,
+                        )?;
                         schema
                             .named_complex_types
                             .push((ct_qname.clone(), XsdType::InlineSequence(seq)));
                     } else if child_local == "choice" {
                         // Parse `<xs:choice>` as an inline choice model group.
                         let choice = crate::compiler::groups::parse_choice_node(
-                        missing_property_policy,
-                        
+                            missing_property_policy,
                             reader,
                             attributes,
                             &schema.xsd_prefixes,
@@ -270,8 +273,7 @@ pub(super) fn parse_top_level_complex_type(
                         // The wrapper's `PropertyStore` stays empty because any properties on the
                         // `<xs:group>` reference belong to `group_term` itself.
                         let group_term = crate::compiler::groups::parse_group_ref_node(
-                        missing_property_policy,
-                        
+                            missing_property_policy,
                             reader,
                             attributes,
                             &schema.xsd_prefixes,
@@ -428,8 +430,7 @@ pub(super) fn parse_top_level_simple_type(
         // - `validation_errors`: collects non-fatal diagnostics without aborting the document pass.
         // - `owner_name`: `None` because this is a named global type rather than an element.
         let body_res = crate::compiler::elements::parse_simple_type_body(
-                    missing_property_policy,
-                    
+            missing_property_policy,
             reader,
             crate::compiler::elements::SimpleTypeBodyArgs {
                 ctx: node_ctx,

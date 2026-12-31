@@ -252,9 +252,7 @@ fn validate_polymorphic_group_multiplicity(schema: &XsdSchema) -> DFDLResult<()>
         let mut exprs = Vec::new();
         collect_group_seq_expr_specs(group_seq, false, &mut exprs);
         for (raw_expr, _, _) in exprs {
-            if let Some(inner) =
-                dfdl_core::expr::PropertySyntax::parse(&raw_expr).as_expression()
-            {
+            if let Some(inner) = dfdl_core::expr::PropertySyntax::parse(&raw_expr).as_expression() {
                 let ast = dfdl_core::expr::parse_expr_sde(inner)?;
                 check_ast_for_ambiguous_steps(&ast, &multiplicity)?;
             }

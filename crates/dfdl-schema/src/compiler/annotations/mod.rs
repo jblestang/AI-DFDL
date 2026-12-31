@@ -75,12 +75,12 @@ mod format;
 /// Parsing for DFDL variable annotations.
 mod variables;
 
+pub(crate) use self::assertions::parse_assert_like_attributes;
 use self::common::COMPONENT_TAGS_WITH_SHORT_FORM;
 pub(crate) use self::common::{
     appinfo_source_is_dfdl, parse_dfdl_property_element, reject_dfdl_prefixed_attrs,
     resolve_qname_properties, skip_element_subtree, validate_term_assertions,
 };
-pub(crate) use self::assertions::parse_assert_like_attributes;
 pub(crate) use self::escape_scheme::{
     parse_define_escape_scheme_element, resolve_escape_scheme_ref,
     validate_escape_delimiter_conflict,
@@ -198,8 +198,7 @@ pub(crate) fn parse_annotation_container(
                         && name.namespace.as_deref() == target_namespace
                         && matches!(local, "appinfo" | "annotation"));
                 let is_dfdl = is_dfdl_ns(name.namespace.as_deref(), name.prefix.as_deref());
-                let is_any_dfdl =
-                    is_any_dfdl_ns(name.namespace.as_deref(), name.prefix.as_deref());
+                let is_any_dfdl = is_any_dfdl_ns(name.namespace.as_deref(), name.prefix.as_deref());
 
                 // Ignore human-readable `<xs:documentation>` subtrees completely.
                 if is_xsd && local == "documentation" {
@@ -242,8 +241,7 @@ pub(crate) fn parse_annotation_container(
                         missing_property_policy,
                         crate::MissingPropertyPolicy::StrictDfdl10
                     );
-                    if strict_illegal || matches!(local, "setVariable" | "newVariableInstance")
-                    {
+                    if strict_illegal || matches!(local, "setVariable" | "newVariableInstance") {
                         let msg = alloc::format!(
                             "Schema Definition Error: <dfdl:{}> is not allowed on {}",
                             local,
@@ -374,9 +372,7 @@ pub(crate) fn parse_annotation_container(
                     )?;
                 } else if is_dfdl && local == "assert" {
                     // Assertions are only legal on components supporting short-form terms.
-                    if !component_tag
-                        .is_some_and(|c| COMPONENT_TAGS_WITH_SHORT_FORM.contains(&c))
-                    {
+                    if !component_tag.is_some_and(|c| COMPONENT_TAGS_WITH_SHORT_FORM.contains(&c)) {
                         let msg = alloc::format!(
                             "Schema Definition Error: dfdl:assert is not allowed on {}",
                             component_tag.unwrap_or("this component")
@@ -394,9 +390,7 @@ pub(crate) fn parse_annotation_container(
                     assertions::parse_assert_like_attributes(reader, &attributes, store, false)?;
                 } else if is_dfdl && local == "discriminator" {
                     // Discriminators share the same component placement restrictions as assertions.
-                    if !component_tag
-                        .is_some_and(|c| COMPONENT_TAGS_WITH_SHORT_FORM.contains(&c))
-                    {
+                    if !component_tag.is_some_and(|c| COMPONENT_TAGS_WITH_SHORT_FORM.contains(&c)) {
                         let msg = alloc::format!(
                             "Schema Definition Error: dfdl:discriminator is not allowed on {}",
                             component_tag.unwrap_or("this component")
@@ -495,7 +489,7 @@ pub(crate) fn parse_annotation_container(
                             owner_name: *owner_name,
                         };
                         parse_annotation_container(
-    missing_property_policy,
+                            missing_property_policy,
                             reader,
                             local,
                             &mut sub_targets,
@@ -518,7 +512,7 @@ pub(crate) fn parse_annotation_container(
                         owner_name: *owner_name,
                     };
                     parse_annotation_container(
-    missing_property_policy,
+                        missing_property_policy,
                         reader,
                         local,
                         &mut sub_targets,

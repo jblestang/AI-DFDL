@@ -49,8 +49,8 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use dfdl_infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
+use dfdl_infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_sir::common::CompiledEscapeScheme;
 pub use dfdl_sir::common::SimpleTypeFacets;
 use dfdl_sir::common::*;

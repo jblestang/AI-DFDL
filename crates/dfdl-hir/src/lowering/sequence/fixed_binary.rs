@@ -10,22 +10,19 @@ use crate::ir::{
 use alloc::string::String;
 use alloc::vec::Vec;
 use dfdl_core::encoding::EncodingKind;
-use dfdl_infoset::DfdlSimpleType;
 use dfdl_core::io::BitOrder;
+use dfdl_infoset::DfdlSimpleType;
 use dfdl_sir::semantic::{
-    CalendarPlan, CalendarPlanId, FixedBinaryFieldStep,
-    FixedBinaryIneligibilityReason, FixedBinaryScalarCodec, FixedBinarySequencePlan,
+    CalendarPlan, CalendarPlanId, FixedBinaryFieldStep, FixedBinaryIneligibilityReason,
+    FixedBinaryScalarCodec, FixedBinarySequencePlan,
 };
 use dfdl_sir::types::{
     AlignmentKind, BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, BinaryNumberRep,
     CalendarCheckPolicy, DfdlProp, LengthKind, LengthUnits, NodeId, OccursCountKind,
-    ParseUnparsePolicy, Representation, SequenceKind,
-    TextJustification, TextPadKind, TextTrimKind,
+    ParseUnparsePolicy, Representation, SequenceKind, TextJustification, TextPadKind, TextTrimKind,
 };
 use dfdl_types::error::DFDLResult;
-use dfdl_types::limits::{
-    MAX_COMPILE_GRAPH_DEPTH, MAX_FIXED_BINARY_STEPS_PER_PLAN,
-};
+use dfdl_types::limits::{MAX_COMPILE_GRAPH_DEPTH, MAX_FIXED_BINARY_STEPS_PER_PLAN};
 
 /// Computes the greatest common divisor of `a` and `b` using Euclidean remainder iteration.
 ///
@@ -517,7 +514,11 @@ fn collect_element_step(
     elem: &CompiledElement,
     acc: &mut FixedBinaryAccum<'_>,
 ) -> Result<(), FixedBinaryIneligibilityReason> {
-    let calendar_id_opt = env.term_calendars.get(term.id.0 as usize).copied().flatten();
+    let calendar_id_opt = env
+        .term_calendars
+        .get(term.id.0 as usize)
+        .copied()
+        .flatten();
     let expected_bit_order = env.expected_bit_order;
     let step_cap = env.step_cap;
     let FixedBinaryAccum {

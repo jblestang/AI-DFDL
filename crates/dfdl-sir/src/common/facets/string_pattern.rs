@@ -6,7 +6,6 @@ use alloc::vec::Vec;
 
 use dfdl_infoset::value::DfdlValue;
 
-
 use super::numeric::value_space_matches_str;
 use super::SimpleTypeFacets;
 
@@ -216,8 +215,6 @@ impl SimpleTypeFacets {
             }
         }
     }
-
-
 }
 
 /// Checks whether a single `xs:enumeration` literal matches `val` in XSD value space.
@@ -358,5 +355,3 @@ pub fn dfdl_values_logically_equal(
         },
     }
 }
-
-

@@ -11,7 +11,6 @@ use dfdl_hir::properties::PropertyStore;
 
 use crate::xsd_ast::{XsdElement, XsdSchema, XsdTerm, XsdType};
 
-
 /// Returns `true` iff `(ns, local_name)` identifies one of the 4 normative GFD.240 §7.7.1
 /// predefined DFDL variables (`encoding`, `byteOrder`, `binaryFloatRep`, `outputNewLine`) (`AUD-08`).
 ///
@@ -806,4 +805,3 @@ pub(crate) fn validate_schema_var_refs(
     )?;
     Ok(())
 }
-

@@ -204,7 +204,10 @@ fn match_raw_byte_token(
                     );
                 } else if after_raw.is_empty() && acc.starts_with(&raw_bytes) {
                     return if !ctx.require_full || char_end == s.len() {
-                        Some(ctx.orig_len.saturating_sub(s.len().saturating_sub(char_end)))
+                        Some(
+                            ctx.orig_len
+                                .saturating_sub(s.len().saturating_sub(char_end)),
+                        )
                     } else {
                         None
                     };

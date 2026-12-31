@@ -259,4 +259,3 @@ pub trait Layer: Send + Sync {
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()>;
 }
-

@@ -619,7 +619,7 @@ pub enum TzAliasTarget {
 
 /// Pre-parsed static `dfdl:calendarTimeZone` representation (`Lot S4`).
 ///
-/// Compact `Copy` enum (zero heap allocation) produced by [`parse_calendar_time_zone`]
+/// Compact `Copy` enum (zero heap allocation) produced by [`parse_calendar_time_zone`](super::parse_calendar_time_zone)
 /// and stored in `CalendarPlan::compiled_time_zone`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CompiledTimeZone {
@@ -719,4 +719,3 @@ pub fn is_known_tz_name(name: &str) -> bool {
         || IANA_TIMEZONE_NAMES.binary_search(&name).is_ok()
         || lookup_cldr_tz_alias(name).is_some()
 }
-

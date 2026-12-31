@@ -220,9 +220,7 @@ pub(super) fn validate_pre_resolution_representation_lengths(
                 let is_disallowed = match compiled_type {
                     // Binary IEEE floats and booleans never support delimited framing.
                     CompiledType::Simple(
-                        DfdlSimpleType::Float
-                        | DfdlSimpleType::Double
-                        | DfdlSimpleType::Boolean,
+                        DfdlSimpleType::Float | DfdlSimpleType::Double | DfdlSimpleType::Boolean,
                     ) => true,
                     // Binary integers and decimals require a packed/BCD `binaryNumberRep`;
                     // default `"binary"` (two's complement / IEEE) cannot be delimited.
@@ -675,10 +673,9 @@ pub(super) fn validate_pre_resolution_required_lengths(
         && elem_scope.get_property(PropertyKey::Length).is_none()
     {
         // Attach optional source filename and 1-based `(line, column)` location when available.
-        let src_part = source_name
-            .map_or_else(alloc::string::String::new, |s| {
-                alloc::format!(" in '{}'", s)
-            });
+        let src_part = source_name.map_or_else(alloc::string::String::new, |s| {
+            alloc::format!(" in '{}'", s)
+        });
         // Only format line/column when both coordinates were captured by the XSD parser.
         let lc_part = match (
             elem.properties.meta().source_line,

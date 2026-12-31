@@ -9,7 +9,6 @@ use super::exact_decimal::{value_to_decimal_str, value_to_exact_decimal};
 use super::value_to_f32;
 use crate::helpers::{value_to_f64, value_to_i128};
 
-
 /// Evaluates ordering comparisons (`lt`, `le`, `gt`, `ge`) between two `DfdlValue` operands.
 ///
 /// Supports `Boolean`, `String` (code-point order), `Date`/`Time`/`DateTime` (normalized to UTC
@@ -183,7 +182,6 @@ pub(crate) fn eval_cmp<F: Fn(core::cmp::Ordering) -> bool>(
         )),
     }
 }
-
 
 /// Evaluates value equality (`eq`) between two DFDL values according to XPath 2.0 §10.4.
 ///

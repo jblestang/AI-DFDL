@@ -5,7 +5,6 @@ use alloc::vec::Vec;
 
 use dfdl_infoset::value::DfdlValue;
 
-
 use super::SimpleTypeFacets;
 
 impl SimpleTypeFacets {
@@ -259,8 +258,6 @@ impl SimpleTypeFacets {
             }
         }
     }
-
-
 }
 
 /// Extracts an `f64` representation for numeric `DfdlValue` variants, returning `None` for
@@ -349,7 +346,12 @@ pub(super) fn parse_bound_f32(s: &str) -> Option<f32> {
 ///
 /// # Returns
 /// Canonical XSD floating-point display string.
-pub(super) fn format_float_bound(val_nan: bool, val_inf: bool, val_neg: bool, formatted: String) -> String {
+pub(super) fn format_float_bound(
+    val_nan: bool,
+    val_inf: bool,
+    val_neg: bool,
+    formatted: String,
+) -> String {
     if val_nan {
         String::from("NaN")
     } else if val_inf {
@@ -570,5 +572,3 @@ pub(super) fn value_space_matches_str(val: &DfdlValue, str_rep: &str, candidate:
         }
     }
 }
-
-

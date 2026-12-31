@@ -511,7 +511,12 @@ impl PortableValidator {
                 total_bits,
                 base_bit_offset: 0,
             };
-            exec_ops(self.plan.ops(), &fctx, &mut self.runtime, &mut consumed_bits)
+            exec_ops(
+                self.plan.ops(),
+                &fctx,
+                &mut self.runtime,
+                &mut consumed_bits,
+            )
         };
 
         // Abort immediately on normative processing errors (truncation, choice miss, bad rep, non-ASCII).
@@ -556,4 +561,3 @@ impl PortableValidator {
         }
     }
 }
-

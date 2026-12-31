@@ -40,7 +40,10 @@ pub(super) fn resolve_member_inheritable_prop(
     }
     if elem.properties.get_property("ref").is_some() {
         let mut elem_props = elem.properties.clone();
-        crate::compiler::annotations::resolve_ref_formats(&mut elem_props, &schema.defined_formats)?;
+        crate::compiler::annotations::resolve_ref_formats(
+            &mut elem_props,
+            &schema.defined_formats,
+        )?;
         if let Some(val) = elem_props.get_property(prop_name) {
             return Ok(String::from(val));
         }
@@ -57,7 +60,10 @@ pub(super) fn resolve_member_inheritable_prop(
             // `dfdl:ref` format attached to the global element.
             if target_global.properties.get_property("ref").is_some() {
                 let mut tg_props = target_global.properties.clone();
-                crate::compiler::annotations::resolve_ref_formats(&mut tg_props, &schema.defined_formats)?;
+                crate::compiler::annotations::resolve_ref_formats(
+                    &mut tg_props,
+                    &schema.defined_formats,
+                )?;
                 if let Some(val) = tg_props.get_property(prop_name) {
                     return Ok(String::from(val));
                 }
@@ -73,7 +79,10 @@ pub(super) fn resolve_member_inheritable_prop(
                 // Also resolve `dfdl:ref` chained on the target document's `<dfdl:format>`.
                 if doc_fmt.get_property("ref").is_some() {
                     let mut resolved_doc = doc_fmt.clone();
-                    crate::compiler::annotations::resolve_ref_formats(&mut resolved_doc, &schema.defined_formats)?;
+                    crate::compiler::annotations::resolve_ref_formats(
+                        &mut resolved_doc,
+                        &schema.defined_formats,
+                    )?;
                     if let Some(val) = resolved_doc.get_property(prop_name) {
                         return Ok(String::from(val));
                     }
@@ -89,7 +98,10 @@ pub(super) fn resolve_member_inheritable_prop(
         // Resolve `dfdl:ref` on the caller document's `<dfdl:format>` as well.
         if doc_fmt.get_property("ref").is_some() {
             let mut resolved_doc = doc_fmt.clone();
-            crate::compiler::annotations::resolve_ref_formats(&mut resolved_doc, &schema.defined_formats)?;
+            crate::compiler::annotations::resolve_ref_formats(
+                &mut resolved_doc,
+                &schema.defined_formats,
+            )?;
             if let Some(val) = resolved_doc.get_property(prop_name) {
                 return Ok(String::from(val));
             }
@@ -144,76 +156,76 @@ pub(super) fn resolve_member_inheritable_prop(
 /// - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121)
 /// - [DFDL 1.0 §14.2.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570185)
 pub(super) fn elem_has_discriminator(
-elem: &XsdElement,
-schema: &XsdSchema,
-visited: &mut BTreeSet<String>,
+    elem: &XsdElement,
+    schema: &XsdSchema,
+    visited: &mut BTreeSet<String>,
 ) -> bool {
-// Check both parsed `discriminator` annotations and raw/prefixed property keys.
-if elem.properties.discriminator_count > 0
-    || elem.properties.get_property("discriminator").is_some()
-    || elem.properties.get_property("dfdl:discriminator").is_some()
-{
-    return true;
-}
-// Follow global element reference by namespace, prefix, or unqualified
-// local name fallback.
-if elem.properties.meta().element_ref.is_some() {
-    if let Some(target) = schema
-        .top_level_elements
-        .iter()
-        .find(|g| {
-            if g.name.local_name != elem.name.local_name {
+    // Check both parsed `discriminator` annotations and raw/prefixed property keys.
+    if elem.properties.discriminator_count > 0
+        || elem.properties.get_property("discriminator").is_some()
+        || elem.properties.get_property("dfdl:discriminator").is_some()
+    {
+        return true;
+    }
+    // Follow global element reference by namespace, prefix, or unqualified
+    // local name fallback.
+    if elem.properties.meta().element_ref.is_some() {
+        if let Some(target) = schema
+            .top_level_elements
+            .iter()
+            .find(|g| {
+                if g.name.local_name != elem.name.local_name {
+                    return false;
+                }
+                if let (Some(ref g_ns), Some(ref e_ns)) = (&g.name.namespace, &elem.name.namespace)
+                {
+                    g_ns == e_ns
+                } else if let (Some(ref g_p), Some(ref e_p)) = (&g.name.prefix, &elem.name.prefix) {
+                    g_p == e_p
+                } else {
+                    elem.name.namespace.is_none()
+                }
+            })
+            .or_else(|| {
+                schema
+                    .top_level_elements
+                    .iter()
+                    .find(|g| g.name.local_name == elem.name.local_name)
+            })
+        {
+            // Guard against cyclic element references using an `"E:..."` key.
+            let key = alloc::format!("E:{:?}:{}", target.name.namespace, target.name.local_name);
+            if visited.insert(key) && elem_has_discriminator(target, schema, visited) {
+                return true;
+            }
+        }
+    }
+    // Recurse into inline or named complex types containing sequences/choices.
+    match &elem.elem_type {
+        XsdType::InlineSequence(seq) => seq_has_discriminator(seq, schema, visited),
+        XsdType::InlineChoice(choice) => choice_has_discriminator(choice, schema, visited),
+        XsdType::Complex(type_qname) => {
+            let key = alloc::format!("T:{:?}:{}", type_qname.namespace, type_qname.local_name);
+            // Stop if this named complex type was already inspected on the path.
+            if !visited.insert(key) {
                 return false;
             }
-            if let (Some(ref g_ns), Some(ref e_ns)) = (&g.name.namespace, &elem.name.namespace)
+            if let Some((_, ct)) = schema
+                .find_named_complex_type(type_qname.namespace.as_deref(), &type_qname.local_name)
             {
-                g_ns == e_ns
-            } else if let (Some(ref g_p), Some(ref e_p)) = (&g.name.prefix, &elem.name.prefix) {
-                g_p == e_p
-            } else {
-                elem.name.namespace.is_none()
-            }
-        })
-        .or_else(|| {
-            schema
-                .top_level_elements
-                .iter()
-                .find(|g| g.name.local_name == elem.name.local_name)
-        })
-    {
-        // Guard against cyclic element references using an `"E:..."` key.
-        let key = alloc::format!("E:{:?}:{}", target.name.namespace, target.name.local_name);
-        if visited.insert(key) && elem_has_discriminator(target, schema, visited) {
-            return true;
-        }
-    }
-}
-// Recurse into inline or named complex types containing sequences/choices.
-match &elem.elem_type {
-    XsdType::InlineSequence(seq) => seq_has_discriminator(seq, schema, visited),
-    XsdType::InlineChoice(choice) => choice_has_discriminator(choice, schema, visited),
-    XsdType::Complex(type_qname) => {
-        let key = alloc::format!("T:{:?}:{}", type_qname.namespace, type_qname.local_name);
-        // Stop if this named complex type was already inspected on the path.
-        if !visited.insert(key) {
-            return false;
-        }
-        if let Some((_, ct)) = schema
-            .find_named_complex_type(type_qname.namespace.as_deref(), &type_qname.local_name)
-        {
-            match ct {
-                XsdType::InlineSequence(seq) => seq_has_discriminator(seq, schema, visited),
-                XsdType::InlineChoice(choice) => {
-                    choice_has_discriminator(choice, schema, visited)
+                match ct {
+                    XsdType::InlineSequence(seq) => seq_has_discriminator(seq, schema, visited),
+                    XsdType::InlineChoice(choice) => {
+                        choice_has_discriminator(choice, schema, visited)
+                    }
+                    _ => false,
                 }
-                _ => false,
+            } else {
+                false
             }
-        } else {
-            false
         }
+        _ => false,
     }
-    _ => false,
-}
 }
 
 /// Returns `true` if `seq` itself or any descendant term in `seq.members`
@@ -236,20 +248,20 @@ match &elem.elem_type {
 ///
 /// - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121)
 fn seq_has_discriminator(
-seq: &XsdSequence,
-schema: &XsdSchema,
-visited: &mut BTreeSet<String>,
+    seq: &XsdSequence,
+    schema: &XsdSchema,
+    visited: &mut BTreeSet<String>,
 ) -> bool {
-if seq.properties.discriminator_count > 0
-    || seq.properties.get_property("discriminator").is_some()
-    || seq.properties.get_property("dfdl:discriminator").is_some()
-{
-    return true;
-}
-// Descend into all sequence members until a discriminator is found.
-seq.members
-    .iter()
-    .any(|m| term_has_discriminator(m, schema, visited))
+    if seq.properties.discriminator_count > 0
+        || seq.properties.get_property("discriminator").is_some()
+        || seq.properties.get_property("dfdl:discriminator").is_some()
+    {
+        return true;
+    }
+    // Descend into all sequence members until a discriminator is found.
+    seq.members
+        .iter()
+        .any(|m| term_has_discriminator(m, schema, visited))
 }
 
 /// Returns `true` if `choice` itself or any branch option in `choice.options`
@@ -272,24 +284,24 @@ seq.members
 ///
 /// - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121)
 fn choice_has_discriminator(
-choice: &XsdChoice,
-schema: &XsdSchema,
-visited: &mut BTreeSet<String>,
+    choice: &XsdChoice,
+    schema: &XsdSchema,
+    visited: &mut BTreeSet<String>,
 ) -> bool {
-if choice.properties.discriminator_count > 0
-    || choice.properties.get_property("discriminator").is_some()
-    || choice
-        .properties
-        .get_property("dfdl:discriminator")
-        .is_some()
-{
-    return true;
-}
-// Descend into choice branches until a discriminator is found.
-choice
-    .options
-    .iter()
-    .any(|o| term_has_discriminator(o, schema, visited))
+    if choice.properties.discriminator_count > 0
+        || choice.properties.get_property("discriminator").is_some()
+        || choice
+            .properties
+            .get_property("dfdl:discriminator")
+            .is_some()
+    {
+        return true;
+    }
+    // Descend into choice branches until a discriminator is found.
+    choice
+        .options
+        .iter()
+        .any(|o| term_has_discriminator(o, schema, visited))
 }
 
 /// Dispatches recursive discriminator presence detection across `XsdTerm`
@@ -315,38 +327,38 @@ choice
 ///
 /// - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121)
 pub(super) fn term_has_discriminator(
-term: &XsdTerm,
-schema: &XsdSchema,
-visited: &mut BTreeSet<String>,
+    term: &XsdTerm,
+    schema: &XsdSchema,
+    visited: &mut BTreeSet<String>,
 ) -> bool {
-match term {
-    XsdTerm::Element(e) => elem_has_discriminator(e, schema, visited),
-    XsdTerm::Sequence(s) => seq_has_discriminator(s, schema, visited),
-    XsdTerm::Choice(c) => choice_has_discriminator(c, schema, visited),
-    XsdTerm::GroupRef(qname, props) => {
-        // Check discriminators placed directly on the `<xs:group ref="..."/>`.
-        if props.discriminator_count > 0
-            || props.get_property("discriminator").is_some()
-            || props.get_property("dfdl:discriminator").is_some()
-        {
-            return true;
-        }
-        // Guard against cyclic group references using `"G:..."` keys.
-        let key = alloc::format!("G:{:?}:{}", qname.namespace, qname.local_name);
-        if !visited.insert(key) {
-            return false;
-        }
-        if let Some((_, grp)) = schema
-            .named_groups
-            .iter()
-            .find(|(q, _)| q.local_name == qname.local_name && q.namespace == qname.namespace)
-        {
-            seq_has_discriminator(grp, schema, visited)
-        } else {
-            false
+    match term {
+        XsdTerm::Element(e) => elem_has_discriminator(e, schema, visited),
+        XsdTerm::Sequence(s) => seq_has_discriminator(s, schema, visited),
+        XsdTerm::Choice(c) => choice_has_discriminator(c, schema, visited),
+        XsdTerm::GroupRef(qname, props) => {
+            // Check discriminators placed directly on the `<xs:group ref="..."/>`.
+            if props.discriminator_count > 0
+                || props.get_property("discriminator").is_some()
+                || props.get_property("dfdl:discriminator").is_some()
+            {
+                return true;
+            }
+            // Guard against cyclic group references using `"G:..."` keys.
+            let key = alloc::format!("G:{:?}:{}", qname.namespace, qname.local_name);
+            if !visited.insert(key) {
+                return false;
+            }
+            if let Some((_, grp)) = schema
+                .named_groups
+                .iter()
+                .find(|(q, _)| q.local_name == qname.local_name && q.namespace == qname.namespace)
+            {
+                seq_has_discriminator(grp, schema, visited)
+            } else {
+                false
+            }
         }
     }
-}
 }
 
 /// Collects all physical, delimited text simple elements reachable beneath
@@ -381,72 +393,72 @@ match term {
 /// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151)
 /// - [DFDL 1.0 §13.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570164)
 fn collect_unterminated_delimited_leaf_elems<'a>(
-builder: &'a SchemaBuilder,
-term_id: NodeId,
-out: &mut Vec<(
-    &'a dfdl_hir::ir::CompiledElement,
-    &'a dfdl_hir::ir::ResolvedProperties,
-)>,
+    builder: &'a SchemaBuilder,
+    term_id: NodeId,
+    out: &mut Vec<(
+        &'a dfdl_hir::ir::CompiledElement,
+        &'a dfdl_hir::ir::ResolvedProperties,
+    )>,
 ) {
-let Some(term) = builder.get_term(term_id) else {
-    return;
-};
-match &term.kind {
-    TermKind::Element(e) => {
-        // Only physical delimited text simple elements rely on enclosing
-        // delimiters to find their end of content.
-        if matches!(e.type_ir, dfdl_hir::ir::CompiledType::Simple(_)) {
-            let p = &term.properties;
-            if p.representation == dfdl_hir::types::Representation::Text
-                && p.length_kind == dfdl_hir::types::LengthKind::Delimited
-                && p.input_value_calc_prop.is_none()
-                && p.output_value_calc_prop.is_none()
-                && p.terminator_str().is_none_or(|t| t.is_empty())
+    let Some(term) = builder.get_term(term_id) else {
+        return;
+    };
+    match &term.kind {
+        TermKind::Element(e) => {
+            // Only physical delimited text simple elements rely on enclosing
+            // delimiters to find their end of content.
+            if matches!(e.type_ir, dfdl_hir::ir::CompiledType::Simple(_)) {
+                let p = &term.properties;
+                if p.representation == dfdl_hir::types::Representation::Text
+                    && p.length_kind == dfdl_hir::types::LengthKind::Delimited
+                    && p.input_value_calc_prop.is_none()
+                    && p.output_value_calc_prop.is_none()
+                    && p.terminator_str().is_none_or(|t| t.is_empty())
+                {
+                    out.push((e, p));
+                }
+            }
+        }
+        TermKind::GroupRef(target_id) => {
+            // Stop descending if the group reference itself defines a terminator.
+            if term
+                .properties
+                .terminator_str()
+                .is_none_or(|t| t.is_empty())
             {
-                out.push((e, p));
+                collect_unterminated_delimited_leaf_elems(builder, *target_id, out);
+            }
+        }
+        TermKind::Sequence(seq) => {
+            // Nested sequences with their own terminator or separator bound
+            // their children locally rather than relying on outer delimiters.
+            let has_own_term = term
+                .properties
+                .terminator_str()
+                .is_some_and(|t| !t.is_empty());
+            let has_own_sep = term
+                .properties
+                .separator_str()
+                .is_some_and(|s| !s.is_empty());
+            if !has_own_term && !has_own_sep {
+                for &mid in &seq.members {
+                    collect_unterminated_delimited_leaf_elems(builder, mid, out);
+                }
+            }
+        }
+        TermKind::Choice(ch) => {
+            // Stop descending if the inner choice provides its own terminator.
+            if term
+                .properties
+                .terminator_str()
+                .is_none_or(|t| t.is_empty())
+            {
+                for &bid in &ch.branches {
+                    collect_unterminated_delimited_leaf_elems(builder, bid, out);
+                }
             }
         }
     }
-    TermKind::GroupRef(target_id) => {
-        // Stop descending if the group reference itself defines a terminator.
-        if term
-            .properties
-            .terminator_str()
-            .is_none_or(|t| t.is_empty())
-        {
-            collect_unterminated_delimited_leaf_elems(builder, *target_id, out);
-        }
-    }
-    TermKind::Sequence(seq) => {
-        // Nested sequences with their own terminator or separator bound
-        // their children locally rather than relying on outer delimiters.
-        let has_own_term = term
-            .properties
-            .terminator_str()
-            .is_some_and(|t| !t.is_empty());
-        let has_own_sep = term
-            .properties
-            .separator_str()
-            .is_some_and(|s| !s.is_empty());
-        if !has_own_term && !has_own_sep {
-            for &mid in &seq.members {
-                collect_unterminated_delimited_leaf_elems(builder, mid, out);
-            }
-        }
-    }
-    TermKind::Choice(ch) => {
-        // Stop descending if the inner choice provides its own terminator.
-        if term
-            .properties
-            .terminator_str()
-            .is_none_or(|t| t.is_empty())
-        {
-            for &bid in &ch.branches {
-                collect_unterminated_delimited_leaf_elems(builder, bid, out);
-            }
-        }
-    }
-}
 }
 
 /// Validates that any enclosing or adjacent delimiter capable of terminating an
@@ -491,102 +503,102 @@ match &term.kind {
 /// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151)
 /// - [DFDL 1.0 §14.2.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570185)
 pub(super) fn validate_sequence_delimiter_encodings(
-builder: &SchemaBuilder,
-members: &[NodeId],
-has_effective_separator: bool,
-resolved_props: &dfdl_hir::ir::ResolvedProperties,
+    builder: &SchemaBuilder,
+    members: &[NodeId],
+    has_effective_separator: bool,
+    resolved_props: &dfdl_hir::ir::ResolvedProperties,
 ) -> DFDLResult<()> {
-// Reuse `leaf_buf` across sequence members to avoid per-member allocations.
-let seq_encoding = resolved_props.encoding;
-let mut leaf_buf = Vec::new();
-for (idx, &child_id) in members.iter().enumerate() {
-    leaf_buf.clear();
-    collect_unterminated_delimited_leaf_elems(builder, child_id, &mut leaf_buf);
-    // Adjacent-sibling encoding comparison only applies when the current
-    // sequence member is a direct `<xs:element>` rather than a sub-group.
-    let direct_elem = matches!(
-        builder.get_term(child_id).map(|t| &t.kind),
-        Some(TermKind::Element(_))
-    );
-    for &(child_elem, child_props) in &leaf_buf {
-        let child_encoding = child_props.encoding;
-        if has_effective_separator {
-            // Determine whether the sequence separator can actually appear
-            // immediately after this member:
-            // - always for `Postfix` separators (every item is followed by sep),
-            // - when any later physical (non-`inputValueCalc`) member exists,
-            // - or when this element is an array whose occurrences are separated.
-            let has_next_physical = members
-                .get(idx.saturating_add(1)..)
-                .unwrap_or(&[])
-                .iter()
-                .any(|&mid| {
-                    builder
-                        .get_term_props(mid)
-                        .map(|p| p.input_value_calc_prop.is_none())
-                        .unwrap_or(true)
-                });
-            let is_array = child_elem.max_occurs != Some(1);
-            let separator_terminates_child = resolved_props.separator_position
-                == dfdl_hir::types::SeparatorPosition::Postfix
-                || has_next_physical
-                || is_array;
-            // A terminating separator cannot be scanned reliably if its
-            // character encoding differs from the element it terminates.
-            if separator_terminates_child && !child_encoding.is_compatible_with(seq_encoding) {
-                return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
-                    "Schema Definition Error: encoding of separator does not match element encoding: terminating delimiter does not have the same encoding as the content preceding it",
-                ));
-            }
-        } else {
-            // Without an active separator, check the sequence's own
-            // terminator against every unterminated delimited leaf.
-            if resolved_props
-                .terminator_str()
-                .is_some_and(|t| !t.is_empty())
-                && !child_encoding.is_compatible_with(seq_encoding)
-            {
-                return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
-                    "Schema Definition Error: encoding of terminator does not match element encoding: terminating delimiter does not have the same encoding as the content preceding it",
-                ));
-            }
-            // Check against the next physical sibling if it starts or ends
-            // with a text delimiter that could terminate `child_elem`.
-            if direct_elem {
-                // Locate the first subsequent non-`inputValueCalc` member.
-                if let Some(next_id) = members.get(idx.saturating_add(1)..).and_then(|rest| {
-                    rest.iter().copied().find(|&mid| {
+    // Reuse `leaf_buf` across sequence members to avoid per-member allocations.
+    let seq_encoding = resolved_props.encoding;
+    let mut leaf_buf = Vec::new();
+    for (idx, &child_id) in members.iter().enumerate() {
+        leaf_buf.clear();
+        collect_unterminated_delimited_leaf_elems(builder, child_id, &mut leaf_buf);
+        // Adjacent-sibling encoding comparison only applies when the current
+        // sequence member is a direct `<xs:element>` rather than a sub-group.
+        let direct_elem = matches!(
+            builder.get_term(child_id).map(|t| &t.kind),
+            Some(TermKind::Element(_))
+        );
+        for &(child_elem, child_props) in &leaf_buf {
+            let child_encoding = child_props.encoding;
+            if has_effective_separator {
+                // Determine whether the sequence separator can actually appear
+                // immediately after this member:
+                // - always for `Postfix` separators (every item is followed by sep),
+                // - when any later physical (non-`inputValueCalc`) member exists,
+                // - or when this element is an array whose occurrences are separated.
+                let has_next_physical = members
+                    .get(idx.saturating_add(1)..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .any(|&mid| {
                         builder
                             .get_term_props(mid)
                             .map(|p| p.input_value_calc_prop.is_none())
                             .unwrap_or(true)
-                    })
-                }) {
-                    if let Some(next_props) = builder.get_term_props(next_id) {
-                        // Only delimited text siblings (or siblings with
-                        // explicit text initiator/terminator) act as a
-                        // scanning delimiter for the preceding element.
-                        let next_is_delimited_text = next_props.representation
-                            == dfdl_hir::types::Representation::Text
-                            && (next_props.length_kind
-                                == dfdl_hir::types::LengthKind::Delimited
-                                || next_props.terminator_str().is_some_and(|t| !t.is_empty())
-                                || next_props.initiator_str().is_some_and(|i| !i.is_empty()));
-                        let next_enc = next_props.encoding;
-                        if next_is_delimited_text
-                            && !child_encoding.is_compatible_with(next_enc)
-                        {
-                            return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
+                    });
+                let is_array = child_elem.max_occurs != Some(1);
+                let separator_terminates_child = resolved_props.separator_position
+                    == dfdl_hir::types::SeparatorPosition::Postfix
+                    || has_next_physical
+                    || is_array;
+                // A terminating separator cannot be scanned reliably if its
+                // character encoding differs from the element it terminates.
+                if separator_terminates_child && !child_encoding.is_compatible_with(seq_encoding) {
+                    return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
+                    "Schema Definition Error: encoding of separator does not match element encoding: terminating delimiter does not have the same encoding as the content preceding it",
+                ));
+                }
+            } else {
+                // Without an active separator, check the sequence's own
+                // terminator against every unterminated delimited leaf.
+                if resolved_props
+                    .terminator_str()
+                    .is_some_and(|t| !t.is_empty())
+                    && !child_encoding.is_compatible_with(seq_encoding)
+                {
+                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
+                    "Schema Definition Error: encoding of terminator does not match element encoding: terminating delimiter does not have the same encoding as the content preceding it",
+                ));
+                }
+                // Check against the next physical sibling if it starts or ends
+                // with a text delimiter that could terminate `child_elem`.
+                if direct_elem {
+                    // Locate the first subsequent non-`inputValueCalc` member.
+                    if let Some(next_id) = members.get(idx.saturating_add(1)..).and_then(|rest| {
+                        rest.iter().copied().find(|&mid| {
+                            builder
+                                .get_term_props(mid)
+                                .map(|p| p.input_value_calc_prop.is_none())
+                                .unwrap_or(true)
+                        })
+                    }) {
+                        if let Some(next_props) = builder.get_term_props(next_id) {
+                            // Only delimited text siblings (or siblings with
+                            // explicit text initiator/terminator) act as a
+                            // scanning delimiter for the preceding element.
+                            let next_is_delimited_text = next_props.representation
+                                == dfdl_hir::types::Representation::Text
+                                && (next_props.length_kind
+                                    == dfdl_hir::types::LengthKind::Delimited
+                                    || next_props.terminator_str().is_some_and(|t| !t.is_empty())
+                                    || next_props.initiator_str().is_some_and(|i| !i.is_empty()));
+                            let next_enc = next_props.encoding;
+                            if next_is_delimited_text
+                                && !child_encoding.is_compatible_with(next_enc)
+                            {
+                                return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                                 "Schema Definition Error: encoding of separator does not match element encoding: terminating delimiter does not have the same encoding as the content preceding it",
                             ));
+                            }
                         }
                     }
                 }
             }
         }
     }
-}
-Ok(())
+    Ok(())
 }
 
 /// Formats a compiled IR term's `QName` for diagnostic messages.
@@ -604,25 +616,25 @@ Ok(())
 ///
 /// Formatted display string for `term.name` suitable for warning messages.
 pub(super) fn format_term_qname(term: &dfdl_hir::ir::CompiledTerm) -> String {
-// Use the explicit QName prefix if already preserved on the term.
-if let Some(ref pfx) = term.name.prefix {
-    return alloc::format!("{}:{}", pfx, term.name.local_name);
-}
-// Otherwise recover a non-empty prefix bound to the target namespace, or
-// emit `{uri}local` Clark notation if none is bound.
-if let Some(ref ns) = term.name.namespace {
-    if let Some((pfx, _)) = term
-        .properties
-        .in_scope_namespaces
-        .iter()
-        .find(|(p, uri)| !p.is_empty() && uri == ns.as_str())
-    {
+    // Use the explicit QName prefix if already preserved on the term.
+    if let Some(ref pfx) = term.name.prefix {
         return alloc::format!("{}:{}", pfx, term.name.local_name);
     }
-    return alloc::format!("{{{}}}{}", ns.as_str(), term.name.local_name);
-}
-// Unnamespaced element: return local name directly.
-term.name.local_name.clone()
+    // Otherwise recover a non-empty prefix bound to the target namespace, or
+    // emit `{uri}local` Clark notation if none is bound.
+    if let Some(ref ns) = term.name.namespace {
+        if let Some((pfx, _)) = term
+            .properties
+            .in_scope_namespaces
+            .iter()
+            .find(|(p, uri)| !p.is_empty() && uri == ns.as_str())
+        {
+            return alloc::format!("{}:{}", pfx, term.name.local_name);
+        }
+        return alloc::format!("{{{}}}{}", ns.as_str(), term.name.local_name);
+    }
+    // Unnamespaced element: return local name directly.
+    term.name.local_name.clone()
 }
 
 /// Collects all visible (non-hidden) element terms reachable under `term_id`
@@ -645,42 +657,42 @@ term.name.local_name.clone()
 /// * `term_id` - `NodeId` of the term to traverse.
 /// * `out` - Output list of visible `CompiledTerm` references.
 fn collect_seq_member_elems<'a>(
-builder: &'a SchemaBuilder,
-term_id: NodeId,
-out: &mut Vec<&'a dfdl_hir::ir::CompiledTerm>,
+    builder: &'a SchemaBuilder,
+    term_id: NodeId,
+    out: &mut Vec<&'a dfdl_hir::ir::CompiledTerm>,
 ) {
-let Some(term) = builder.get_term(term_id) else {
-    return;
-};
-// Hidden terms do not appear in the DFDL infoset.
-if term.properties.is_hidden {
-    return;
-}
-match &term.kind {
-    TermKind::Element(_) => out.push(term),
-    TermKind::GroupRef(target_id) => collect_seq_member_elems(builder, *target_id, out),
-    TermKind::Sequence(s) => {
-        for &m in &s.members {
-            collect_seq_member_elems(builder, m, out);
-        }
+    let Some(term) = builder.get_term(term_id) else {
+        return;
+    };
+    // Hidden terms do not appear in the DFDL infoset.
+    if term.properties.is_hidden {
+        return;
     }
-    TermKind::Choice(c) => {
-        // Collect per-choice elements and deduplicate by `(local, ns)`
-        // since mutually exclusive choice branches may reuse a name.
-        let mut choice_elems: Vec<&'a dfdl_hir::ir::CompiledTerm> = Vec::new();
-        for &b in &c.branches {
-            collect_seq_member_elems(builder, b, &mut choice_elems);
+    match &term.kind {
+        TermKind::Element(_) => out.push(term),
+        TermKind::GroupRef(target_id) => collect_seq_member_elems(builder, *target_id, out),
+        TermKind::Sequence(s) => {
+            for &m in &s.members {
+                collect_seq_member_elems(builder, m, out);
+            }
         }
-        let mut seen_in_choice: Vec<(&str, Option<&str>)> = Vec::new();
-        for ce in choice_elems {
-            let key = (ce.name.local_name.as_str(), ce.name.namespace.as_deref());
-            if !seen_in_choice.contains(&key) {
-                seen_in_choice.push(key);
-                out.push(ce);
+        TermKind::Choice(c) => {
+            // Collect per-choice elements and deduplicate by `(local, ns)`
+            // since mutually exclusive choice branches may reuse a name.
+            let mut choice_elems: Vec<&'a dfdl_hir::ir::CompiledTerm> = Vec::new();
+            for &b in &c.branches {
+                collect_seq_member_elems(builder, b, &mut choice_elems);
+            }
+            let mut seen_in_choice: Vec<(&str, Option<&str>)> = Vec::new();
+            for ce in choice_elems {
+                let key = (ce.name.local_name.as_str(), ce.name.namespace.as_deref());
+                if !seen_in_choice.contains(&key) {
+                    seen_in_choice.push(key);
+                    out.push(ce);
+                }
             }
         }
     }
-}
 }
 
 /// Emits non-fatal `Schema Definition Warning` diagnostics for lowered
@@ -721,149 +733,149 @@ match &term.kind {
 /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
 /// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181)
 pub(super) fn collect_sequence_member_warnings(builder: &mut SchemaBuilder, members: &[NodeId]) {
-let mut seq_warnings: Vec<String> = Vec::new();
-let mut visible_elems: Vec<&dfdl_hir::ir::CompiledTerm> = Vec::new();
-// Flatten visible elements across all sequence members before checking names.
-for &mid in members {
-    collect_seq_member_elems(builder, mid, &mut visible_elems);
-}
-// Check 1: detect duplicate local names across visible sequence elements.
-let mut reported_names: Vec<&str> = Vec::new();
-for (idx, t) in visible_elems.iter().enumerate() {
-    let local = t.name.local_name.as_str();
-    // Skip local names already diagnosed earlier in the pass.
-    if reported_names.contains(&local) {
-        continue;
+    let mut seq_warnings: Vec<String> = Vec::new();
+    let mut visible_elems: Vec<&dfdl_hir::ir::CompiledTerm> = Vec::new();
+    // Flatten visible elements across all sequence members before checking names.
+    for &mid in members {
+        collect_seq_member_elems(builder, mid, &mut visible_elems);
     }
-    // Gather `t` plus every subsequent visible element with the same local name.
-    let matches: Vec<&dfdl_hir::ir::CompiledTerm> = visible_elems
-        .iter()
-        .skip(idx)
-        .copied()
-        .filter(|cand| cand.name.local_name == local)
-        .collect();
-    if matches.len() > 1 {
-        reported_names.push(local);
-        // Collect distinct namespaces in order of first appearance.
-        let mut distinct_ns: Vec<Option<&str>> = Vec::new();
-        for m in &matches {
-            let ns = m.name.namespace.as_deref();
-            if !distinct_ns.contains(&ns) {
-                distinct_ns.push(ns);
-            }
+    // Check 1: detect duplicate local names across visible sequence elements.
+    let mut reported_names: Vec<&str> = Vec::new();
+    for (idx, t) in visible_elems.iter().enumerate() {
+        let local = t.name.local_name.as_str();
+        // Skip local names already diagnosed earlier in the pass.
+        if reported_names.contains(&local) {
+            continue;
         }
-        // Differentiate cross-namespace collisions (ambiguous in JSON /
-        // namespace-unaware infosets) from same-namespace duplicates.
-        if distinct_ns.len() > 1 {
-            // Render unnamespaced members with empty Clark prefix `{}` for clarity.
-            let ns_str = distinct_ns
-                .iter()
-                .map(|ns| ns.unwrap_or("{}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let qnames_str = matches
-                .iter()
-                .map(|m| {
-                    if m.name.namespace.is_none() {
-                        alloc::format!("{{}}{}", m.name.local_name)
-                    } else {
-                        format_term_qname(m)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            seq_warnings.push(alloc::format!(
+        // Gather `t` plus every subsequent visible element with the same local name.
+        let matches: Vec<&dfdl_hir::ir::CompiledTerm> = visible_elems
+            .iter()
+            .skip(idx)
+            .copied()
+            .filter(|cand| cand.name.local_name == local)
+            .collect();
+        if matches.len() > 1 {
+            reported_names.push(local);
+            // Collect distinct namespaces in order of first appearance.
+            let mut distinct_ns: Vec<Option<&str>> = Vec::new();
+            for m in &matches {
+                let ns = m.name.namespace.as_deref();
+                if !distinct_ns.contains(&ns) {
+                    distinct_ns.push(ns);
+                }
+            }
+            // Differentiate cross-namespace collisions (ambiguous in JSON /
+            // namespace-unaware infosets) from same-namespace duplicates.
+            if distinct_ns.len() > 1 {
+                // Render unnamespaced members with empty Clark prefix `{}` for clarity.
+                let ns_str = distinct_ns
+                    .iter()
+                    .map(|ns| ns.unwrap_or("{}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let qnames_str = matches
+                    .iter()
+                    .map(|m| {
+                        if m.name.namespace.is_none() {
+                            alloc::format!("{{}}{}", m.name.local_name)
+                        } else {
+                            format_term_qname(m)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                seq_warnings.push(alloc::format!(
                 "Schema Definition Warning: Two or more members of the sequence have the same name '{}' in different namespaces ({}) which may fail with infoset representations that do not support namespaces: {}",
                 local, ns_str, qnames_str
             ));
-        } else {
-            // All duplicate members share a single namespace (or none).
-            let qnames_str = matches
-                .iter()
-                .map(|m| format_term_qname(m))
-                .collect::<Vec<_>>()
-                .join(", ");
-            seq_warnings.push(alloc::format!(
+            } else {
+                // All duplicate members share a single namespace (or none).
+                let qnames_str = matches
+                    .iter()
+                    .map(|m| format_term_qname(m))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                seq_warnings.push(alloc::format!(
                 "Schema Definition Warning: Two or more members of the sequence have the same name: {}",
                 qnames_str
             ));
+            }
         }
     }
-}
 
-// Check 2: detect bit-alignment mismatches after optional/variable-length
-// elements, normalizing bytes -> bits (`alignment * 8`).
-let align_bits = |t: &dfdl_hir::ir::CompiledTerm| -> u64 {
-    match t.properties.alignment_units {
-        dfdl_hir::types::AlignmentUnits::Bits => t.properties.alignment as u64,
-        dfdl_hir::types::AlignmentUnits::Bytes => {
-            (t.properties.alignment as u64).saturating_mul(8)
+    // Check 2: detect bit-alignment mismatches after optional/variable-length
+    // elements, normalizing bytes -> bits (`alignment * 8`).
+    let align_bits = |t: &dfdl_hir::ir::CompiledTerm| -> u64 {
+        match t.properties.alignment_units {
+            dfdl_hir::types::AlignmentUnits::Bits => t.properties.alignment as u64,
+            dfdl_hir::types::AlignmentUnits::Bytes => {
+                (t.properties.alignment as u64).saturating_mul(8)
+            }
         }
-    }
-};
-// An element has variable presence/count if it can be omitted (`min == 0`)
-// or repeated a variable number of times (`max != Some(min)`).
-let is_opt_or_var = |el: &dfdl_hir::ir::CompiledElement| -> bool {
-    el.min_occurs == 0 || el.max_occurs != Some(el.min_occurs)
-};
-for pair in members.windows(2) {
-    let Some(prev_raw) = pair.first().and_then(|&id| builder.get_term(id)) else {
-        continue;
     };
-    let Some(next_raw) = pair.get(1).and_then(|&id| builder.get_term(id)) else {
-        continue;
+    // An element has variable presence/count if it can be omitted (`min == 0`)
+    // or repeated a variable number of times (`max != Some(min)`).
+    let is_opt_or_var = |el: &dfdl_hir::ir::CompiledElement| -> bool {
+        el.min_occurs == 0 || el.max_occurs != Some(el.min_occurs)
     };
-    // Ignore hidden terms since hidden groups are excluded from this check.
-    if prev_raw.properties.is_hidden || next_raw.properties.is_hidden {
-        continue;
-    }
-    // Inspect either `prev_raw` directly (if optional/variable) or the last
-    // member of a fixed-count complex element's sequence, because an
-    // optional trailing child leaves the bit cursor at a variable alignment.
-    let prev_opt_term = match &prev_raw.kind {
-        TermKind::Element(el) if is_opt_or_var(el) => Some(prev_raw),
-        TermKind::Element(el) => {
-            if let dfdl_hir::ir::CompiledType::Complex(cid) = el.type_ir {
-                builder.get_term(cid).and_then(|ct| {
-                    if let TermKind::Sequence(ref inner_seq) = ct.kind {
-                        inner_seq
+    for pair in members.windows(2) {
+        let Some(prev_raw) = pair.first().and_then(|&id| builder.get_term(id)) else {
+            continue;
+        };
+        let Some(next_raw) = pair.get(1).and_then(|&id| builder.get_term(id)) else {
+            continue;
+        };
+        // Ignore hidden terms since hidden groups are excluded from this check.
+        if prev_raw.properties.is_hidden || next_raw.properties.is_hidden {
+            continue;
+        }
+        // Inspect either `prev_raw` directly (if optional/variable) or the last
+        // member of a fixed-count complex element's sequence, because an
+        // optional trailing child leaves the bit cursor at a variable alignment.
+        let prev_opt_term = match &prev_raw.kind {
+            TermKind::Element(el) if is_opt_or_var(el) => Some(prev_raw),
+            TermKind::Element(el) => {
+                if let dfdl_hir::ir::CompiledType::Complex(cid) = el.type_ir {
+                    builder.get_term(cid).and_then(|ct| {
+                        if let TermKind::Sequence(ref inner_seq) = ct.kind {
+                            inner_seq
                             .members
                             .last()
                             .and_then(|&lid| builder.get_term(lid))
                             .filter(|lt| {
                                 matches!(&lt.kind, TermKind::Element(le) if is_opt_or_var(le))
                             })
-                    } else {
-                        None
-                    }
-                })
-            } else {
-                None
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                }
             }
-        }
-        _ => None,
-    };
-    // Only warn when `next_raw` is an element, at least one side uses bit
-    // alignment units, and the effective bit alignments differ.
-    if let Some(prev_el_term) = prev_opt_term {
-        if matches!(next_raw.kind, TermKind::Element(_))
-            && (prev_el_term.properties.alignment_units
-                == dfdl_hir::types::AlignmentUnits::Bits
-                || next_raw.properties.alignment_units == dfdl_hir::types::AlignmentUnits::Bits)
-            && align_bits(prev_el_term) != align_bits(next_raw)
-        {
-            seq_warnings.push(alloc::format!(
+            _ => None,
+        };
+        // Only warn when `next_raw` is an element, at least one side uses bit
+        // alignment units, and the effective bit alignments differ.
+        if let Some(prev_el_term) = prev_opt_term {
+            if matches!(next_raw.kind, TermKind::Element(_))
+                && (prev_el_term.properties.alignment_units
+                    == dfdl_hir::types::AlignmentUnits::Bits
+                    || next_raw.properties.alignment_units == dfdl_hir::types::AlignmentUnits::Bits)
+                && align_bits(prev_el_term) != align_bits(next_raw)
+            {
+                seq_warnings.push(alloc::format!(
                 "Schema Definition Warning: {} is an optional element or a variable-occurrence array and its alignment ({}) is not the same as {}'s alignment ({})",
                 format_term_qname(prev_el_term),
                 prev_el_term.properties.alignment,
                 format_term_qname(next_raw),
                 next_raw.properties.alignment
             ));
+            }
         }
     }
-}
-// Commit all collected warnings to `builder`.
-for w in seq_warnings {
-    builder.add_warning(w);
-}
+    // Commit all collected warnings to `builder`.
+    for w in seq_warnings {
+        builder.add_warning(w);
+    }
 }

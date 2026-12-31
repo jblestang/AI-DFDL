@@ -45,13 +45,13 @@ use core::str::FromStr;
 use pest::Parser;
 
 pub mod path;
-pub use path::{parse_path, parse_path_from_pair};
-use path::build_path;
 use crate::error::{DFDLError, DFDLResult};
 use crate::expr::ast::{BinaryOp, ExprAst, UnaryOp};
 use crate::util::try_push;
 use dfdl_infoset::value::DfdlValue;
 use dfdl_types::types::QName;
+use path::build_path;
+pub use path::{parse_path, parse_path_from_pair};
 
 /// Isolated Pest-generated grammar module for DFDL expressions and paths.
 ///
@@ -220,7 +220,11 @@ pub(super) fn check_ast_depth(depth: usize) -> DFDLResult<()> {
 }
 
 /// Maps a Pest parsing error to `DFDLError`, elevating call-limit exhaustion to `ImplementationLimit`.
-pub(super) fn map_pest_error(e: pest::error::Error<Rule>, trimmed: &str, is_expr: bool) -> DFDLError {
+pub(super) fn map_pest_error(
+    e: pest::error::Error<Rule>,
+    trimmed: &str,
+    is_expr: bool,
+) -> DFDLError {
     if is_expr && (trimmed.contains("/text()") || trimmed == "text()") {
         return DFDLError::sde_static(
             crate::SdeKind::ExpressionSyntax,
@@ -326,7 +330,10 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
 /// - [DFDL 1.0 §18.5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570223)
 /// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
 /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-pub(super) fn build_expr_at(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<ExprAst> {
+pub(super) fn build_expr_at(
+    pair: pest::iterators::Pair<Rule>,
+    depth: usize,
+) -> DFDLResult<ExprAst> {
     check_ast_depth(depth)?;
     let next_depth = depth.saturating_add(1);
     match pair.as_rule() {
@@ -817,7 +824,6 @@ fn build_fn_call(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFDLResult<
 
     Ok(ExprAst::FnCall { name: qname, args })
 }
-
 
 /// Unit test suite for the Pest-based DFDL expression and location-path parser.
 ///

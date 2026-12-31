@@ -4,9 +4,7 @@ extern crate alloc;
 
 mod invariants;
 
-use super::{
-    expr_ast_uses_length_fn, SemanticSchema, SemanticTermKind,
-};
+use super::{expr_ast_uses_length_fn, SemanticSchema, SemanticTermKind};
 use crate::semantic::capability;
 use crate::semantic::codec::PhysicalCodecPlan;
 use crate::semantic::expr_plan::{ExprId, RuntimeValue, TermExprPlan};
@@ -307,10 +305,24 @@ impl SemanticSchema {
                 if is_parse_only_origin(entry.origin) {
                     return false;
                 }
+                let match_self = entry.origin != crate::semantic::ExprOrigin::OutputValueCalc
+                    && self
+                        .terms
+                        .get(entry.owner.0 as usize)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|t| {
+                            t.analysis
+                                .local_effects
+                                .contains(crate::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
+                        });
                 !entry.parsed
                     || entry.deps.uses_dynamic_property_fn
                     || entry.ast.as_ref().is_some_and(|ast| {
-                        super::expr_ast_may_read_any_local_name(ast, &ovc_local_names)
+                        super::expr_ast_may_read_any_local_name_or_self(
+                            ast,
+                            &ovc_local_names,
+                            match_self,
+                        )
                     })
             });
         if has_ovc_readers && !self.capabilities.has_ovc_readers() {

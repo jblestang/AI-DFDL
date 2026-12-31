@@ -30,8 +30,8 @@ use dfdl_core::infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::state::ValueSlotId;
 use dfdl_sir::semantic::{
-    CapabilityDiagnostic, CompiledValidationPlan, FramingPlan,
-    LoweredValidationConstraints, PhysicalCodecPlan, RuntimeValue, SemanticTerm, UnsupportedReason,
+    CapabilityDiagnostic, CompiledValidationPlan, FramingPlan, LoweredValidationConstraints,
+    PhysicalCodecPlan, RuntimeValue, SemanticTerm, UnsupportedReason,
 };
 
 use super::lower::LowerCtx;

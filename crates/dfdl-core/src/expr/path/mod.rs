@@ -12,7 +12,6 @@ pub use normalize::{
     paths_refer_to_same_node_with_ns, resolve_step_ns, steps_match_node,
 };
 
-
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,

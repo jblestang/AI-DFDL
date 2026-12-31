@@ -677,5 +677,4 @@ impl JitRecordLayout {
         layout.validate()?;
         Ok(layout)
     }
-
 }

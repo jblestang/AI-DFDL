@@ -36,7 +36,6 @@ pub(super) const COMPONENT_TAGS_WITH_SHORT_FORM: &[&str] = &[
     "xs:simpleType",
 ];
 
-
 /// Validates term-level assertion, discriminator, variable-instance, and
 /// deferred annotation invariants accumulated in `props`.
 ///
@@ -115,8 +114,7 @@ pub(crate) fn validate_term_assertions(props: &PropertyStore) -> DFDLResult<()> 
     // Mirror the non-empty pattern check when a discriminator was stored in
     // property-map representation (`discriminator` + `discriminatorTestKind`).
     if let Some(disc) = props.get_property("discriminator") {
-        if props.get_property("discriminatorTestKind") == Some("pattern")
-            && disc.trim().is_empty()
+        if props.get_property("discriminatorTestKind") == Some("pattern") && disc.trim().is_empty()
         {
             return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
                 "Schema Definition Error: The attribute testPattern must not be empty for testKind='pattern'",
@@ -187,9 +185,7 @@ pub(crate) fn read_annotation_inner_text_static(
             XmlEvent::Text { content, .. } => {
                 // Trim indentation-wrapped multiline expressions outside `<dfdl:property>`,
                 // but keep single-line whitespace and all `<dfdl:property>` text intact.
-                if target_tag != "property"
-                    && (content.contains('\n') || content.contains('\r'))
-                {
+                if target_tag != "property" && (content.contains('\n') || content.contains('\r')) {
                     inner_text.push_str(content.trim());
                 } else {
                     inner_text.push_str(content.as_ref());
@@ -289,10 +285,7 @@ pub(crate) fn skip_element_subtree(reader: &mut XmlReader, _tag_local: &str) -> 
 ///   Standard XML Schema Annotation Mechanism
 /// - [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077) —
 ///   Required `source="http://www.ogf.org/dfdl/"` attribute on `<xs:appinfo>`
-pub(crate) fn appinfo_source_is_dfdl(
-    attributes: &[Attribute],
-    store: &mut PropertyStore,
-) -> bool {
+pub(crate) fn appinfo_source_is_dfdl(attributes: &[Attribute], store: &mut PropertyStore) -> bool {
     // Only an unprefixed `source` attribute is defined by XML Schema `<xs:appinfo>`.
     let source_opt = attributes
         .iter()
@@ -411,7 +404,8 @@ pub(crate) fn check_allowed_annotation_attrs(
             };
             let msg = alloc::format!(
                 "Schema Definition Error: Attribute '{}' is not allowed to appear in element '{}'",
-                full_name, elem_label
+                full_name,
+                elem_label
             );
             return Err(DFDLError::sde(
                 dfdl_core::SdeKind::InvalidAnnotationPlacement,
@@ -579,7 +573,6 @@ pub(crate) fn parse_dfdl_property_element(
     Ok(())
 }
 
-
 /// Canonicalizes QName-valued DFDL properties (`escapeSchemeRef`, `ref`) in
 /// `store` into Clark notation (`{namespaceURI}localName`).
 ///
@@ -645,4 +638,3 @@ pub(crate) fn resolve_qname_properties(
     }
     Ok(())
 }
-

@@ -91,15 +91,14 @@ pub(super) const fn bit_mask_u64(n: usize) -> u64 {
     }
 }
 
-
 /// Unit tests for `BitReader`, `BitWriter`, bit-order semantics, alignment, limits, and rollback.
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::io::traits::{BitOrder, ByteOrder, ByteSource};
     use crate::io::sink::VecByteSink;
     use crate::io::source::SliceByteSource;
+    use crate::io::traits::{BitOrder, ByteOrder, ByteSource};
     use dfdl_types::error::DFDLErrorKind;
 
     /// Verifies basic MSBF nibble and byte reads on `BitReader`.

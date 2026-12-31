@@ -309,21 +309,22 @@ fn escape_character_mode(
                     eec_count = eec_count.saturating_add(1);
                     probe = after_eec;
                 }
-                let next_emits_ec = starts_with_delim_or_extra(
-                    probe,
-                    delimiters,
-                    extra_escaped,
-                    encoding,
-                )? || (scheme.escape_character_policy
-                    == EscapeCharacterPolicy::Delimiters
-                    && probe.starts_with(escape_char)
-                    && {
-                        let mut p2 = probe;
-                        while let Some(after_ec) = p2.strip_prefix(escape_char) {
-                            p2 = after_ec;
-                        }
-                        !starts_with_delim_or_extra(p2, delimiters, extra_escaped, encoding)?
-                    });
+                let next_emits_ec =
+                    starts_with_delim_or_extra(probe, delimiters, extra_escaped, encoding)?
+                        || (scheme.escape_character_policy == EscapeCharacterPolicy::Delimiters
+                            && probe.starts_with(escape_char)
+                            && {
+                                let mut p2 = probe;
+                                while let Some(after_ec) = p2.strip_prefix(escape_char) {
+                                    p2 = after_ec;
+                                }
+                                !starts_with_delim_or_extra(
+                                    p2,
+                                    delimiters,
+                                    extra_escaped,
+                                    encoding,
+                                )?
+                            });
                 if next_emits_ec {
                     for _ in 0..eec_count {
                         result.push_str(escape_char);

@@ -89,13 +89,12 @@ mod compare;
 /// Exact fixed-scale decimal arithmetic backing `xs:decimal` and integer overflow fallbacks.
 mod exact_decimal;
 
-#[cfg(test)]
-pub(crate) use arithmetic::{eval_div, eval_idiv, eval_mod};
 pub(crate) use arithmetic::{
     eval_add, eval_div_with_kind, eval_idiv_with_kind, eval_mod_with_kind, eval_mul, eval_sub,
 };
+#[cfg(test)]
+pub(crate) use arithmetic::{eval_div, eval_idiv, eval_mod};
 pub(crate) use compare::{eval_cmp, eval_eq};
-
 
 /// Evaluates a unary DFDL expression operator (`+`, `-`, or `not`) on a single `DfdlValue`.
 ///
@@ -223,7 +222,6 @@ pub(crate) fn eval_unary(op: UnaryOp, val: DfdlValue) -> DFDLResult<DfdlValue> {
     }
 }
 
-
 /// Widens fixed-width signed/unsigned integers (except `UnsignedLong`) to `Long`
 /// while preserving `Float`, `Double`, `Decimal`, and non-numeric types per XPath 2.0.
 ///
@@ -253,7 +251,6 @@ pub(crate) fn coerce_numeric(val: DfdlValue) -> DfdlValue {
     }
 }
 
-
 /// Constructs a Parse or Unparse processing error formatted with the phase prefix.
 ///
 /// Used by `eval_div_with_kind`, `eval_idiv_with_kind`, and `eval_mod_with_kind` so runtime
@@ -279,7 +276,6 @@ pub(super) fn proc_err(kind: DFDLErrorKind, detail: &str) -> DFDLError {
     DFDLError::from_class(dfdl_types::ErrorClass::default_for(kind), &msg)
 }
 
-
 /// Test-only wrapper for `eval_binary_with_kind` defaulting `err_kind` to `DFDLErrorKind::Parse`.
 ///
 /// # Arguments
@@ -297,7 +293,6 @@ pub(crate) fn eval_binary(
 ) -> DFDLResult<DfdlValue> {
     eval_binary_with_kind(op, left, right, DFDLErrorKind::Parse)
 }
-
 
 /// Evaluates a binary DFDL expression operator with explicit parse/unparse error attribution.
 ///
@@ -418,7 +413,6 @@ pub(crate) fn eval_binary_with_kind(
     }
 }
 
-
 /// Converts a numeric `DfdlValue` directly to IEEE 754 `f32` without intermediate `f64`
 /// double-rounding for `xs:decimal` and integer operands.
 ///
@@ -448,7 +442,6 @@ pub(super) fn value_to_f32(val: &DfdlValue) -> f32 {
         _ => value_to_f64(val) as f32,
     }
 }
-
 
 /// Formats a finite `f64` whose magnitude exceeds `i64` range (`|q| >= 2^63`) as an exact
 /// base-10 integer string without `std`, supporting large float `idiv` results (`AUD-M12`).

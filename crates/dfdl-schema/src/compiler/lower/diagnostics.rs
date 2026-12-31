@@ -276,8 +276,7 @@ pub(super) fn collect_reachable_def_names(
         collect_props: &dyn Fn(&PropertyStore, &mut Vec<String>),
     ) {
         // Record the element's own local name and any `dfdl:ref` format on it.
-        if !elem.name.local_name.is_empty() && !names.iter().any(|n| n == &elem.name.local_name)
-        {
+        if !elem.name.local_name.is_empty() && !names.iter().any(|n| n == &elem.name.local_name) {
             names.push(elem.name.local_name.clone());
         }
         collect_props(&elem.properties, names);
@@ -498,11 +497,7 @@ pub(super) fn collect_unused_component_expr_warnings(
     /// - For unused global elements (`top_level_elem_ctx == true`), relative paths on
     ///   `length`, `occursCount`, `inputValueCalc`, and `outputValueCalc` are skipped
     ///   because those properties are not evaluated independently at global scope.
-    fn scan_props(
-        props: &PropertyStore,
-        top_level_elem_ctx: bool,
-        builder: &mut SchemaBuilder,
-    ) {
+    fn scan_props(props: &PropertyStore, top_level_elem_ctx: bool, builder: &mut SchemaBuilder) {
         // DFDL properties whose runtime values may be `{ ... }` XPath expressions.
         const ALL_EXPR_KEYS: &[&str] = &[
             "terminator",
@@ -518,8 +513,7 @@ pub(super) fn collect_unused_component_expr_warnings(
             if let Some(val) = props.get_property(key) {
                 let trimmed = val.trim();
                 // Only inspect `{ ... }` expressions; static literal values require no path compilation.
-                if let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
-                {
+                if let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
                     let inner_t = inner.trim();
                     // Only path-containing expressions trigger the unused-component warning.
                     if !inner_t.contains('/') {

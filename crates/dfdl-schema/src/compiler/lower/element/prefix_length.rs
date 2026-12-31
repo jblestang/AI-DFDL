@@ -18,8 +18,8 @@ use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::QName;
-use dfdl_hir::properties::PropertyStore;
 use dfdl_hir::ir::PrefixLengthDescriptor;
+use dfdl_hir::properties::PropertyStore;
 use dfdl_hir::types::{
     BinaryNumberRep, LengthUnits, Representation, TextJustification, TextPadKind,
 };
@@ -223,7 +223,8 @@ fn resolve_prefix_length_descriptor_with_depth(
         if ctx.visited_plts.contains(&plt_visit_key) {
             let msg = alloc::format!(
                 "Schema Definition Error: Circular prefixLengthType reference '{}' on element '{}'",
-                plt, elem.name.local_name
+                plt,
+                elem.name.local_name
             );
             return Err(DFDLError::sde(dfdl_core::SdeKind::CircularReference, &msg));
         }
@@ -320,7 +321,10 @@ fn resolve_prefix_length_descriptor_with_depth(
                 }
                 // Expand `dfdl:ref` formats on this restriction step before overlap checks.
                 let mut simple_type_props = curr_st.local_props.clone();
-                crate::compiler::annotations::resolve_ref_formats(&mut simple_type_props, &schema.defined_formats)?;
+                crate::compiler::annotations::resolve_ref_formats(
+                    &mut simple_type_props,
+                    &schema.defined_formats,
+                )?;
                 // Enforce DFDL §8.1.4 non-overlap of non-facet properties across every step
                 // of the `prefixLengthType` simpleType chain.
                 for (prev_name, prev_props) in &seen_chain_levels {
@@ -362,8 +366,7 @@ fn resolve_prefix_length_descriptor_with_depth(
                 // DFDL §12.3.4: A `prefixLengthType` simpleType may not contain statement
                 // annotations (`assert`, `discriminator`, `setVariable`, `newVariableInstance`)
                 // or `inputValueCalc`.
-                if simple_type_props.has_asserts() || simple_type_props.discriminator_count > 0
-                {
+                if simple_type_props.has_asserts() || simple_type_props.discriminator_count > 0 {
                     let msg = alloc::format!(
                         "Schema Definition Error: prefixLengthType '{}' specifies one or more statement annotations: dfdl:assert",
                         plt
@@ -399,7 +402,10 @@ fn resolve_prefix_length_descriptor_with_depth(
                 // `try_extend` keeps the more-derived value if a facet is narrowed).
                 merged_chain_local_props.try_extend(&simple_type_props)?;
                 let mut step_eff = curr_st.effective_props.clone();
-                crate::compiler::annotations::resolve_ref_formats(&mut step_eff, &schema.defined_formats)?;
+                crate::compiler::annotations::resolve_ref_formats(
+                    &mut step_eff,
+                    &schema.defined_formats,
+                )?;
                 merged_chain_props.try_extend(&step_eff)?;
                 match &curr_st.xsd_type {
                     XsdType::Simple(prim) => {
@@ -512,15 +518,12 @@ fn resolve_prefix_length_descriptor_with_depth(
             }
             // GFD.240 §8.2 / §10: validate `prefixLengthType` as a complete global simpleType
             // when `StrictDfdl10` is active.
-            if missing_property_policy
-                == crate::compiler::MissingPropertyPolicy::StrictDfdl10
-            {
+            if missing_property_policy == crate::compiler::MissingPropertyPolicy::StrictDfdl10 {
                 if let XsdType::Simple(prim_st) = *st_type {
-                    let plt_resolved = resolved_st
-                        .to_resolved_properties_with_limits(None, &ctx.limits)?;
+                    let plt_resolved =
+                        resolved_st.to_resolved_properties_with_limits(None, &ctx.limits)?;
                     super::validation::required_props::validate_strict_required_simple_type_properties(
-                missing_property_policy,
-                
+                        missing_property_policy,
                         "prefixLengthType",
                         &plt,
                         prim_st,
@@ -751,9 +754,7 @@ fn resolve_prefix_length_descriptor_with_depth(
             // itself uses `lengthKind="prefixed"` (guaranteed `depth == 0` by guard above).
             // Carry `first_plt_st`'s namespaces so the nested `prefixLengthType` QName resolves.
             let len_kind = resolved_st.get_property("lengthKind").unwrap_or("implicit");
-            let nested_descriptor: Option<Box<PrefixLengthDescriptor>> = if len_kind
-                == "prefixed"
-            {
+            let nested_descriptor: Option<Box<PrefixLengthDescriptor>> = if len_kind == "prefixed" {
                 // Clone `resolved_st` and attach `first_plt_st` namespaces for QName lookup.
                 let mut nested_props = resolved_st.clone();
                 nested_props.add_namespaces(first_plt_st.local_props.in_scope_namespaces())?;
@@ -802,9 +803,7 @@ fn resolve_prefix_length_descriptor_with_depth(
                             // Determine allowed inclusive `[min_bits, max_bits]` range per type.
                             let (min_bits, max_bits) = match st {
                                 DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => (1, 8),
-                                DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => {
-                                    (1, 16)
-                                }
+                                DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => (1, 16),
                                 DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt => (1, 32),
                                 DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong => (1, 64),
                                 _ => (0, 0),
@@ -902,7 +901,6 @@ fn resolve_prefix_length_descriptor_with_depth(
     }
 }
 
-
 /// Assembles a [`PrefixLengthDescriptor`] from a resolved named `<xs:simpleType>` definition.
 ///
 /// Extracts representation, length/unit metadata, integer range facets, text padding/formatting
@@ -943,287 +941,287 @@ fn resolve_prefix_length_descriptor_with_depth(
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) — Text number properties
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) — Binary number representations
 fn build_prefix_length_descriptor_from_store(
-clean_plt: &str,
-simple_type_props: &PropertyStore,
-resolved_st: &PropertyStore,
-st_type: &XsdType,
-effective_len: Option<&str>,
-(rep, units, bin_num_rep): (&str, &str, &str),
-nested: Option<Box<PrefixLengthDescriptor>>,
+    clean_plt: &str,
+    simple_type_props: &PropertyStore,
+    resolved_st: &PropertyStore,
+    st_type: &XsdType,
+    effective_len: Option<&str>,
+    (rep, units, bin_num_rep): (&str, &str, &str),
+    nested: Option<Box<PrefixLengthDescriptor>>,
 ) -> DFDLResult<PrefixLengthDescriptor> {
-let invalid_prop = |prop: &str, val: &str| {
-    DFDLError::sde(
+    let invalid_prop = |prop: &str, val: &str| {
+        DFDLError::sde(
         dfdl_core::SdeKind::InvalidPropertyValue,
         &alloc::format!(
             "Schema Definition Error: Invalid value '{}' for property '{}' on dfdl:prefixLengthType '{}'",
             val, prop, clean_plt
         ),
     )
-};
-// Parse integer inclusive range facets (when representable as `i64`) for prefix bounds.
-let min_inclusive = simple_type_props
-    .get_property("minInclusive")
-    .and_then(|s| s.parse::<i64>().ok());
-let max_inclusive = simple_type_props
-    .get_property("maxInclusive")
-    .and_then(|s| s.parse::<i64>().ok());
-// Decode DFDL character entities (e.g. `%SP;`, `%#x20;`) for text number pad character.
-let pad_char = resolved_st
-    .get_property_or_alternative(PropertyKey::TextNumberPadCharacter, "textPadChar")
-    .and_then(|s| {
-        // Take the first decoded Unicode scalar character as the pad character.
-        dfdl_core::properties::decode_dfdl_character_entities(s)
-            .chars()
-            .next()
-    });
-// Map normalized length units and representation strings strictly (`SF-06`).
-let parsed_len = effective_len
-    .map(|s| {
-        s.trim()
-            .parse::<usize>()
-            .map_err(|_| invalid_prop("length", s))
-    })
-    .transpose()?;
-let length_units = match units.trim() {
-    "bits" => LengthUnits::Bits,
-    "bytes" => LengthUnits::Bytes,
-    "characters" => LengthUnits::Characters,
-    other => return Err(invalid_prop("lengthUnits", other)),
-};
-let representation = match rep.trim() {
-    "text" => Representation::Text,
-    "binary" => Representation::Binary,
-    other => return Err(invalid_prop("representation", other)),
-};
-// Signedness follows XSD numeric type taxonomy (`unsigned*` and `nonNegativeInteger` -> false).
-let is_signed = matches!(
-    st_type,
-    XsdType::Simple(
-        DfdlSimpleType::Byte
-            | DfdlSimpleType::Short
-            | DfdlSimpleType::Int
-            | DfdlSimpleType::Long
-            | DfdlSimpleType::Decimal
-            | DfdlSimpleType::Integer
-    )
-);
-// Keep ignoring dynamic `{...}` expressions (inherited from `<dfdl:format>`), but reject
-// unrecognized static encoding names instead of silently returning `None` (`SF-06`).
-let encoding = simple_type_props
-    .get_property("encoding")
-    .filter(|s| !s.trim_start().starts_with('{'))
-    .map(|s| {
-        dfdl_core::encoding::EncodingKind::try_parse_name(s)
-            .ok_or_else(|| invalid_prop("encoding", s))
-    })
-    .transpose()?;
-// Parse explicit byte/bit ordering overrides declared on the `prefixLengthType` chain.
-let byte_order = simple_type_props
-    .get_property("byteOrder")
-    .filter(|s| !s.trim_start().starts_with('{'))
-    .map(|s| match s.trim() {
-        "bigEndian" => Ok(dfdl_core::io::traits::ByteOrder::BigEndian),
-        "littleEndian" => Ok(dfdl_core::io::traits::ByteOrder::LittleEndian),
-        other => Err(invalid_prop("byteOrder", other)),
-    })
-    .transpose()?;
-let bit_order = simple_type_props
-    .get_property("bitOrder")
-    .filter(|s| !s.trim_start().starts_with('{'))
-    .map(|s| match s.trim() {
-        "mostSignificantBitFirst" => {
-            Ok(dfdl_core::io::traits::BitOrder::MostSignificantBitFirst)
-        }
-        "leastSignificantBitFirst" => {
-            Ok(dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst)
-        }
-        other => Err(invalid_prop("bitOrder", other)),
-    })
-    .transpose()?;
-// Extract text padding and numeric justification settings from the resolved store.
-let text_pad_kind = resolved_st
-    .get_property("textPadKind")
-    .map(|s| match s.trim() {
-        "padChar" => Ok(TextPadKind::PadChar),
-        "none" => Ok(TextPadKind::None),
-        other => Err(invalid_prop("textPadKind", other)),
-    })
-    .transpose()?;
-let text_number_justification = resolved_st
-    .get_property("textNumberJustification")
-    .map(|s| match s.trim() {
-        "left" => Ok(TextJustification::Left),
-        "right" => Ok(TextJustification::Right),
-        "center" => Ok(TextJustification::Center),
-        other => Err(invalid_prop("textNumberJustification", other)),
-    })
-    .transpose()?;
-// Exclude DFDL expression values (`{...}`) from static `textNumberPattern`.
-let text_number_pattern = resolved_st
-    .get_property("textNumberPattern")
-    .filter(|s| !s.trim_start().starts_with('{'))
-    .map(String::from);
-// DFDL §13.6 restricts `textStandardBase` to bases 2, 8, 10, and 16.
-let text_standard_base = resolved_st
-    .get_property("textStandardBase")
-    .map(|s| {
-        let base = s
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| invalid_prop("textStandardBase", s))?;
-        if matches!(base, 2 | 8 | 10 | 16) {
-            Ok(base)
-        } else {
-            Err(invalid_prop("textStandardBase", s))
-        }
-    })
-    .transpose()?;
-// Map `binaryNumberRep` (DFDL §13.7) strictly.
-let binary_number_rep = match bin_num_rep.trim() {
-    "binary" => BinaryNumberRep::Binary,
-    "packed" => BinaryNumberRep::Packed,
-    "bcd" => BinaryNumberRep::Bcd,
-    "ibm4690Packed" => BinaryNumberRep::Ibm4690Packed,
-    other => return Err(invalid_prop("binaryNumberRep", other)),
-};
-// Optional sign nibble overrides (`binaryPackedSignCodes`) for packed-decimal prefixes.
-let binary_packed_sign_codes = resolved_st
-    .get_property("binaryPackedSignCodes")
-    .map(String::from);
-// Parse `dfdl:fillByte`: either a raw byte entity `%#rHH;` or a single decoded char <= 0xFF.
-let fill_byte = resolved_st
-    .get_property("fillByte")
-    .map(|fb| {
-        let trimmed = fb.trim();
-        if let Some(hex_digits) = trimmed
-            .strip_prefix("%#r")
-            .and_then(|rest| rest.strip_suffix(';'))
-            .filter(|h| h.len() == 2)
-        {
-            u8::from_str_radix(hex_digits, 16).map_err(|_| invalid_prop("fillByte", fb))
-        } else {
-            let decoded = dfdl_core::properties::decode_dfdl_character_entities(fb);
-            let mut chars = decoded.chars();
-            match (chars.next(), chars.next()) {
-                (Some(ch), None) => {
-                    u8::try_from(ch as u32).map_err(|_| invalid_prop("fillByte", fb))
-                }
-                _ => Err(invalid_prop("fillByte", fb)),
-            }
-        }
-    })
-    .transpose()?;
-// Text trimming mode (`PadChar` or `None`).
-let text_trim_kind = resolved_st
-    .get_property("textTrimKind")
-    .map(|s| match s.trim() {
-        "padChar" => Ok(dfdl_hir::types::TextTrimKind::PadChar),
-        "none" => Ok(dfdl_hir::types::TextTrimKind::None),
-        other => Err(invalid_prop("textTrimKind", other)),
-    })
-    .transpose()?;
-let text_number_check_policy = resolved_st
-    .get_property("textNumberCheckPolicy")
-    .map(|s| match s.trim() {
-        "strict" => Ok(dfdl_hir::types::TextNumberCheckPolicy::Strict),
-        "lax" => Ok(dfdl_hir::types::TextNumberCheckPolicy::Lax),
-        other => Err(invalid_prop("textNumberCheckPolicy", other)),
-    })
-    .transpose()?;
-let text_standard_decimal_separator = resolved_st
-    .get_property("textStandardDecimalSeparator")
-    .filter(|s| !s.trim_start().starts_with('{'))
-    .map(|s| String::from(s.trim()));
-let text_standard_grouping_separator = resolved_st
-    .get_property("textStandardGroupingSeparator")
-    .filter(|s| !s.trim_start().starts_with('{'))
-    .map(|s| String::from(s.trim()));
-let alignment_kind = resolved_st
-    .get_property("alignmentKind")
-    .map(|s| match s.trim() {
-        "automatic" => Ok(dfdl_hir::types::AlignmentKind::Automatic),
-        "manual" => Ok(dfdl_hir::types::AlignmentKind::Manual),
-        other => Err(invalid_prop("alignmentKind", other)),
-    })
-    .transpose()?;
-let alignment_bits = resolved_st
-    .get_property("alignment")
-    .map(|s| {
-        let trimmed = s.trim();
-        if trimmed == "implicit" {
-            Ok(None)
-        } else {
-            let units_bytes = match resolved_st.get_property("alignmentUnits") {
-                None => true,
-                Some(u) => match u.trim() {
-                    "bytes" => true,
-                    "bits" => false,
-                    other => return Err(invalid_prop("alignmentUnits", other)),
-                },
-            };
-            let n = trimmed
+    };
+    // Parse integer inclusive range facets (when representable as `i64`) for prefix bounds.
+    let min_inclusive = simple_type_props
+        .get_property("minInclusive")
+        .and_then(|s| s.parse::<i64>().ok());
+    let max_inclusive = simple_type_props
+        .get_property("maxInclusive")
+        .and_then(|s| s.parse::<i64>().ok());
+    // Decode DFDL character entities (e.g. `%SP;`, `%#x20;`) for text number pad character.
+    let pad_char = resolved_st
+        .get_property_or_alternative(PropertyKey::TextNumberPadCharacter, "textPadChar")
+        .and_then(|s| {
+            // Take the first decoded Unicode scalar character as the pad character.
+            dfdl_core::properties::decode_dfdl_character_entities(s)
+                .chars()
+                .next()
+        });
+    // Map normalized length units and representation strings strictly (`SF-06`).
+    let parsed_len = effective_len
+        .map(|s| {
+            s.trim()
                 .parse::<usize>()
-                .map_err(|_| invalid_prop("alignment", s))?;
-            Ok(Some(if units_bytes { n.saturating_mul(8) } else { n }))
-        }
+                .map_err(|_| invalid_prop("length", s))
+        })
+        .transpose()?;
+    let length_units = match units.trim() {
+        "bits" => LengthUnits::Bits,
+        "bytes" => LengthUnits::Bytes,
+        "characters" => LengthUnits::Characters,
+        other => return Err(invalid_prop("lengthUnits", other)),
+    };
+    let representation = match rep.trim() {
+        "text" => Representation::Text,
+        "binary" => Representation::Binary,
+        other => return Err(invalid_prop("representation", other)),
+    };
+    // Signedness follows XSD numeric type taxonomy (`unsigned*` and `nonNegativeInteger` -> false).
+    let is_signed = matches!(
+        st_type,
+        XsdType::Simple(
+            DfdlSimpleType::Byte
+                | DfdlSimpleType::Short
+                | DfdlSimpleType::Int
+                | DfdlSimpleType::Long
+                | DfdlSimpleType::Decimal
+                | DfdlSimpleType::Integer
+        )
+    );
+    // Keep ignoring dynamic `{...}` expressions (inherited from `<dfdl:format>`), but reject
+    // unrecognized static encoding names instead of silently returning `None` (`SF-06`).
+    let encoding = simple_type_props
+        .get_property("encoding")
+        .filter(|s| !s.trim_start().starts_with('{'))
+        .map(|s| {
+            dfdl_core::encoding::EncodingKind::try_parse_name(s)
+                .ok_or_else(|| invalid_prop("encoding", s))
+        })
+        .transpose()?;
+    // Parse explicit byte/bit ordering overrides declared on the `prefixLengthType` chain.
+    let byte_order = simple_type_props
+        .get_property("byteOrder")
+        .filter(|s| !s.trim_start().starts_with('{'))
+        .map(|s| match s.trim() {
+            "bigEndian" => Ok(dfdl_core::io::traits::ByteOrder::BigEndian),
+            "littleEndian" => Ok(dfdl_core::io::traits::ByteOrder::LittleEndian),
+            other => Err(invalid_prop("byteOrder", other)),
+        })
+        .transpose()?;
+    let bit_order = simple_type_props
+        .get_property("bitOrder")
+        .filter(|s| !s.trim_start().starts_with('{'))
+        .map(|s| match s.trim() {
+            "mostSignificantBitFirst" => {
+                Ok(dfdl_core::io::traits::BitOrder::MostSignificantBitFirst)
+            }
+            "leastSignificantBitFirst" => {
+                Ok(dfdl_core::io::traits::BitOrder::LeastSignificantBitFirst)
+            }
+            other => Err(invalid_prop("bitOrder", other)),
+        })
+        .transpose()?;
+    // Extract text padding and numeric justification settings from the resolved store.
+    let text_pad_kind = resolved_st
+        .get_property("textPadKind")
+        .map(|s| match s.trim() {
+            "padChar" => Ok(TextPadKind::PadChar),
+            "none" => Ok(TextPadKind::None),
+            other => Err(invalid_prop("textPadKind", other)),
+        })
+        .transpose()?;
+    let text_number_justification = resolved_st
+        .get_property("textNumberJustification")
+        .map(|s| match s.trim() {
+            "left" => Ok(TextJustification::Left),
+            "right" => Ok(TextJustification::Right),
+            "center" => Ok(TextJustification::Center),
+            other => Err(invalid_prop("textNumberJustification", other)),
+        })
+        .transpose()?;
+    // Exclude DFDL expression values (`{...}`) from static `textNumberPattern`.
+    let text_number_pattern = resolved_st
+        .get_property("textNumberPattern")
+        .filter(|s| !s.trim_start().starts_with('{'))
+        .map(String::from);
+    // DFDL §13.6 restricts `textStandardBase` to bases 2, 8, 10, and 16.
+    let text_standard_base = resolved_st
+        .get_property("textStandardBase")
+        .map(|s| {
+            let base = s
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| invalid_prop("textStandardBase", s))?;
+            if matches!(base, 2 | 8 | 10 | 16) {
+                Ok(base)
+            } else {
+                Err(invalid_prop("textStandardBase", s))
+            }
+        })
+        .transpose()?;
+    // Map `binaryNumberRep` (DFDL §13.7) strictly.
+    let binary_number_rep = match bin_num_rep.trim() {
+        "binary" => BinaryNumberRep::Binary,
+        "packed" => BinaryNumberRep::Packed,
+        "bcd" => BinaryNumberRep::Bcd,
+        "ibm4690Packed" => BinaryNumberRep::Ibm4690Packed,
+        other => return Err(invalid_prop("binaryNumberRep", other)),
+    };
+    // Optional sign nibble overrides (`binaryPackedSignCodes`) for packed-decimal prefixes.
+    let binary_packed_sign_codes = resolved_st
+        .get_property("binaryPackedSignCodes")
+        .map(String::from);
+    // Parse `dfdl:fillByte`: either a raw byte entity `%#rHH;` or a single decoded char <= 0xFF.
+    let fill_byte = resolved_st
+        .get_property("fillByte")
+        .map(|fb| {
+            let trimmed = fb.trim();
+            if let Some(hex_digits) = trimmed
+                .strip_prefix("%#r")
+                .and_then(|rest| rest.strip_suffix(';'))
+                .filter(|h| h.len() == 2)
+            {
+                u8::from_str_radix(hex_digits, 16).map_err(|_| invalid_prop("fillByte", fb))
+            } else {
+                let decoded = dfdl_core::properties::decode_dfdl_character_entities(fb);
+                let mut chars = decoded.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(ch), None) => {
+                        u8::try_from(ch as u32).map_err(|_| invalid_prop("fillByte", fb))
+                    }
+                    _ => Err(invalid_prop("fillByte", fb)),
+                }
+            }
+        })
+        .transpose()?;
+    // Text trimming mode (`PadChar` or `None`).
+    let text_trim_kind = resolved_st
+        .get_property("textTrimKind")
+        .map(|s| match s.trim() {
+            "padChar" => Ok(dfdl_hir::types::TextTrimKind::PadChar),
+            "none" => Ok(dfdl_hir::types::TextTrimKind::None),
+            other => Err(invalid_prop("textTrimKind", other)),
+        })
+        .transpose()?;
+    let text_number_check_policy = resolved_st
+        .get_property("textNumberCheckPolicy")
+        .map(|s| match s.trim() {
+            "strict" => Ok(dfdl_hir::types::TextNumberCheckPolicy::Strict),
+            "lax" => Ok(dfdl_hir::types::TextNumberCheckPolicy::Lax),
+            other => Err(invalid_prop("textNumberCheckPolicy", other)),
+        })
+        .transpose()?;
+    let text_standard_decimal_separator = resolved_st
+        .get_property("textStandardDecimalSeparator")
+        .filter(|s| !s.trim_start().starts_with('{'))
+        .map(|s| String::from(s.trim()));
+    let text_standard_grouping_separator = resolved_st
+        .get_property("textStandardGroupingSeparator")
+        .filter(|s| !s.trim_start().starts_with('{'))
+        .map(|s| String::from(s.trim()));
+    let alignment_kind = resolved_st
+        .get_property("alignmentKind")
+        .map(|s| match s.trim() {
+            "automatic" => Ok(dfdl_hir::types::AlignmentKind::Automatic),
+            "manual" => Ok(dfdl_hir::types::AlignmentKind::Manual),
+            other => Err(invalid_prop("alignmentKind", other)),
+        })
+        .transpose()?;
+    let alignment_bits = resolved_st
+        .get_property("alignment")
+        .map(|s| {
+            let trimmed = s.trim();
+            if trimmed == "implicit" {
+                Ok(None)
+            } else {
+                let units_bytes = match resolved_st.get_property("alignmentUnits") {
+                    None => true,
+                    Some(u) => match u.trim() {
+                        "bytes" => true,
+                        "bits" => false,
+                        other => return Err(invalid_prop("alignmentUnits", other)),
+                    },
+                };
+                let n = trimmed
+                    .parse::<usize>()
+                    .map_err(|_| invalid_prop("alignment", s))?;
+                Ok(Some(if units_bytes { n.saturating_mul(8) } else { n }))
+            }
+        })
+        .transpose()?
+        .flatten();
+    let prefix_includes_prefix_length = match resolved_st.get_property("prefixIncludesPrefixLength")
+    {
+        None | Some("no") => false,
+        Some("yes") => true,
+        Some(other) => return Err(invalid_prop("prefixIncludesPrefixLength", other)),
+    };
+    // Construct the finalized descriptor.
+    Ok(PrefixLengthDescriptor {
+        // Local name of the resolved `prefixLengthType`.
+        name: String::from(clean_plt),
+        // Physical representation (`Binary` or `Text`).
+        representation,
+        // Resolved explicit or implicit prefix length in `length_units`.
+        length: parsed_len,
+        // Unit of `length` (`Bytes`, `Bits`, or `Characters`).
+        length_units,
+        // Optional inclusive lower bound parsed from XSD `minInclusive`.
+        min_inclusive,
+        // Optional inclusive upper bound parsed from XSD `maxInclusive`.
+        max_inclusive,
+        // Decoded padding character for text-formatted numeric prefixes.
+        pad_char,
+        // Whether the underlying XSD integer type accepts negative values.
+        is_signed,
+        // Static character encoding when literal and supported by `EncodingKind`.
+        encoding,
+        // Optional endianness override (`BigEndian` / `LittleEndian`).
+        byte_order,
+        // Optional bit ordering override (`MostSignificantBitFirst` / `LeastSignificantBitFirst`).
+        bit_order,
+        // Text padding mode (`PadChar` or `None`).
+        text_pad_kind,
+        text_trim_kind,
+        text_number_check_policy,
+        text_standard_decimal_separator,
+        text_standard_grouping_separator,
+        alignment_bits,
+        alignment_kind,
+        // Text number alignment within padded fields (`Left` / `Right` / `Center`).
+        text_number_justification,
+        // Static ICU-like number pattern when not a dynamic DFDL expression.
+        text_number_pattern,
+        // Numeric radix (`2`, `8`, `10`, or `16`) for text numbers.
+        text_standard_base,
+        // Binary integer encoding (`Binary`, `Packed`, `Bcd`, or `Ibm4690Packed`).
+        binary_number_rep,
+        // Sign nibble codes for packed decimal binary representations.
+        binary_packed_sign_codes,
+        // Single-byte fill value for unparsing/alignment gaps.
+        fill_byte,
+        // Whether this prefix type's own length includes a nested prefix (`depth == 1`).
+        prefix_includes_prefix_length,
+        // Optional nested prefix descriptor when `lengthKind="prefixed"` recursively.
+        nested,
     })
-    .transpose()?
-    .flatten();
-let prefix_includes_prefix_length = match resolved_st.get_property("prefixIncludesPrefixLength")
-{
-    None | Some("no") => false,
-    Some("yes") => true,
-    Some(other) => return Err(invalid_prop("prefixIncludesPrefixLength", other)),
-};
-// Construct the finalized descriptor.
-Ok(PrefixLengthDescriptor {
-    // Local name of the resolved `prefixLengthType`.
-    name: String::from(clean_plt),
-    // Physical representation (`Binary` or `Text`).
-    representation,
-    // Resolved explicit or implicit prefix length in `length_units`.
-    length: parsed_len,
-    // Unit of `length` (`Bytes`, `Bits`, or `Characters`).
-    length_units,
-    // Optional inclusive lower bound parsed from XSD `minInclusive`.
-    min_inclusive,
-    // Optional inclusive upper bound parsed from XSD `maxInclusive`.
-    max_inclusive,
-    // Decoded padding character for text-formatted numeric prefixes.
-    pad_char,
-    // Whether the underlying XSD integer type accepts negative values.
-    is_signed,
-    // Static character encoding when literal and supported by `EncodingKind`.
-    encoding,
-    // Optional endianness override (`BigEndian` / `LittleEndian`).
-    byte_order,
-    // Optional bit ordering override (`MostSignificantBitFirst` / `LeastSignificantBitFirst`).
-    bit_order,
-    // Text padding mode (`PadChar` or `None`).
-    text_pad_kind,
-    text_trim_kind,
-    text_number_check_policy,
-    text_standard_decimal_separator,
-    text_standard_grouping_separator,
-    alignment_bits,
-    alignment_kind,
-    // Text number alignment within padded fields (`Left` / `Right` / `Center`).
-    text_number_justification,
-    // Static ICU-like number pattern when not a dynamic DFDL expression.
-    text_number_pattern,
-    // Numeric radix (`2`, `8`, `10`, or `16`) for text numbers.
-    text_standard_base,
-    // Binary integer encoding (`Binary`, `Packed`, `Bcd`, or `Ibm4690Packed`).
-    binary_number_rep,
-    // Sign nibble codes for packed decimal binary representations.
-    binary_packed_sign_codes,
-    // Single-byte fill value for unparsing/alignment gaps.
-    fill_byte,
-    // Whether this prefix type's own length includes a nested prefix (`depth == 1`).
-    prefix_includes_prefix_length,
-    // Optional nested prefix descriptor when `lengthKind="prefixed"` recursively.
-    nested,
-})
 }
 
 /// Assembles a default [`PrefixLengthDescriptor`] for a built-in XSD `prefixLengthType`.
@@ -1268,108 +1266,108 @@ Ok(PrefixLengthDescriptor {
 /// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154) — `prefixLengthType` and `prefixIncludesPrefixLength`
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — Built-in integer datatypes
 fn build_builtin_prefix_length_descriptor(
-clean_plt: &str,
-plt: &str,
-elem_name: &str,
-effective_elem_props: &PropertyStore,
-resolved_global_format: &PropertyStore,
+    clean_plt: &str,
+    plt: &str,
+    elem_name: &str,
+    effective_elem_props: &PropertyStore,
+    resolved_global_format: &PropertyStore,
 ) -> DFDLResult<PrefixLengthDescriptor> {
-// Map XSD built-in integer types strictly using the shared `try_for_builtin` helper (`SF-06`).
-let builtin_base = PrefixLengthDescriptor::try_for_builtin(clean_plt)?;
-let default_byte_len = builtin_base.length.unwrap_or(2);
-// Inherit representation and length units from schema-wide `resolved_global_format`.
-// Default representation matches `dfdl-hir::properties::resolution::framing` (`"text"`).
-let rep = resolved_global_format
-    .get_property("representation")
-    .unwrap_or("text");
-let units = resolved_global_format
-    .get_property("lengthUnits")
-    .unwrap_or("bytes");
-// Enforce DFDL §12.3.4 unit parity when the prefix length counts itself.
-if effective_elem_props.get_property("prefixIncludesPrefixLength") == Some("yes") {
-    let elem_units = effective_elem_props
+    // Map XSD built-in integer types strictly using the shared `try_for_builtin` helper (`SF-06`).
+    let builtin_base = PrefixLengthDescriptor::try_for_builtin(clean_plt)?;
+    let default_byte_len = builtin_base.length.unwrap_or(2);
+    // Inherit representation and length units from schema-wide `resolved_global_format`.
+    // Default representation matches `dfdl-hir::properties::resolution::framing` (`"text"`).
+    let rep = resolved_global_format
+        .get_property("representation")
+        .unwrap_or("text");
+    let units = resolved_global_format
         .get_property("lengthUnits")
         .unwrap_or("bytes");
-    if elem_units != units {
-        let msg = alloc::format!(
+    // Enforce DFDL §12.3.4 unit parity when the prefix length counts itself.
+    if effective_elem_props.get_property("prefixIncludesPrefixLength") == Some("yes") {
+        let elem_units = effective_elem_props
+            .get_property("lengthUnits")
+            .unwrap_or("bytes");
+        if elem_units != units {
+            let msg = alloc::format!(
             "Schema Definition Error: When dfdl:prefixIncludesPrefixLength=\"yes\", dfdl:prefixLengthType '{}' must have the same dfdl:lengthUnits as element '{}'",
             plt, elem_name
         );
-        return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
+            return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
+        }
     }
-}
-// Scale byte width to bits when `lengthUnits="bits"`.
-let len = if units == "bits" {
-    default_byte_len.saturating_mul(8)
-} else {
-    default_byte_len
-};
-let length_units = match units.trim() {
-    "bits" => LengthUnits::Bits,
-    "bytes" => LengthUnits::Bytes,
-    "characters" => LengthUnits::Characters,
-    other => {
-        return Err(DFDLError::sde(
-            dfdl_core::SdeKind::InvalidPropertyValue,
-            &alloc::format!(
+    // Scale byte width to bits when `lengthUnits="bits"`.
+    let len = if units == "bits" {
+        default_byte_len.saturating_mul(8)
+    } else {
+        default_byte_len
+    };
+    let length_units = match units.trim() {
+        "bits" => LengthUnits::Bits,
+        "bytes" => LengthUnits::Bytes,
+        "characters" => LengthUnits::Characters,
+        other => {
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
+                &alloc::format!(
                 "Schema Definition Error: Invalid lengthUnits '{}' for dfdl:prefixLengthType '{}'",
                 other, plt
             ),
-        ));
-    }
-};
-let representation = match rep.trim() {
-    "binary" => Representation::Binary,
-    "text" => Representation::Text,
-    other => {
-        return Err(DFDLError::sde(
+            ));
+        }
+    };
+    let representation = match rep.trim() {
+        "binary" => Representation::Binary,
+        "text" => Representation::Text,
+        other => {
+            return Err(DFDLError::sde(
             dfdl_core::SdeKind::InvalidPropertyValue,
             &alloc::format!(
                 "Schema Definition Error: Invalid representation '{}' for dfdl:prefixLengthType '{}'",
                 other, plt
             ),
         ));
-    }
-};
-// Derive signedness from the shared built-in descriptor (`SF-06`).
-let is_signed = builtin_base.is_signed;
-// Build default descriptor for built-in XSD integer types with `BinaryNumberRep::Binary`.
-Ok(PrefixLengthDescriptor {
-    // Unprefixed XSD built-in type name (e.g. `"unsignedShort"`).
-    name: String::from(clean_plt),
-    // Inherit representation from `resolved_global_format` (defaults to `Text`).
-    representation,
-    // Implicit fixed binary width applies only when representation is binary (`AUD-H11`).
-    length: (representation == Representation::Binary).then_some(len),
-    // Inherited from `resolved_global_format` (defaults to `Bytes`).
-    length_units,
-    // Built-in types carry no XSD restriction facets.
-    min_inclusive: None,
-    max_inclusive: None,
-    // No custom text padding or encoding overrides on built-in types.
-    pad_char: None,
-    // Signedness derived from the built-in XSD integer name.
-    is_signed,
-    // Inherit runtime defaults for encoding, byte/bit order, and text formatting.
-    encoding: None,
-    byte_order: None,
-    bit_order: None,
-    text_pad_kind: None,
-    text_trim_kind: None,
-    text_number_check_policy: None,
-    text_standard_decimal_separator: None,
-    text_standard_grouping_separator: None,
-    alignment_bits: None,
-    alignment_kind: None,
-    text_number_justification: None,
-    text_number_pattern: None,
-    text_standard_base: None,
-    // Standard two's-complement / unsigned binary representation.
-    binary_number_rep: BinaryNumberRep::Binary,
-    binary_packed_sign_codes: None,
-    fill_byte: None,
-    // Built-in prefix types never carry nested prefixes or self-including prefix flags.
-    prefix_includes_prefix_length: false,
-    nested: None,
-})
+        }
+    };
+    // Derive signedness from the shared built-in descriptor (`SF-06`).
+    let is_signed = builtin_base.is_signed;
+    // Build default descriptor for built-in XSD integer types with `BinaryNumberRep::Binary`.
+    Ok(PrefixLengthDescriptor {
+        // Unprefixed XSD built-in type name (e.g. `"unsignedShort"`).
+        name: String::from(clean_plt),
+        // Inherit representation from `resolved_global_format` (defaults to `Text`).
+        representation,
+        // Implicit fixed binary width applies only when representation is binary (`AUD-H11`).
+        length: (representation == Representation::Binary).then_some(len),
+        // Inherited from `resolved_global_format` (defaults to `Bytes`).
+        length_units,
+        // Built-in types carry no XSD restriction facets.
+        min_inclusive: None,
+        max_inclusive: None,
+        // No custom text padding or encoding overrides on built-in types.
+        pad_char: None,
+        // Signedness derived from the built-in XSD integer name.
+        is_signed,
+        // Inherit runtime defaults for encoding, byte/bit order, and text formatting.
+        encoding: None,
+        byte_order: None,
+        bit_order: None,
+        text_pad_kind: None,
+        text_trim_kind: None,
+        text_number_check_policy: None,
+        text_standard_decimal_separator: None,
+        text_standard_grouping_separator: None,
+        alignment_bits: None,
+        alignment_kind: None,
+        text_number_justification: None,
+        text_number_pattern: None,
+        text_standard_base: None,
+        // Standard two's-complement / unsigned binary representation.
+        binary_number_rep: BinaryNumberRep::Binary,
+        binary_packed_sign_codes: None,
+        fill_byte: None,
+        // Built-in prefix types never carry nested prefixes or self-including prefix flags.
+        prefix_includes_prefix_length: false,
+        nested: None,
+    })
 }

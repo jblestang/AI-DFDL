@@ -35,11 +35,9 @@ fn calc_empty_leaf_length_bits(
                 // Only `escapeKind="escapeBlock"` with `generateEscapeBlock="always"`
                 // produces non-empty output bytes for an empty string value.
                 if scheme.escape_kind == dfdl_sir::types::EscapeKind::EscapeBlock
-                    && scheme.generate_escape_block
-                        == dfdl_sir::types::GenerateEscapeBlock::Always
+                    && scheme.generate_escape_block == dfdl_sir::types::GenerateEscapeBlock::Always
                 {
-                    let eff_enc =
-                        resolve_semantic_term_encoding(sch, term, ctx, current_path)?;
+                    let eff_enc = resolve_semantic_term_encoding(sch, term, ctx, current_path)?;
                     let bs = scheme.escape_block_start.as_deref().unwrap_or("");
                     let be = scheme.escape_block_end.as_deref().unwrap_or("");
                     return Ok(encoded_text_bit_len(bs, &eff_enc)?
@@ -83,20 +81,14 @@ fn calc_nil_length_bits(
                     }
                     dfdl_sir::semantic::CompiledNilSpec::LiteralCharacter(_) => {
                         // LiteralCharacter fills the element's entire explicit length in `lengthUnits`.
-                        if let Some(len) =
-                            resolve_term_length_usize(sch, term, ctx, current_path)?
+                        if let Some(len) = resolve_term_length_usize(sch, term, ctx, current_path)?
                         {
                             return Ok(match term.framing.length_units {
                                 dfdl_sir::types::LengthUnits::Bits => len,
-                                dfdl_sir::types::LengthUnits::Bytes => {
-                                    len.saturating_mul(8)
-                                }
-                                dfdl_sir::types::LengthUnits::Characters => len
-                                    .saturating_mul(
-                                        dfdl_core::encoding::encoding_char_width_bits(
-                                            eff_enc,
-                                        ),
-                                    ),
+                                dfdl_sir::types::LengthUnits::Bytes => len.saturating_mul(8),
+                                dfdl_sir::types::LengthUnits::Characters => len.saturating_mul(
+                                    dfdl_core::encoding::encoding_char_width_bits(eff_enc),
+                                ),
                             });
                         }
                     }
@@ -118,12 +110,7 @@ fn calc_nil_length_bits(
                                 elem.name.clone(),
                                 ElementState::Value(coerced),
                             );
-                            return calc_elem_value_length_bits(
-                                &synth,
-                                schema,
-                                current_path,
-                                ctx,
-                            );
+                            return calc_elem_value_length_bits(&synth, schema, current_path, ctx);
                         }
                     }
                 }
@@ -145,10 +132,7 @@ struct TextScalarLenCtx<'a> {
 }
 
 /// Computes the encoded bit length of a text-represented numeric, boolean, or calendar scalar.
-fn calc_text_scalar_length_bits(
-    v: &DfdlValue,
-    tctx: &TextScalarLenCtx<'_>,
-) -> DFDLResult<usize> {
+fn calc_text_scalar_length_bits(v: &DfdlValue, tctx: &TextScalarLenCtx<'_>) -> DFDLResult<usize> {
     let TextScalarLenCtx {
         sch,
         term,
@@ -178,52 +162,41 @@ fn calc_text_scalar_length_bits(
     if is_numeric {
         // Extract text-number formatting properties with DFDL defaults.
         // `textNumberRep` defaults to `Standard`; `decimalSigned` defaults to `true`.
-        let text_number_rep = tf
-            .map_or_else(dfdl_sir::types::TextNumberRep::default, |t| {
-                t.text_number_rep
-            });
+        let text_number_rep = tf.map_or_else(dfdl_sir::types::TextNumberRep::default, |t| {
+            t.text_number_rep
+        });
         let decimal_signed = tf.is_none_or(|t| t.decimal_signed);
         // Default text radix is base 10 when `textStandardBase` is omitted.
         let text_standard_base = tf.map_or(10, |t| t.text_standard_base);
-        let compiled_num_pat =
-            tf.and_then(|t| t.compiled_number_pattern.as_deref());
+        let compiled_num_pat = tf.and_then(|t| t.compiled_number_pattern.as_deref());
         let raw_num_pat = tf.and_then(|t| t.text_number_pattern.as_deref());
         // Rounding mode & increment control pattern formatting precision.
-        let rounding =
-            dfdl_kernel::shared::rounding::NumberRounding::from_text_format(tf);
+        let rounding = dfdl_kernel::shared::rounding::NumberRounding::from_text_format(tf);
         if text_number_rep == dfdl_sir::types::TextNumberRep::Zoned {
             // Zoned decimal representation encodes sign into the trailing/leading digit.
             let eff_st = elem_simple_type.unwrap_or_else(|| v.simple_type());
             // Unsigned XSD types force `eff_signed = false` even if `decimalSigned="yes"`.
-            let eff_signed = dfdl_core::util::effective_binary_signed(
-                eff_st,
-                decimal_signed,
-            );
+            let eff_signed = dfdl_core::util::effective_binary_signed(eff_st, decimal_signed);
             // EBCDIC vs ASCII affects which zone nibble represents positive/negative signs.
-            let is_ebcdic =
-                eff_enc == dfdl_core::encoding::EncodingKind::Ebcdic;
-            let zoned_sign_style = tf.map_or_else(
-                dfdl_sir::types::TextZonedSignStyle::default,
-                |t| t.text_zoned_sign_style,
-            );
-            if let Ok(s) =
-                dfdl_kernel::shared::numbers::encode_zoned_number_with_compiled(
-                    v,
-                    compiled_num_pat,
-                    raw_num_pat,
-                    zoned_sign_style,
-                    is_ebcdic,
-                    eff_signed,
-                    rounding,
-                )
-            {
+            let is_ebcdic = eff_enc == dfdl_core::encoding::EncodingKind::Ebcdic;
+            let zoned_sign_style = tf
+                .map_or_else(dfdl_sir::types::TextZonedSignStyle::default, |t| {
+                    t.text_zoned_sign_style
+                });
+            if let Ok(s) = dfdl_kernel::shared::numbers::encode_zoned_number_with_compiled(
+                v,
+                compiled_num_pat,
+                raw_num_pat,
+                zoned_sign_style,
+                is_ebcdic,
+                eff_signed,
+                rounding,
+            ) {
                 return encoded_text_bit_len(&s, &eff_enc);
             }
         } else if text_standard_base != 10 {
             // Non-base-10 integer representations (binary/octal/hex text numbers).
-            let formatted_radix = if let Some(n) =
-                v.as_i128().filter(|&n| n >= 0)
-            {
+            let formatted_radix = if let Some(n) = v.as_i128().filter(|&n| n >= 0) {
                 // Fast native formatting for non-negative values fitting in `i128`.
                 match text_standard_base {
                     2 => Some(alloc::format!("{:b}", n)),
@@ -234,8 +207,7 @@ fn calc_text_scalar_length_bits(
             } else if let DfdlValue::Decimal(dec_str) = v {
                 // Arbitrary-precision non-negative `xs:integer` stored as `Decimal`
                 // (exceeding `i128` range); strip optional `+` and fractional `.0`.
-                let trimmed =
-                    dec_str.trim().strip_prefix('+').unwrap_or(dec_str.trim());
+                let trimmed = dec_str.trim().strip_prefix('+').unwrap_or(dec_str.trim());
                 if !trimmed.starts_with('-') {
                     let int_part = trimmed.split('.').next().unwrap_or(trimmed);
                     Some(dfdl_io::codec::decimal::convert_big_dec_to_radix(
@@ -254,21 +226,19 @@ fn calc_text_scalar_length_bits(
         }
         // Standard zero representation overrides pattern formatting when value == 0.
         // Note: Zoned representation ignores `textStandardZeroRep`.
-        let zero_rep_opt = if text_number_rep
-            != dfdl_sir::types::TextNumberRep::Zoned
+        let zero_rep_opt = if text_number_rep != dfdl_sir::types::TextNumberRep::Zoned
             && dfdl_kernel::shared::numbers::is_numeric_zero(v)
         {
             // Parse the first non-empty zero representation token and decode entities.
-            tf.and_then(|t| t.text_standard_zero_rep.as_deref()).and_then(
-                |raw_zero| {
+            tf.and_then(|t| t.text_standard_zero_rep.as_deref())
+                .and_then(|raw_zero| {
                     // Use the first token in the whitespace-separated zero-rep list.
                     raw_zero
                         .split_whitespace()
                         .next()
                         .filter(|first| !first.is_empty())
                         .map(dfdl_core::properties::decode_dfdl_character_entities)
-                },
-            )
+                })
         } else {
             None
         };
@@ -285,9 +255,7 @@ fn calc_text_scalar_length_bits(
             dfdl_sir::semantic::ExprOrigin::DynamicProperty(
                 DynamicPropertyKey::TextStandardDecimalSeparator,
             ),
-            Some(
-                tf.map_or(".", |t| t.text_standard_decimal_separator.as_str()),
-            ),
+            Some(tf.map_or(".", |t| t.text_standard_decimal_separator.as_str())),
             ctx,
             current_path,
         )?
@@ -299,9 +267,7 @@ fn calc_text_scalar_length_bits(
             dfdl_sir::semantic::ExprOrigin::DynamicProperty(
                 DynamicPropertyKey::TextStandardGroupingSeparator,
             ),
-            Some(
-                tf.map_or(",", |t| t.text_standard_grouping_separator.as_str()),
-            ),
+            Some(tf.map_or(",", |t| t.text_standard_grouping_separator.as_str())),
             ctx,
             current_path,
         )?
@@ -351,14 +317,9 @@ fn calc_text_scalar_length_bits(
                 tf.and_then(|t| t.text_boolean_false_rep.as_deref()),
             )
         };
-        let text_rep = if let Some(eval) = eval_sir_dynamic_str(
-            sch,
-            term.id,
-            origin,
-            raw_opt,
-            ctx,
-            current_path,
-        )? {
+        let text_rep = if let Some(eval) =
+            eval_sir_dynamic_str(sch, term.id, origin, raw_opt, ctx, current_path)?
+        {
             // Unparsing emits the first alternative from the boolean rep list.
             let first = eval.split_whitespace().next().unwrap_or("");
             dfdl_core::properties::decode_dfdl_character_entities(first)
@@ -403,19 +364,18 @@ fn calc_text_scalar_length_bits(
                     current_path,
                 )?;
                 // Format using compiled ICU/DFDL calendar pattern and propagate errors.
-                let formatted =
-                    dfdl_kernel::shared::calendar::format_calendar_with_compiled_opts(
-                        &s_val,
-                        pat,
-                        &dfdl_kernel::shared::calendar::CalendarFormatOpts {
-                            compiled_pattern_opt: cal.compiled_pattern.as_ref(),
-                            lang_opt: eval_lang.as_deref(),
-                            tz_override_opt: eval_tz.as_deref(),
-                            first_day_of_week: cal.first_day_of_week,
-                            days_in_first_week: cal.days_in_first_week,
-                            observe_dst: cal.observe_dst,
-                        },
-                    )?;
+                let formatted = dfdl_kernel::shared::calendar::format_calendar_with_compiled_opts(
+                    &s_val,
+                    pat,
+                    &dfdl_kernel::shared::calendar::CalendarFormatOpts {
+                        compiled_pattern_opt: cal.compiled_pattern.as_ref(),
+                        lang_opt: eval_lang.as_deref(),
+                        tz_override_opt: eval_tz.as_deref(),
+                        first_day_of_week: cal.first_day_of_week,
+                        days_in_first_week: cal.days_in_first_week,
+                        observe_dst: cal.observe_dst,
+                    },
+                )?;
                 return encoded_text_bit_len(&formatted, &eff_enc);
             }
         }
@@ -489,19 +449,28 @@ fn calc_simple_value_length_bits(
             // Look up optional `TextFormat` (used by text numbers, booleans, and binary decimal fallback).
             let tf = sch.term_text_format(term.id);
             if term.framing.representation == dfdl_sir::types::Representation::Text {
-            return calc_text_scalar_length_bits(v, &TextScalarLenCtx { sch, term, tf, eff_enc, elem_simple_type, current_path, ctx });
+                return calc_text_scalar_length_bits(
+                    v,
+                    &TextScalarLenCtx {
+                        sch,
+                        term,
+                        tf,
+                        eff_enc,
+                        elem_simple_type,
+                        current_path,
+                        ctx,
+                    },
+                );
             }
             // Binary representation: check explicit length first, then implicit binary widths.
             if term.framing.length_kind == dfdl_sir::types::LengthKind::Explicit {
-                if let Some(len) = resolve_term_length_usize(sch, term, ctx, current_path)?
-                {
+                if let Some(len) = resolve_term_length_usize(sch, term, ctx, current_path)? {
                     // Scale explicit `dfdl:length` from `lengthUnits` into bits.
                     return Ok(match term.framing.length_units {
                         dfdl_sir::types::LengthUnits::Bits => len,
                         dfdl_sir::types::LengthUnits::Bytes => len.saturating_mul(8),
-                        dfdl_sir::types::LengthUnits::Characters => len.saturating_mul(
-                            dfdl_core::encoding::encoding_char_width_bits(eff_enc),
-                        ),
+                        dfdl_sir::types::LengthUnits::Characters => len
+                            .saturating_mul(dfdl_core::encoding::encoding_char_width_bits(eff_enc)),
                     });
                 }
             }
@@ -511,10 +480,9 @@ fn calc_simple_value_length_bits(
             }
             // Inspect `BinaryFormat` to distinguish packed/BCD variants from binary two's complement.
             let bf = sch.term_binary_format(term.id);
-            let bin_num_rep = bf
-                .map_or_else(dfdl_sir::types::BinaryNumberRep::default, |b| {
-                    b.binary_number_rep
-                });
+            let bin_num_rep = bf.map_or_else(dfdl_sir::types::BinaryNumberRep::default, |b| {
+                b.binary_number_rep
+            });
             if matches!(
                 bin_num_rep,
                 dfdl_sir::types::BinaryNumberRep::Packed
@@ -545,8 +513,7 @@ fn calc_simple_value_length_bits(
             if let DfdlValue::Decimal(s) = v {
                 // Implicit binary decimal: scale by virtual decimal point and find minimal
                 // two's-complement byte width.
-                let eff_st =
-                    elem_simple_type.unwrap_or(dfdl_infoset::DfdlSimpleType::Decimal);
+                let eff_st = elem_simple_type.unwrap_or(dfdl_infoset::DfdlSimpleType::Decimal);
                 // Effective virtual point defaults to 0 for `xs:integer` subtypes.
                 let eff_vp = dfdl_core::util::effective_virtual_point(
                     eff_st,
@@ -559,8 +526,7 @@ fn calc_simple_value_length_bits(
                         .or_else(|| tf.map(|t| t.decimal_signed))
                         .unwrap_or(true),
                 );
-                if let Ok((is_neg, scaled)) =
-                    dfdl_core::util::scale_decimal_string_exact(s, eff_vp)
+                if let Ok((is_neg, scaled)) = dfdl_core::util::scale_decimal_string_exact(s, eff_vp)
                 {
                     // Minimal two's-complement representation determines implicit byte width.
                     if let Ok(bytes) =
@@ -630,16 +596,14 @@ fn calc_complex_value_length_bits(
                         let ext_framing = sch.term_extended_framing(term.id);
                         // Prefixed child elements contribute their prefix integer width
                         // (defaulting to 2 bytes when `prefixLengthType` is unspecified).
-                        if term.framing.length_kind == dfdl_sir::types::LengthKind::Prefixed
-                        {
+                        if term.framing.length_kind == dfdl_sir::types::LengthKind::Prefixed {
                             let prefix_bytes = ext_framing
                                 .and_then(|e| e.prefix_length_type.as_ref())
                                 .map(|d| d.prefix_bytes())
                                 .unwrap_or(2);
                             total = total.saturating_add(prefix_bytes.saturating_mul(8));
                         }
-                        let child_enc =
-                            resolve_semantic_term_encoding(sch, term, ctx, &sub_path)?;
+                        let child_enc = resolve_semantic_term_encoding(sch, term, ctx, &sub_path)?;
                         // Measure child terminator and initiator using evaluated dynamic
                         // expressions (not raw `{ ... }` source strings) and child encoding.
                         for (delim_kind, prop_key) in [
@@ -657,31 +621,25 @@ fn calc_complex_value_length_bits(
                                 dfdl_sir::semantic::DelimiterKind::Static(sd_id) => sch
                                     .static_delim(sd_id)
                                     .map(|sd| String::from(sd.raw.as_ref())),
-                                dfdl_sir::semantic::DelimiterKind::Dynamic => {
-                                    eval_sir_dynamic_str(
-                                        sch,
-                                        term.id,
-                                        dfdl_sir::semantic::ExprOrigin::DynamicProperty(
-                                            prop_key,
-                                        ),
-                                        None,
-                                        ctx,
-                                        &sub_path,
-                                    )?
-                                }
+                                dfdl_sir::semantic::DelimiterKind::Dynamic => eval_sir_dynamic_str(
+                                    sch,
+                                    term.id,
+                                    dfdl_sir::semantic::ExprOrigin::DynamicProperty(prop_key),
+                                    None,
+                                    ctx,
+                                    &sub_path,
+                                )?,
                             };
                             if let Some(raw_delim) = delim_val.filter(|s| !s.is_empty()) {
                                 let first_alt =
                                     dfdl_kernel::shared::delimiters::first_delimiter_alternative(
                                         &raw_delim,
                                     );
-                                let decoded =
-                                    dfdl_core::properties::decode_dfdl_character_entities(
-                                        first_alt,
-                                    );
-                                total = total.saturating_add(encoded_text_bit_len(
-                                    &decoded, &child_enc,
-                                )?);
+                                let decoded = dfdl_core::properties::decode_dfdl_character_entities(
+                                    first_alt,
+                                );
+                                total = total
+                                    .saturating_add(encoded_text_bit_len(&decoded, &child_enc)?);
                             }
                         }
                     }
@@ -772,9 +730,7 @@ pub fn calc_elem_value_length_bits(
             calc_empty_leaf_length_bits(elem, schema, current_path, ctx)
         }
         ElementState::Nil => calc_nil_length_bits(elem, schema, current_path, ctx),
-        ElementState::Value(v) => {
-            calc_simple_value_length_bits(elem, v, schema, current_path, ctx)
-        }
+        ElementState::Value(v) => calc_simple_value_length_bits(elem, v, schema, current_path, ctx),
         _ => calc_complex_value_length_bits(elem, schema, current_path, ctx),
     }
 }

@@ -257,10 +257,7 @@ pub(super) fn validate_pre_resolution_nillable(
                                         "Schema Definition Error: nilValue '{}' with nilKind='logicalValue' is not valid for type '{:?}' on element '{}'",
                                         tok, st, elem.name.local_name
                                     );
-                                    return Err(DFDLError::sde(
-                                        dfdl_core::SdeKind::General,
-                                        &msg,
-                                    ));
+                                    return Err(DFDLError::sde(dfdl_core::SdeKind::General, &msg));
                                 }
                             }
                         }

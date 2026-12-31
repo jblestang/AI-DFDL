@@ -231,9 +231,8 @@ impl SchemaCompiler<'_> {
 
             // Resolve `dfdl:prefixLengthType` before lowering the element type or validating lengths.
             let direct_prefix_desc = prefix_length::resolve_prefix_length_descriptor(
-            self.missing_property_policy,
-            self.resource_limits(),
-            
+                self.missing_property_policy,
+                self.resource_limits(),
                 schema,
                 elem,
                 &meta.effective_elem_props,
@@ -272,12 +271,11 @@ impl SchemaCompiler<'_> {
 
             // Validate static pre-resolution constraints (facets, occurs, framing, calcs, lengths).
             validation::pre_resolution::validate_element_pre_resolution(
-            validation::pre_resolution::PreResolutionConfig {
-                disallow_expression_result_coercion: self.disallow_expression_result_coercion,
-                source_name: self.source_name.as_deref(),
-                invalid_restriction_policy: self.invalid_restriction_policy,
-            },
-            
+                validation::pre_resolution::PreResolutionConfig {
+                    disallow_expression_result_coercion: self.disallow_expression_result_coercion,
+                    source_name: self.source_name.as_deref(),
+                    invalid_restriction_policy: self.invalid_restriction_policy,
+                },
                 schema,
                 elem,
                 meta.is_ref,
@@ -310,8 +308,7 @@ impl SchemaCompiler<'_> {
             // resolved binary/text representation rules.
             let mut elem_warnings: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
             validation::apply_rep_type_and_validate_resolved(
-            self,
-            
+                self,
                 schema,
                 elem,
                 ResolvedValidationArgs {
@@ -331,8 +328,7 @@ impl SchemaCompiler<'_> {
             }
             // Enforce GFD.240 §10 required-property presence when `StrictDfdl10` policy is active.
             validation::required_props::validate_strict_required_element_properties(
-            self.missing_property_policy,
-            
+                self.missing_property_policy,
                 elem,
                 &compiled_type,
                 &meta.effective_elem_props,

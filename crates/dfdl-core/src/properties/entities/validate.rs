@@ -614,4 +614,3 @@ fn validate_dfdl_property_entities_evaluated_inner(
     }
     Ok(())
 }
-

@@ -148,7 +148,11 @@ impl<'a> XmlReader<'a> {
     /// # Normative References
     ///
     /// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/) (Section 2.11, End-of-Line Handling)
-    pub(super) fn normalize_xml_eol(slice: &str, out: &mut String, _max_bytes: usize) -> XmlResult<()> {
+    pub(super) fn normalize_xml_eol(
+        slice: &str,
+        out: &mut String,
+        _max_bytes: usize,
+    ) -> XmlResult<()> {
         // EOL normalization (`\r\n` -> `\n`, `\r` -> `\n`) never expands length; do not charge
         // `max_entity_expansion_bytes` (`AUD-M02`). Still reserve fallibly to prevent OOM panics.
         out.try_reserve(slice.len()).map_err(|_| {
@@ -435,5 +439,4 @@ impl<'a> XmlReader<'a> {
         first.is_ascii_alphabetic()
             && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     }
-
 }

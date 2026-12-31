@@ -142,4 +142,3 @@ pub fn decimal_digits_to_twos_complement_bytes(
     }
     Ok(be_bytes)
 }
-

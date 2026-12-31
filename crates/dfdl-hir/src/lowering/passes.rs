@@ -6,11 +6,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 use dfdl_sir::semantic::lowering::intern_u16_pool;
 use dfdl_sir::semantic::{
-    CalendarPlan, CalendarPlanId, ChoicePlan,
-    CompiledExprEntry, CompiledValidationPlan, EffectFlags, FramingPlan, OccurrencePlan,
-    PhysicalCodecPlan, Presence, ResolvedGroupRef, SequencePlan,
-    StatementPlan, SuspensionPlan,
-    TermAnalysis, TermExprPlan,
+    CalendarPlan, CalendarPlanId, ChoicePlan, CompiledExprEntry, CompiledValidationPlan,
+    EffectFlags, FramingPlan, OccurrencePlan, PhysicalCodecPlan, Presence, ResolvedGroupRef,
+    SequencePlan, StatementPlan, SuspensionPlan, TermAnalysis, TermExprPlan,
 };
 use dfdl_sir::types::NodeId;
 use dfdl_types::error::DFDLResult;
@@ -18,8 +16,7 @@ use dfdl_types::error::DFDLResult;
 use crate::ir::{CompiledTerm, CompiledType, TermKind};
 
 use super::term_lowering::{
-    compute_can_be_empty, compute_skippable_for_choice_match, lower_term_recursive,
-    TermLoweringCtx,
+    compute_can_be_empty, compute_skippable_for_choice_match, lower_term_recursive, TermLoweringCtx,
 };
 use super::{
     analysis, calendar, choice, codec, framing, group_ref, sequence, validation, LoweringOptions,
@@ -341,7 +338,6 @@ pub(super) fn run_lowering_passes(
             TermKind::Choice(_) | TermKind::GroupRef(_) => {}
         }
     }
-
 
     Ok(LoweringScratch {
         codecs,

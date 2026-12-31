@@ -1457,13 +1457,12 @@ impl InfosetArena {
         }
         Ok(id)
     }
-
 }
 
-/// `InfosetArena` tree-building, hidden-stripping, mutation, lookup, and subtree-copy operations.
-mod ops;
 /// Lossless `InfosetDocument` ingest/materialize codec and `InfosetEventSink` / `InfosetSource` adapters.
 mod codec;
+/// `InfosetArena` tree-building, hidden-stripping, mutation, lookup, and subtree-copy operations.
+mod ops;
 
 pub use codec::InfosetArenaSource;
 

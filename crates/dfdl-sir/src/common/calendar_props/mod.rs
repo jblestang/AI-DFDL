@@ -21,7 +21,6 @@
 
 extern crate alloc;
 
-
 use dfdl_infoset::iso_calendar::is_valid_tz_hm_range;
 use dfdl_types::error::{DFDLError, DFDLResult};
 
@@ -157,7 +156,6 @@ pub fn parse_tz_hm_spec(rest: &str) -> Option<(i32, i32)> {
         None
     }
 }
-
 
 /// Returned by [`parse_numeric_tz_offset`] when a syntactic numeric offset is out of range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,7 +332,6 @@ pub fn parse_calendar_time_zone(tz: &str) -> DFDLResult<CompiledTimeZone> {
 pub fn validate_calendar_time_zone(tz: &str) -> DFDLResult<()> {
     parse_calendar_time_zone(tz).map(|_| ())
 }
-
 
 /// Unit tests for BCP-47 language syntax, `calendarTimeZone`, and `binaryCalendarEpoch`.
 #[cfg(test)]

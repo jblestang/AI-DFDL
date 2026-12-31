@@ -52,35 +52,34 @@ extern crate alloc;
 use alloc::borrow::Cow;
 use alloc::string::String;
 
-pub use dfdl_sir::semantic::PatternPadPos;
 #[cfg(any(test, feature = "test-helpers"))]
 use dfdl_sir::semantic::compute_dual_grouping_sizes;
 use dfdl_sir::semantic::CompiledNumberPattern;
+pub use dfdl_sir::semantic::PatternPadPos;
 
 /// Subpattern affix, `*<pad_char>` padding, sign resolution, and exponent splitting helpers.
 mod affixes;
 /// Text-number normalization pipeline, grouping validators, and `V`/`P` virtual-decimal scaling.
 mod normalize;
 
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub use affixes::strip_pattern_affixes_and_pad;
 pub use affixes::{
     resolve_pattern_affixes_and_sign_compiled, split_exponent_parts, strip_clean_affixes_and_pad,
     trim_pad_directional, ResolvedPatternMatch,
 };
 #[cfg(any(test, feature = "test-helpers"))]
 #[doc(hidden)]
-pub use affixes::strip_pattern_affixes_and_pad;
+pub use normalize::{
+    apply_virtual_decimal_and_scaling, normalize_text_number, normalize_text_number_with_policy,
+};
 pub use normalize::{
     apply_virtual_decimal_and_scaling_kind, format_grouped_integer,
     normalize_text_number_with_compiled, normalize_text_number_with_opts,
     validate_and_clean_integer_grouping, validate_and_clean_integer_grouping_dual,
     validate_and_clean_v_grouping, NormalizeTextNumberOpts,
 };
-#[cfg(any(test, feature = "test-helpers"))]
-#[doc(hidden)]
-pub use normalize::{
-    apply_virtual_decimal_and_scaling, normalize_text_number, normalize_text_number_with_policy,
-};
-
 
 /// Tuple returned by `extract_pattern_affixes` in unit tests.
 ///
@@ -97,7 +96,6 @@ pub type PatternAffixes<'a> = (
     Option<(usize, usize)>,
     Option<(char, PatternPadPos)>,
 );
-
 
 /// Resolves a `CompiledNumberPattern` for runtime text-number parsing or unparsing.
 ///
@@ -137,7 +135,6 @@ pub fn resolve_compiled_pattern<'a>(
     pat_opt.map(|p| Cow::Owned(CompiledNumberPattern::parse_lenient(p)))
 }
 
-
 /// Fallible variant of [`resolve_compiled_pattern`] propagating invalid pattern syntax (`SF-14`).
 #[inline]
 pub fn try_resolve_compiled_pattern<'a>(
@@ -152,7 +149,6 @@ pub fn try_resolve_compiled_pattern<'a>(
         None => Ok(None),
     }
 }
-
 
 /// Shifts the decimal point of a signed decimal or scientific-notation string by `shift` powers of 10.
 ///
@@ -296,7 +292,6 @@ pub fn scale_decimal_str_pow10(s: &str, shift: i32) -> String {
     out
 }
 
-
 /// Test helper that extracts raw prefix/suffix slices, grouping sizes, and pad metadata from a
 /// single `dfdl:textNumberPattern` subpattern.
 ///
@@ -356,7 +351,6 @@ pub fn extract_pattern_affixes(subpattern: &str) -> PatternAffixes<'_> {
     (prefix, suffix, compiled.grouping_sizes, pos.pad)
 }
 
-
 /// Test wrapper around `compute_dual_grouping_sizes` returning `(primary, secondary)` group widths.
 ///
 /// # Arguments
@@ -371,7 +365,6 @@ pub fn extract_pattern_affixes(subpattern: &str) -> PatternAffixes<'_> {
 pub fn extract_dual_grouping_sizes(body: &str) -> (Option<usize>, Option<usize>) {
     compute_dual_grouping_sizes(body)
 }
-
 
 /// Test helper reporting whether `pat` contains an unquoted `V` or `P` in its positive body.
 ///
@@ -391,7 +384,6 @@ pub fn extract_dual_grouping_sizes(body: &str) -> (Option<usize>, Option<usize>)
 pub fn pattern_has_unquoted_vp(pat: &str) -> bool {
     CompiledNumberPattern::parse_lenient(pat).has_vp
 }
-
 
 /// Checks whether `s` starts or ends with any Unicode whitespace character, fast-pathing ASCII bytes.
 ///

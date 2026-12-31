@@ -182,7 +182,10 @@ pub fn compute_type_implicit_alignment(
 /// # Side Effects
 ///
 /// Allocates `props.ext` lazily via `props.ext_mut()` if it was `None`.
-pub(super) fn apply_implicit_alignment_bits(props: &mut crate::ir::ResolvedProperties, implicit_bits: usize) {
+pub(super) fn apply_implicit_alignment_bits(
+    props: &mut crate::ir::ResolvedProperties,
+    implicit_bits: usize,
+) {
     // Record exact bit-level implicit alignment in ExtendedProperties for downstream planners.
     props.ext_mut().implicit_alignment_bits = implicit_bits;
     // Update `props.alignment` in the configured alignmentUnits, clamping byte alignment to >= 1.

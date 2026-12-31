@@ -5,19 +5,14 @@
 mod fixed_binary;
 use fixed_binary::fixed_binary_sequence_try_lower_with_budget;
 
-use crate::ir::{
-    CompiledElement, CompiledSequence, CompiledTerm, CompiledType, TermKind,
-};
+use crate::ir::{CompiledElement, CompiledSequence, CompiledTerm, CompiledType, TermKind};
 use alloc::vec::Vec;
 use dfdl_sir::semantic::{
     CalendarPlan, CalendarPlanId, DefaultSynthesisKind, DelimiterKind,
-    FixedBinaryIneligibilityReason,
-    OccurrencePlan, SequenceMemberPlan, SequencePlan, SuspensionPlan, TermAnalysis,
-    UnorderedSequenceMeta,
+    FixedBinaryIneligibilityReason, OccurrencePlan, SequenceMemberPlan, SequencePlan,
+    SuspensionPlan, TermAnalysis, UnorderedSequenceMeta,
 };
-use dfdl_sir::types::{
-    NodeId, OccursCountKind, SeparatorSuppressionPolicy, SequenceKind,
-};
+use dfdl_sir::types::{NodeId, OccursCountKind, SeparatorSuppressionPolicy, SequenceKind};
 use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::limits::MAX_COMPILE_GRAPH_DEPTH;
 use dfdl_types::QName;
@@ -284,16 +279,14 @@ pub fn sequence_plan_try_lower_with_budget(
             Some(FixedBinaryIneligibilityReason::UnorderedSequence),
         )
     } else {
-        match fixed_binary_sequence_try_lower_with_budget(
-            &fixed_binary::FixedBinaryBudgetArgs {
-                terms,
-                seq_term,
-                seq,
-                term_calendars,
-                calendars,
-                remaining_total_budget: *remaining_total_budget,
-            },
-        )? {
+        match fixed_binary_sequence_try_lower_with_budget(&fixed_binary::FixedBinaryBudgetArgs {
+            terms,
+            seq_term,
+            seq,
+            term_calendars,
+            calendars,
+            remaining_total_budget: *remaining_total_budget,
+        })? {
             Ok(fb) => {
                 // Deduct accepted step count so total JIT/plan expansion stays bounded.
                 *remaining_total_budget = remaining_total_budget.saturating_sub(fb.steps.len());

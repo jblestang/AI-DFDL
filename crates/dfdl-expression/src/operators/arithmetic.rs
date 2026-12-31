@@ -9,7 +9,6 @@ use super::exact_decimal::{
 use super::{f64_trunc_to_decimal_int, proc_err, value_to_f32};
 use crate::helpers::{value_to_f64, value_to_i128};
 
-
 /// Evaluates binary addition (`left + right`) following XPath 2.0 numeric promotion rules.
 ///
 /// Promotion order: `integer -> Decimal -> Float -> Double`. Integer additions use checked
@@ -116,7 +115,6 @@ pub(crate) fn eval_add(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
         )),
     }
 }
-
 
 /// Evaluates binary subtraction (`left - right`) following XPath 2.0 numeric promotion rules.
 ///
@@ -272,7 +270,6 @@ pub(crate) fn eval_sub(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
     }
 }
 
-
 /// Evaluates binary multiplication (`left * right`) following XPath 2.0 numeric promotion rules.
 ///
 /// # Arguments
@@ -394,7 +391,6 @@ pub(crate) fn eval_mul(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
     }
 }
 
-
 /// Test-only wrapper for `eval_div_with_kind` defaulting `err_kind` to `DFDLErrorKind::Parse`.
 ///
 /// # Arguments
@@ -407,7 +403,6 @@ pub(crate) fn eval_mul(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
 pub(crate) fn eval_div(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValue> {
     eval_div_with_kind(left, right, DFDLErrorKind::Parse)
 }
-
 
 /// Evaluates XPath `div` (`left div right`) with phase-aware division-by-zero error reporting.
 ///
@@ -599,7 +594,6 @@ pub(crate) fn eval_div_with_kind(
     }
 }
 
-
 /// Test-only wrapper for `eval_idiv_with_kind` defaulting `err_kind` to `DFDLErrorKind::Parse`.
 ///
 /// # Arguments
@@ -612,7 +606,6 @@ pub(crate) fn eval_div_with_kind(
 pub(crate) fn eval_idiv(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValue> {
     eval_idiv_with_kind(left, right, DFDLErrorKind::Parse)
 }
-
 
 /// Evaluates XPath truncating integer division (`left idiv right`).
 ///
@@ -759,7 +752,6 @@ pub(crate) fn eval_idiv_with_kind(
     i128_to_int_result(res, "Integer idiv overflow")
 }
 
-
 /// Test-only wrapper for `eval_mod_with_kind` defaulting `err_kind` to `DFDLErrorKind::Parse`.
 ///
 /// # Arguments
@@ -772,7 +764,6 @@ pub(crate) fn eval_idiv_with_kind(
 pub(crate) fn eval_mod(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValue> {
     eval_mod_with_kind(left, right, DFDLErrorKind::Parse)
 }
-
 
 /// Evaluates XPath remainder (`left mod right`) with phase-aware error attribution.
 ///

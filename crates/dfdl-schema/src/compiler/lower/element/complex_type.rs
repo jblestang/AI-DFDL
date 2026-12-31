@@ -290,7 +290,8 @@ impl SchemaCompiler<'_> {
                 )?;
                 // Lower the sequence using `child_parent_props` (lexical context without leaked
                 // element formatting properties) at the next nesting level.
-                let seq_id = crate::compiler::lower::groups::lower_sequence_to_ir_with_state(self, 
+                let seq_id = crate::compiler::lower::groups::lower_sequence_to_ir_with_state(
+                    self,
                     builder,
                     schema,
                     seq,
@@ -315,7 +316,8 @@ impl SchemaCompiler<'_> {
                     ));
                 }
                 // Lower all choice branches under `child_parent_props` at `depth + 1`.
-                let choice_id = crate::compiler::lower::groups::lower_choice_to_ir_with_state(self, 
+                let choice_id = crate::compiler::lower::groups::lower_choice_to_ir_with_state(
+                    self,
                     builder,
                     schema,
                     choice,
@@ -521,27 +523,31 @@ impl SchemaCompiler<'_> {
                             // Enforce hiddenGroupRef and DFDL-14-007R empty-sequence checks using
                             // the referencing element's effective properties and nillability.
                             Self::validate_complex_inline_sequence(seq, elem, is_nillable, effective_elem_props)?;
-                            let seq_id = crate::compiler::lower::groups::lower_sequence_to_ir_with_state(self, 
-                                builder,
-                                schema,
-                                seq,
-                                child_parent_props,
-                                depth.saturating_add(1),
-                                rec_state,
-                            )?;
+                            let seq_id =
+                                crate::compiler::lower::groups::lower_sequence_to_ir_with_state(
+                                    self,
+                                    builder,
+                                    schema,
+                                    seq,
+                                    child_parent_props,
+                                    depth.saturating_add(1),
+                                    rec_state,
+                                )?;
                             Ok((CompiledType::Complex(seq_id), None))
                         }
                         // Named complexType backed by a `<xs:choice>`.
                         XsdType::InlineChoice(choice) => {
                             // Lower choice alternatives under `child_parent_props` at `depth + 1`.
-                            let choice_id = crate::compiler::lower::groups::lower_choice_to_ir_with_state(self, 
-                                builder,
-                                schema,
-                                choice,
-                                child_parent_props,
-                                depth.saturating_add(1),
-                                rec_state,
-                            )?;
+                            let choice_id =
+                                crate::compiler::lower::groups::lower_choice_to_ir_with_state(
+                                    self,
+                                    builder,
+                                    schema,
+                                    choice,
+                                    child_parent_props,
+                                    depth.saturating_add(1),
+                                    rec_state,
+                                )?;
                             Ok((CompiledType::Complex(choice_id), None))
                         }
                         // Named complexType without a model group is invalid in DFDL.
@@ -551,16 +557,18 @@ impl SchemaCompiler<'_> {
                         // Fallback for non-model-group `XsdType` placeholders: lower an empty sequence
                         // with an empty `PropertyStore` so the IR still holds a valid sequence node.
                         _ => {
-                            let empty_seq = crate::compiler::lower::groups::lower_sequence_to_ir_with_state(self, 
-                                builder,
-                                schema,
-                                &XsdSequence {
-                                    members: Vec::new(),
-                                    properties: PropertyStore::new(),
-                                },
-                                child_parent_props,
-                                depth.saturating_add(1),
-                                rec_state,
+                            let empty_seq =
+                                crate::compiler::lower::groups::lower_sequence_to_ir_with_state(
+                                    self,
+                                    builder,
+                                    schema,
+                                    &XsdSequence {
+                                        members: Vec::new(),
+                                        properties: PropertyStore::new(),
+                                    },
+                                    child_parent_props,
+                                    depth.saturating_add(1),
+                                    rec_state,
                             )?;
                             Ok((CompiledType::Complex(empty_seq), None))
                         }

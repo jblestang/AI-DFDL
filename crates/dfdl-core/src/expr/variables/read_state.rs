@@ -352,4 +352,3 @@ impl VariableMap {
         self.get_variable_validated_qname(&Self::qname_from_var_str(name), is_parsing)
     }
 }
-

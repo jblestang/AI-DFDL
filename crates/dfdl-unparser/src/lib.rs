@@ -76,8 +76,8 @@ mod arena;
 pub(crate) mod binary_bounds;
 // Simple-type value serialization, numeric/text/calendar codecs, and unparse validation.
 // Engine property-evaluation and term-dispatch implementations extracted from `lib.rs`.
-mod engine;
 pub mod element;
+mod engine;
 // Framing, alignment, delimiter evaluation, padding, and fill-byte helpers.
 pub(crate) mod framing;
 // Sequence body, separator emission, and fused binary sequence execution.
@@ -101,9 +101,7 @@ use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::infoset::{InfosetArena, InfosetNodeRef, ARENA_NONE};
 use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::ByteSink;
-use dfdl_sir::semantic::{
-    SemanticSchema, SemanticTerm,
-};
+use dfdl_sir::semantic::{SemanticSchema, SemanticTerm};
 use dfdl_sir::types::Representation;
 
 pub use arena::unparse_arena;

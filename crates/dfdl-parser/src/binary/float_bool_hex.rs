@@ -902,5 +902,4 @@ impl<'a> ParserEngine<'a> {
         }
         Ok(DfdlValue::Decimal(raw_dec))
     }
-
 }

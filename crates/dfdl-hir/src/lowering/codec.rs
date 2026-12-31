@@ -3,11 +3,11 @@
 use crate::ir::{DfdlProp, ResolvedProperties};
 use alloc::boxed::Box;
 use dfdl_core::encoding::EncodingKind;
+use dfdl_core::io::ByteOrder;
 use dfdl_infoset::value::{
     effective_binary_signed, effective_virtual_point, is_binary_number_type,
 };
 use dfdl_infoset::DfdlSimpleType;
-use dfdl_core::io::ByteOrder;
 use dfdl_sir::semantic::{PhysicalCodecPlan, RuntimeValue, TermExprPlan};
 use dfdl_sir::types::{
     BinaryFloatRep, BinaryNumberRep, LengthKind, LengthUnits, Representation, TextPadKind,

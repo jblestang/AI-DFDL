@@ -739,7 +739,11 @@ impl<'a> TextNumberEvalCtx<'a> {
     /// # Normative References
     ///
     /// * [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) (`textStandardZeroRep`)
-    pub(super) fn try_match_zero_rep(&self, val_str: &str, simple_type: DfdlSimpleType) -> Option<DfdlValue> {
+    pub(super) fn try_match_zero_rep(
+        &self,
+        val_str: &str,
+        simple_type: DfdlSimpleType,
+    ) -> Option<DfdlValue> {
         let tf = self.text_fmt?;
         // `textStandardZeroRep` only applies to standard base-10 representations
         // (zoned numbers and non-base-10 radices do not consult it).
@@ -1263,4 +1267,3 @@ impl<'a> TextNumberEvalCtx<'a> {
         Ok(DfdlValue::Decimal(final_dec))
     }
 }
-

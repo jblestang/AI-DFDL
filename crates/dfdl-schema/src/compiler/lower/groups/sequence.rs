@@ -98,9 +98,15 @@ pub(in crate::compiler::lower) fn lower_sequence_to_ir_with_state(
     seq.properties.validate_property_entities()?;
     // Expand `dfdl:ref` chains on both the sequence and the schema global
     // format prior to document/global fallback extension.
-    crate::compiler::annotations::resolve_ref_formats(&mut effective_props, &schema.defined_formats)?;
+    crate::compiler::annotations::resolve_ref_formats(
+        &mut effective_props,
+        &schema.defined_formats,
+    )?;
     let mut resolved_global_format = schema.global_format.clone();
-    crate::compiler::annotations::resolve_ref_formats(&mut resolved_global_format, &schema.defined_formats)?;
+    crate::compiler::annotations::resolve_ref_formats(
+        &mut resolved_global_format,
+        &schema.defined_formats,
+    )?;
     // Determine whether this sequence resides in the root schema document
     // so included/imported documents do not inherit the root global format.
     // When either doc key is unavailable, treat the sequence as root-scoped.
@@ -112,7 +118,10 @@ pub(in crate::compiler::lower) fn lower_sequence_to_ir_with_state(
     if let Some(fmt) = schema.doc_format_for(&seq.properties, parent_props) {
         if fmt.get_property("ref").is_some() {
             let mut resolved_doc_fmt = fmt.clone();
-            crate::compiler::annotations::resolve_ref_formats(&mut resolved_doc_fmt, &schema.defined_formats)?;
+            crate::compiler::annotations::resolve_ref_formats(
+                &mut resolved_doc_fmt,
+                &schema.defined_formats,
+            )?;
             effective_props.try_extend(&resolved_doc_fmt)?;
         } else {
             effective_props.try_extend(fmt)?;
@@ -130,8 +139,8 @@ pub(in crate::compiler::lower) fn lower_sequence_to_ir_with_state(
     // Validate Daffodil layer transform properties (`dfdlx:layerTransform` /
     // legacy `dfdlx:layer`): layers must be non-empty, supported, and never
     // combined with `dfdl:separator` on the same sequence.
-    if let Some(layer) = effective_props
-        .get_property_or_alternative(PropertyKey::LayerTransform, PropertyKey::Layer)
+    if let Some(layer) =
+        effective_props.get_property_or_alternative(PropertyKey::LayerTransform, PropertyKey::Layer)
     {
         let clean_layer = layer.trim();
         // Reject blank or whitespace-only layer transform names.
@@ -152,7 +161,8 @@ pub(in crate::compiler::lower) fn lower_sequence_to_ir_with_state(
                 .get_property("dfdl:separator")
                 .is_some_and(|s| !s.is_empty())
         {
-            return Err(DFDLError::sde(dfdl_core::SdeKind::InvalidPropertyValue,
+            return Err(DFDLError::sde(
+                dfdl_core::SdeKind::InvalidPropertyValue,
                 "Schema Definition Error: A sequence with a layer cannot specify dfdl:separator",
             ));
         }
@@ -245,8 +255,7 @@ pub(in crate::compiler::lower) fn lower_sequence_to_ir_with_state(
     if resolved_props.encoding == dfdl_core::encoding::EncodingKind::Utf8
         && (seq.properties.asserts().iter().any(|a| {
             a.test_kind == dfdl_hir::types::TestKind::Pattern && a.test_expr.contains(r"\w")
-        }) || (resolved_props.discriminator_test_kind
-            == dfdl_hir::types::TestKind::Pattern
+        }) || (resolved_props.discriminator_test_kind == dfdl_hir::types::TestKind::Pattern
             && seq
                 .properties
                 .get_property("discriminator")
@@ -307,19 +316,32 @@ pub(in crate::compiler::lower) fn lower_sequence_to_ir_with_state(
     }
     // Validate sequence-kind-specific member constraints before lowering.
     if resolved_props.sequence_kind != dfdl_hir::types::SequenceKind::Unordered {
-        validate_ordered_sequence_members(seq, MemberResolveScope { schema, parent_props, resolved_global_format: &resolved_global_format }, &seq_scope, has_separator)?;
-        validate_floating_sequence_members(
+        validate_ordered_sequence_members(
             seq,
-            schema,
-            parent_props,
-            &resolved_global_format,
+            MemberResolveScope {
+                schema,
+                parent_props,
+                resolved_global_format: &resolved_global_format,
+            },
+            &seq_scope,
+            has_separator,
         )?;
+        validate_floating_sequence_members(seq, schema, parent_props, &resolved_global_format)?;
     } else {
         // Unordered sequences warn when `anyEmpty` suppression is paired
         // with a separator; pass that flag directly to the validator.
-        validate_unordered_sequence_members(seq, MemberResolveScope { schema, parent_props, resolved_global_format: &resolved_global_format }, has_separator
+        validate_unordered_sequence_members(
+            seq,
+            MemberResolveScope {
+                schema,
+                parent_props,
+                resolved_global_format: &resolved_global_format,
+            },
+            has_separator
                 && seq_scope.get_property(PropertyKey::SeparatorSuppressionPolicy)
-                    == Some("anyEmpty"), builder)?;
+                    == Some("anyEmpty"),
+            builder,
+        )?;
     }
 
     // Build lexical child context (forwarding doc_key and effective
@@ -334,7 +356,17 @@ pub(in crate::compiler::lower) fn lower_sequence_to_ir_with_state(
     // Lower each sequence member using saturating depth increments so the
     // `depth >= 128` guard cannot wrap around.
     for member in &seq.members {
-        let child_id = super::lower_term_to_ir_with_state(compiler, &mut GroupLowerCtx { builder, schema, parent_props: &child_parent_props, rec_state }, member, depth.saturating_add(1))?;
+        let child_id = super::lower_term_to_ir_with_state(
+            compiler,
+            &mut GroupLowerCtx {
+                builder,
+                schema,
+                parent_props: &child_parent_props,
+                rec_state,
+            },
+            member,
+            depth.saturating_add(1),
+        )?;
         members.push(child_id);
     }
 
@@ -569,9 +601,7 @@ fn validate_unordered_sequence_members(
             ));
         };
         // GFD.240 §14.4 forbids `dfdl:floating="yes"` inside an unordered sequence.
-        let floating_val = framing::resolve_member_inheritable_prop(elem, scope, "floating",
-            "no",
-        )?;
+        let floating_val = framing::resolve_member_inheritable_prop(elem, scope, "floating", "no")?;
         if floating_val == "yes" {
             return Err(DFDLError::sde_static(
                 dfdl_core::SdeKind::InvalidPropertyValue,
@@ -603,7 +633,6 @@ fn validate_unordered_sequence_members(
     }
     Ok(())
 }
-
 
 /// Resolves a sequence element member's effective `dfdl:occursCountKind`
 /// under DFDL §8.1 lexical scoping without inheriting an enclosing sequence's
@@ -678,10 +707,8 @@ fn validate_floating_sequence_members(
             XsdTerm::Element(elem) => {
                 // Defer unresolved `dfdl:ref` errors to `lower_element_to_ir`, which attaches
                 // element context to the canonical `UnresolvedComponent` SDE.
-                framing::resolve_member_inheritable_prop(elem, scope, "floating",
-                    "no",
-                )
-                .is_ok_and(|v| v == "yes")
+                framing::resolve_member_inheritable_prop(elem, scope, "floating", "no")
+                    .is_ok_and(|v| v == "yes")
             }
             _ => false,
         };
@@ -736,4 +763,3 @@ fn validate_floating_sequence_members(
     }
     Ok(())
 }
-

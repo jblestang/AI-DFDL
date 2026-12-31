@@ -1665,6 +1665,4 @@ impl<'a> ParserEngine<'a> {
         let _ = reader.rollback(cp);
         best_len
     }
-
 }
-

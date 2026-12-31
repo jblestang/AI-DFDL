@@ -553,4 +553,3 @@ pub fn validate_text_number_rounding_core(
     }
     Ok(())
 }
-

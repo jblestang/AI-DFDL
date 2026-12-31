@@ -3,9 +3,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::types::{
-    NodeId, SequenceKind,
-};
+use crate::types::{NodeId, SequenceKind};
 use dfdl_types::limits::MAX_COMPILE_GRAPH_DEPTH;
 
 use super::super::lowering::{SemanticSchema, SemanticTermKind};
@@ -58,7 +56,6 @@ impl WalkState<'_> {
         });
     }
 }
-
 
 /// Bundles DFS traversal state so `walk_subtree` stays at 3 parameters.
 pub(super) struct WalkCtx {
@@ -140,7 +137,16 @@ pub(super) fn walk_subtree(
                 // Valid choice branch complex element root.
             }
             // Children of a complex element are no longer root elements or choice-branch roots.
-            walk_subtree(WalkCtx { node_id: *child_id, depth: next_depth, is_root_elem: false, is_choice_branch_root: false }, visiting, state)
+            walk_subtree(
+                WalkCtx {
+                    node_id: *child_id,
+                    depth: next_depth,
+                    is_root_elem: false,
+                    is_choice_branch_root: false,
+                },
+                visiting,
+                state,
+            )
         }
         // Simple element leaf verifies its lowered physical wire codec.
         SemanticTermKind::SimpleElement {
@@ -162,7 +168,16 @@ pub(super) fn walk_subtree(
             // Traverse every member even if an earlier sibling failed so diagnostics are complete.
             for m in &seq_plan.members {
                 // Any invalid member invalidates the enclosing sequence without short-circuiting.
-                if !walk_subtree(WalkCtx { node_id: m.member_id, depth: next_depth, is_root_elem: false, is_choice_branch_root: false }, visiting, state) {
+                if !walk_subtree(
+                    WalkCtx {
+                        node_id: m.member_id,
+                        depth: next_depth,
+                        is_root_elem: false,
+                        is_choice_branch_root: false,
+                    },
+                    visiting,
+                    state,
+                ) {
                     all_ok = false;
                 }
             }
@@ -209,7 +224,16 @@ pub(super) fn walk_subtree(
                         }
                         // Branch roots start with `is_root_elem = false` and
                         // `is_choice_branch_root = true` so 1-byte JIT initiators are allowed.
-                        if !walk_subtree(WalkCtx { node_id: b.branch_id, depth: next_depth, is_root_elem: false, is_choice_branch_root: true }, visiting, state) {
+                        if !walk_subtree(
+                            WalkCtx {
+                                node_id: b.branch_id,
+                                depth: next_depth,
+                                is_root_elem: false,
+                                is_choice_branch_root: true,
+                            },
+                            visiting,
+                            state,
+                        ) {
                             all_ok = false;
                         }
                     }
@@ -237,7 +261,16 @@ pub(super) fn walk_subtree(
                     for b in &choice_plan.branches {
                         // Each direct choice branch starts as a choice-branch root (`is_choice_branch_root = true`)
                         // so validator rejects repeated arrays at the branch boundary.
-                        if !walk_subtree(WalkCtx { node_id: b.branch_id, depth: next_depth, is_root_elem: false, is_choice_branch_root: true }, visiting, state) {
+                        if !walk_subtree(
+                            WalkCtx {
+                                node_id: b.branch_id,
+                                depth: next_depth,
+                                is_root_elem: false,
+                                is_choice_branch_root: true,
+                            },
+                            visiting,
+                            state,
+                        ) {
                             all_ok = false;
                         }
                     }
@@ -255,7 +288,16 @@ pub(super) fn walk_subtree(
             };
             // Preserve `is_choice_branch_root` across group references so a choice branch wrapping
             // a group ref retains branch-root initiator/multiplicity semantics.
-            walk_subtree(WalkCtx { node_id: eff_target, depth: next_depth, is_root_elem: false, is_choice_branch_root }, visiting, state)
+            walk_subtree(
+                WalkCtx {
+                    node_id: eff_target,
+                    depth: next_depth,
+                    is_root_elem: false,
+                    is_choice_branch_root,
+                },
+                visiting,
+                state,
+            )
         }
     };
     // Remove `node_id` from the active ancestor stack so sibling DAG references remain valid.

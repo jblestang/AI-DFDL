@@ -124,7 +124,6 @@ impl VariableMap {
         }
     }
 
-
     /// Resolves `name` to an O(1) `VarSlot` index in this variable table.
     ///
     /// # Arguments
@@ -378,5 +377,4 @@ impl VariableMap {
             }
         })
     }
-
 }

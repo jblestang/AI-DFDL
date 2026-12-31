@@ -142,7 +142,6 @@ impl NameIndex {
     }
 }
 
-
 impl XsdSchema {
     /// Looks up the file-local default `<dfdl:format>` for a schema AST node.
     ///
@@ -504,5 +503,4 @@ impl XsdSchema {
             })
             .map(|(_, item)| item)
     }
-
 }

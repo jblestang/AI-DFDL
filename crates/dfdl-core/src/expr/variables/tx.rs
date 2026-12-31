@@ -174,5 +174,4 @@ impl VariableMap {
             warnings: self.warnings.clone(),
         }
     }
-
 }

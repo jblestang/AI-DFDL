@@ -27,15 +27,11 @@ use crate::ir::{CompiledSchema, CompiledTerm, CompiledType, ResolvedProperties, 
 use alloc::vec;
 use alloc::vec::Vec;
 use dfdl_core::expr::variables::VariableMap;
-use dfdl_sir::semantic::lowering::{
-    codec_matches_simple_type, DISALLOWED_CONST_LEN_EFFECTS,
-};
+use dfdl_sir::semantic::lowering::{codec_matches_simple_type, DISALLOWED_CONST_LEN_EFFECTS};
 use dfdl_sir::semantic::{
-    BitLengthBounds, ContentBoundary, DelimiterKind,
-    EffectFlags, ExprId,
-    FramingPlan, PhysicalCodecPlan, Presence, RuntimeTunables,
-    RuntimeValue, SemanticSchema,
-    SemanticTermKind, StatementFlags, TermAnalysis, TermExprPlan,
+    BitLengthBounds, ContentBoundary, DelimiterKind, EffectFlags, ExprId, FramingPlan,
+    PhysicalCodecPlan, Presence, RuntimeTunables, RuntimeValue, SemanticSchema, SemanticTermKind,
+    StatementFlags, TermAnalysis, TermExprPlan,
 };
 use dfdl_sir::types::{
     BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, DfdlProp, NodeId, OccursCountKind,
@@ -54,10 +50,7 @@ mod term_lowering;
 mod wire_bounds;
 
 pub use invariants::verify_invariants;
-use term_lowering::{
-    boolean_reps_valid_for_bits,
-    group_ref_has_cycle,
-};
+use term_lowering::{boolean_reps_valid_for_bits, group_ref_has_cycle};
 use wire_bounds::{
     compute_complex_element_bounds, compute_simple_bounds_and_constant, min_eq_max_static,
 };

@@ -316,4 +316,3 @@ pub fn find_layer(name: &str) -> Option<Arc<dyn Layer>> {
 pub fn is_known_layer(name: &str) -> bool {
     get_global_registry().is_some_and(|r| r.is_known_layer(name))
 }
-

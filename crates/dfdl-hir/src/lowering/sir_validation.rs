@@ -14,7 +14,9 @@
 use dfdl_types::error::{DFDLError, DFDLResult};
 
 use crate::ir::validation::{validate_initiated_content_child, HirValidationView};
-use crate::ir::{AlignmentKind, CompiledSchema, CompiledType, Representation, TermKind, TextNumberRep};
+use crate::ir::{
+    AlignmentKind, CompiledSchema, CompiledType, Representation, TermKind, TextNumberRep,
+};
 
 /// Validates post-lowering Semantic IR constraints (skip bounds, text alignment multiples,
 /// `textNumberRep="zoned"` float restrictions, and initiated-content representation) using the

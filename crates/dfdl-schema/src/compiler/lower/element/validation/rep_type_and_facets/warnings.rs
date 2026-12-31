@@ -1,6 +1,5 @@
 //! Element facet contradiction and property diagnostic warning emitters.
 
-
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
@@ -8,7 +7,6 @@ use dfdl_hir::ir::{CompiledType, ResolvedProperties};
 
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::XsdElement;
-
 
 /// Checks whether any `xs:enumeration` value on a string type violates length facets.
 ///
@@ -83,7 +81,6 @@ pub(crate) fn check_facets_contradict_warnings(
         }
     }
 }
-
 
 /// Emits post-resolution warnings for facet contradictions, `textOutputMinLength`,
 /// non-emptyable XSD defaults, integer `div` coercion, tunable requirements, and ignored
@@ -280,8 +277,16 @@ pub(super) fn emit_element_property_warnings(
                 compiler.require_encoding_error_policy,
                 compiler.warn_encoding_error_policy,
             ),
-            ("textBidi", compiler.require_text_bidi, compiler.warn_text_bidi),
-            ("floating", compiler.require_floating, compiler.warn_floating),
+            (
+                "textBidi",
+                compiler.require_text_bidi,
+                compiler.warn_text_bidi,
+            ),
+            (
+                "floating",
+                compiler.require_floating,
+                compiler.warn_floating,
+            ),
         ];
         // `encodingErrorPolicy` tracks explicit definition separately because `ResolvedProperties`
         // defaults its runtime behavior even when omitted in the schema.
@@ -431,8 +436,7 @@ pub(super) fn emit_element_property_warnings(
     if resolved_props.encoding == dfdl_core::encoding::EncodingKind::Utf8
         && (resolved_props.asserts.iter().any(|a| {
             a.test_kind == dfdl_hir::types::TestKind::Pattern && a.test_expr.contains(r"\w")
-        }) || (resolved_props.discriminator_test_kind
-            == dfdl_hir::types::TestKind::Pattern
+        }) || (resolved_props.discriminator_test_kind == dfdl_hir::types::TestKind::Pattern
             && resolved_props
                 .discriminator
                 .as_deref()
@@ -444,4 +448,3 @@ pub(super) fn emit_element_property_warnings(
     }
     Ok(())
 }
-

@@ -1101,7 +1101,6 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
     }
 }
 
-
 impl<S: ByteSource + ?Sized> crate::io::traits::BitCursor for BitReader<S> {
     #[inline]
     fn cursor_bit_position(&self) -> usize {
@@ -1127,4 +1126,3 @@ impl<S: ByteSource + ?Sized> crate::io::traits::BitCursor for BitReader<S> {
         }
     }
 }
-

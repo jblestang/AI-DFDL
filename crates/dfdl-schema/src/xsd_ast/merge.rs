@@ -1,6 +1,5 @@
 //! Merging included and imported [`XsdSchema`] documents with conflict detection.
 
-
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_hir::properties::PropertyStore;
 
@@ -281,4 +280,3 @@ impl XsdSchema {
         }
     }
 }
-

@@ -249,5 +249,4 @@ impl<'a> ParserEngine<'a> {
         // BCD values are inherently unsigned (`is_neg = false`).
         Self::decimal_digits_to_dfdl_value(false, norm, simple_type, virtual_point, "Parse Error: ")
     }
-
 }

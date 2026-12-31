@@ -54,7 +54,6 @@ enum MemberTypeSig {
     InlineComplex(usize),
 }
 
-
 /// Enforces W3C XML Schema 1.0 `cos-element-consistent` recursively across
 /// sequence and choice model-group members.
 ///
@@ -145,8 +144,7 @@ pub(super) fn validate_cos_element_consistent(
             // Stop with `None` if the base name is a complex type or built-in
             // not listed in `named_simple_types`.
             let st_def = schema.named_simple_types.iter().find(|st| {
-                st.name.local_name == cur_local
-                    && st.name.namespace.as_deref() == cur_ns.as_deref()
+                st.name.local_name == cur_local && st.name.namespace.as_deref() == cur_ns.as_deref()
             })?;
             match &st_def.xsd_type {
                 // Reached the primitive/built-in DFDL simple type at the root.
@@ -324,7 +322,9 @@ pub(super) fn validate_cos_element_consistent(
 /// # Normative References
 ///
 /// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/)
-pub(in crate::compiler::lower) fn validate_all_choices_cos_consistent(schema: &XsdSchema) -> DFDLResult<()> {
+pub(in crate::compiler::lower) fn validate_all_choices_cos_consistent(
+    schema: &XsdSchema,
+) -> DFDLResult<()> {
     /// Recursively scans `terms` for nested `<xs:choice>` particles and
     /// validates each encountered choice.
     fn scan_terms(schema: &XsdSchema, terms: &[XsdTerm]) -> DFDLResult<()> {
@@ -369,7 +369,6 @@ pub(in crate::compiler::lower) fn validate_all_choices_cos_consistent(schema: &X
     }
     Ok(())
 }
-
 
 /// Lowers an `<xs:choice>` AST node into a `CompiledChoice` IR term and
 /// registers it in `builder`.
@@ -447,9 +446,15 @@ pub(in crate::compiler::lower) fn lower_choice_to_ir_with_state(
     let mut effective_props = choice.properties.clone();
     // Validate DFDL `%...;` character entity syntax before resolving refs.
     choice.properties.validate_property_entities()?;
-    crate::compiler::annotations::resolve_ref_formats(&mut effective_props, &schema.defined_formats)?;
+    crate::compiler::annotations::resolve_ref_formats(
+        &mut effective_props,
+        &schema.defined_formats,
+    )?;
     let mut resolved_global_format = schema.global_format.clone();
-    crate::compiler::annotations::resolve_ref_formats(&mut resolved_global_format, &schema.defined_formats)?;
+    crate::compiler::annotations::resolve_ref_formats(
+        &mut resolved_global_format,
+        &schema.defined_formats,
+    )?;
     // Isolate included/imported schema documents from root global defaults;
     // default to root-scoped if document metadata is absent.
     let choice_doc_key = choice.properties.doc_key_or_inherited(Some(parent_props));
@@ -460,7 +465,10 @@ pub(in crate::compiler::lower) fn lower_choice_to_ir_with_state(
     if let Some(fmt) = schema.doc_format_for(&choice.properties, parent_props) {
         if fmt.get_property("ref").is_some() {
             let mut resolved_doc_fmt = fmt.clone();
-            crate::compiler::annotations::resolve_ref_formats(&mut resolved_doc_fmt, &schema.defined_formats)?;
+            crate::compiler::annotations::resolve_ref_formats(
+                &mut resolved_doc_fmt,
+                &schema.defined_formats,
+            )?;
             effective_props.try_extend(&resolved_doc_fmt)?;
         } else {
             effective_props.try_extend(fmt)?;
@@ -551,8 +559,7 @@ pub(in crate::compiler::lower) fn lower_choice_to_ir_with_state(
     let has_dispatch_key = !raw_cdk.is_empty();
     if has_dispatch_key {
         // `choiceDispatchKey` must be a runtime expression `{...}`, never a literal.
-        let Some(inner) = dfdl_core::expr::PropertySyntax::parse(raw_cdk).as_expression()
-        else {
+        let Some(inner) = dfdl_core::expr::PropertySyntax::parse(raw_cdk).as_expression() else {
             return Err(DFDLError::sde(dfdl_core::SdeKind::ExpressionSyntax,
                 &alloc::format!(
                     "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{{...}}', got '{}'",
@@ -617,10 +624,8 @@ pub(in crate::compiler::lower) fn lower_choice_to_ir_with_state(
         let key_opt = eff_option_props.get_property(PropertyKey::ChoiceBranchKey);
         // Support both standard `dfdlx:choiceBranchKeyRanges` and its
         // legacy `choiceBranchRanges` property alias.
-        let range_opt = eff_option_props.get_property_or_alternative(
-            PropertyKey::ChoiceBranchKeyRanges,
-            "choiceBranchRanges",
-        );
+        let range_opt = eff_option_props
+            .get_property_or_alternative(PropertyKey::ChoiceBranchKeyRanges, "choiceBranchRanges");
 
         // When `choiceDispatchKey` is active, every branch must declare at
         // least one `choiceBranchKey` or `choiceBranchKeyRanges`.
@@ -752,11 +757,24 @@ pub(in crate::compiler::lower) fn lower_choice_to_ir_with_state(
 
     // Lower each branch option under lexical parent scoping (choices do
     // not introduce a sequence separator, so pass `None`).
-    let child_parent_props =
-        crate::compiler::lower::helpers::lexical_child_parent_props(parent_props, &choice.properties, None)?;
+    let child_parent_props = crate::compiler::lower::helpers::lexical_child_parent_props(
+        parent_props,
+        &choice.properties,
+        None,
+    )?;
 
     for option in &choice.options {
-        let child_id = super::lower_term_to_ir_with_state(compiler, &mut GroupLowerCtx { builder, schema, parent_props: &child_parent_props, rec_state }, option, depth.saturating_add(1))?;
+        let child_id = super::lower_term_to_ir_with_state(
+            compiler,
+            &mut GroupLowerCtx {
+                builder,
+                schema,
+                parent_props: &child_parent_props,
+                rec_state,
+            },
+            option,
+            depth.saturating_add(1),
+        )?;
         branches.push(child_id);
     }
 
@@ -764,4 +782,3 @@ pub(in crate::compiler::lower) fn lower_choice_to_ir_with_state(
     let choice_term = TermKind::Choice(CompiledChoice { branches });
     builder.add_term_with_props(QName::local("choice"), choice_term, resolved_props)
 }
-

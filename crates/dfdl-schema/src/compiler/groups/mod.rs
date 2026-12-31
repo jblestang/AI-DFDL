@@ -336,8 +336,11 @@ pub(crate) fn parse_group_definition(
                     };
                     // Parse the body `<xs:sequence>` recursively until its `</xs:sequence>` tag.
                     let seq = parse_sequence_node(
-                missing_property_policy,
-                reader, &attributes, node_ctx)?;
+                        missing_property_policy,
+                        reader,
+                        &attributes,
+                        node_ctx,
+                    )?;
                     // Per DFDL §14.5, a named group's top-level sequence cannot itself be a
                     // `hiddenGroupRef`.
                     if seq.properties.get_property("hiddenGroupRef").is_some() {
@@ -357,8 +360,7 @@ pub(crate) fn parse_group_definition(
                     model_group_count = model_group_count.saturating_add(1);
                     // Parse the body `<xs:choice>` recursively until its `</xs:choice>` tag.
                     let choice = parse_choice_node(
-                missing_property_policy,
-                
+                        missing_property_policy,
                         reader,
                         &attributes,
                         xsd_prefixes,
@@ -482,8 +484,7 @@ pub(crate) fn parse_sequence_node(
             ));
         }
         // Resolve the referenced group QName strictly against live/stored bindings.
-        let g_qname =
-            resolve_ref_qname_strict(reader, Some(&seq_props), hgr, "hiddenGroupRef")?;
+        let g_qname = resolve_ref_qname_strict(reader, Some(&seq_props), hgr, "hiddenGroupRef")?;
         // Synthesize an `XsdTerm::GroupRef` flagged as a hidden group; `members.len()` is 1.
         // Later, `check_hidden_group_cycles` keys off `is_hidden_group` to start DFS.
         let mut hg_props = PropertyStore::new();
@@ -508,8 +509,7 @@ pub(crate) fn parse_sequence_node(
                     // Any explicit child element here will fail validation if `hiddenGroupRef`
                     // is also active on this sequence.
                     let elem = crate::compiler::elements::parse_element_node(
-                missing_property_policy,
-                
+                        missing_property_policy,
                         reader,
                         &name,
                         &attributes,
@@ -533,15 +533,13 @@ pub(crate) fn parse_sequence_node(
                     ));
                 } else if local == "sequence" {
                     // Recursively parse nested `<xs:sequence>` using the same schema context.
-                    let seq = parse_sequence_node(
-                missing_property_policy,
-                reader, &attributes, ctx)?;
+                    let seq =
+                        parse_sequence_node(missing_property_policy, reader, &attributes, ctx)?;
                     members.push(XsdTerm::Sequence(seq));
                 } else if local == "choice" {
                     // Recursively parse nested `<xs:choice>` branch container.
                     let choice = parse_choice_node(
-                missing_property_policy,
-                
+                        missing_property_policy,
                         reader,
                         &attributes,
                         xsd_prefixes,
@@ -551,10 +549,12 @@ pub(crate) fn parse_sequence_node(
                     members.push(XsdTerm::Choice(choice));
                 } else if local == "group" {
                     // Parse model group reference `<xs:group ref="...">` inside the sequence.
-                    let group_term =
-                        parse_group_ref_node(
-                missing_property_policy,
-                reader, &attributes, xsd_prefixes)?;
+                    let group_term = parse_group_ref_node(
+                        missing_property_policy,
+                        reader,
+                        &attributes,
+                        xsd_prefixes,
+                    )?;
                     members.push(group_term);
                 } else if super::is_xsd_element_name(&name, xsd_prefixes)
                     && matches!(
@@ -574,7 +574,10 @@ pub(crate) fn parse_sequence_node(
                 {
                     // Skip non-DFDL `<xs:appinfo>` blocks without parsing their contents.
                     if local == "appinfo"
-                        && !crate::compiler::annotations::appinfo_source_is_dfdl(&attributes, &mut seq_props)
+                        && !crate::compiler::annotations::appinfo_source_is_dfdl(
+                            &attributes,
+                            &mut seq_props,
+                        )
                     {
                         crate::compiler::annotations::skip_element_subtree(reader, local)?;
                         continue;
@@ -599,8 +602,7 @@ pub(crate) fn parse_sequence_node(
                     };
                     // Delegate `<xs:annotation>` / `<xs:appinfo>` parsing with host tag `"xs:sequence"`.
                     crate::compiler::annotations::parse_annotation_container(
-            missing_property_policy,
-            
+                        missing_property_policy,
                         reader,
                         local,
                         &mut targets,
@@ -644,18 +646,15 @@ pub(crate) fn parse_sequence_node(
             }
             // A sequence carrying `hiddenGroupRef` must not contain explicit child terms.
             if !members.is_empty() {
-                return Err(DFDLError::sde_static(dfdl_core::SdeKind::IncompatiblePropertyForType,
+                return Err(DFDLError::sde_static(
+                    dfdl_core::SdeKind::IncompatiblePropertyForType,
                     "Schema Definition Error: A sequence with hiddenGroupRef cannot have children",
                 ));
             }
             // Resolve against stored sequence namespaces since the reader has already exited
             // `<xs:annotation>`.
-            let g_qname = resolve_ref_qname_strict(
-                reader,
-                Some(&seq_props),
-                hg_trimmed,
-                "hiddenGroupRef",
-            )?;
+            let g_qname =
+                resolve_ref_qname_strict(reader, Some(&seq_props), hg_trimmed, "hiddenGroupRef")?;
             // Synthesize the hidden `GroupRef` term and record normalized property value.
             let mut hg_props = PropertyStore::new();
             hg_props.set_property("is_hidden_group", "true")?;
@@ -768,8 +767,7 @@ pub(crate) fn parse_choice_node(
     // (storing the attribute name rather than failing here preserves parser-pass diagnostics).
     for attr in attributes {
         if matches!(attr.name.local_name, "minOccurs" | "maxOccurs") {
-            choice_props.meta_mut().choice_bad_occurs =
-                Some(String::from(attr.name.local_name));
+            choice_props.meta_mut().choice_bad_occurs = Some(String::from(attr.name.local_name));
         }
     }
     // Extract DFDL short-form attributes and snapshot active namespace bindings before reading
@@ -796,8 +794,7 @@ pub(crate) fn parse_choice_node(
                 if local == "element" {
                     // Parse branch element (`is_top_level = false`).
                     let elem = crate::compiler::elements::parse_element_node(
-                missing_property_policy,
-                
+                        missing_property_policy,
                         reader,
                         &name,
                         &attributes,
@@ -822,14 +819,16 @@ pub(crate) fn parse_choice_node(
                 } else if local == "sequence" {
                     // Parse nested sequence branch inside the choice.
                     let seq = parse_sequence_node(
-                missing_property_policy,
-                reader, &attributes, node_ctx)?;
+                        missing_property_policy,
+                        reader,
+                        &attributes,
+                        node_ctx,
+                    )?;
                     options.push(XsdTerm::Sequence(seq));
                 } else if local == "choice" {
                     // Parse nested choice branch inside the choice.
                     let choice = parse_choice_node(
-                missing_property_policy,
-                
+                        missing_property_policy,
                         reader,
                         &attributes,
                         xsd_prefixes,
@@ -839,10 +838,12 @@ pub(crate) fn parse_choice_node(
                     options.push(XsdTerm::Choice(choice));
                 } else if local == "group" {
                     // Parse `<xs:group ref="...">` branch inside the choice.
-                    let group_term =
-                        parse_group_ref_node(
-                missing_property_policy,
-                reader, &attributes, xsd_prefixes)?;
+                    let group_term = parse_group_ref_node(
+                        missing_property_policy,
+                        reader,
+                        &attributes,
+                        xsd_prefixes,
+                    )?;
                     options.push(group_term);
                 } else if super::is_xsd_element_name(&name, xsd_prefixes)
                     && matches!(
@@ -862,7 +863,10 @@ pub(crate) fn parse_choice_node(
                 {
                     // Skip non-DFDL `<xs:appinfo>` blocks without parsing their contents.
                     if local == "appinfo"
-                        && !crate::compiler::annotations::appinfo_source_is_dfdl(&attributes, &mut choice_props)
+                        && !crate::compiler::annotations::appinfo_source_is_dfdl(
+                            &attributes,
+                            &mut choice_props,
+                        )
                     {
                         crate::compiler::annotations::skip_element_subtree(reader, local)?;
                         continue;
@@ -884,8 +888,7 @@ pub(crate) fn parse_choice_node(
                         owner_name: None,
                     };
                     crate::compiler::annotations::parse_annotation_container(
-            missing_property_policy,
-            
+                        missing_property_policy,
                         reader,
                         local,
                         &mut targets,
@@ -1017,7 +1020,10 @@ pub(crate) fn parse_group_ref_node(
                 {
                     // Skip non-DFDL `<xs:appinfo>` blocks.
                     if local == "appinfo"
-                        && !crate::compiler::annotations::appinfo_source_is_dfdl(&attributes, &mut group_props)
+                        && !crate::compiler::annotations::appinfo_source_is_dfdl(
+                            &attributes,
+                            &mut group_props,
+                        )
                     {
                         crate::compiler::annotations::skip_element_subtree(reader, local)?;
                         continue;
@@ -1046,8 +1052,7 @@ pub(crate) fn parse_group_ref_node(
                         element_form_default: false,
                     };
                     crate::compiler::annotations::parse_annotation_container(
-            missing_property_policy,
-            
+                        missing_property_policy,
                         reader,
                         local,
                         &mut targets,
@@ -1066,9 +1071,7 @@ pub(crate) fn parse_group_ref_node(
     Ok(XsdTerm::GroupRef(qname, group_props))
 }
 
-
 mod validation;
 pub(crate) use self::validation::{
-    check_hidden_group_cycles,
-    validate_choice_branches, validate_hidden_group_elements,
+    check_hidden_group_cycles, validate_choice_branches, validate_hidden_group_elements,
 };

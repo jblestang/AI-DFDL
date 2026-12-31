@@ -661,7 +661,6 @@ impl<'a> XmlReader<'a> {
         self.try_current_element_namespace_bindings()
             .unwrap_or_default()
     }
-
 }
 
 /// Validates that `input` is a single well-formed XML 1.0 document under `limits`.

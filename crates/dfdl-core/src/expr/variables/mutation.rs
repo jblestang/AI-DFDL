@@ -621,5 +621,4 @@ impl VariableMap {
             }
         }
     }
-
 }

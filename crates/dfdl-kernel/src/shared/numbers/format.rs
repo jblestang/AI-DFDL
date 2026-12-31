@@ -397,8 +397,7 @@ fn format_patternless_number(
                 && raw_i.bytes().all(|b| b.is_ascii_digit())
                 && raw_f.bytes().all(|b| b.is_ascii_digit())
             {
-                if let Some((ri, rf)) =
-                    round_to_increment(raw_i, raw_f, inc, rounding.mode, is_neg)
+                if let Some((ri, rf)) = round_to_increment(raw_i, raw_f, inc, rounding.mode, is_neg)
                 {
                     // Strip insignificant trailing fractional zeros produced by the increment scale.
                     let rf_trim = rf.trim_end_matches('0');
@@ -762,9 +761,10 @@ fn format_scientific_body(
         } else {
             pattern_increment(mantissa_int_pat, mantissa_frac_pat.unwrap_or(""))
         };
-        let applied_inc = if let Some((i, f)) = increment.as_deref().and_then(|inc| {
-            round_to_increment(&m_int, &m_frac, inc, rounding.mode, is_negative)
-        }) {
+        let applied_inc = if let Some((i, f)) = increment
+            .as_deref()
+            .and_then(|inc| round_to_increment(&m_int, &m_frac, inc, rounding.mode, is_negative))
+        {
             m_int = i;
             m_frac = f;
             // round_to_increment normalizes an empty integer part to "0"; when max_int == 0
@@ -999,10 +999,8 @@ fn format_scaling_p_body(
     if p_left > 0 {
         // Leading `P`: shift decimal point right by `p_left` places, then round to `digit_slots` fractional digits.
         // Example: pattern `PP00` on `0.0042` shifts right by 2 (`0.42`) and emits `"42"`.
-        let scaled = scale_decimal_str_pow10(
-            &alloc::format!("{}.{}", int_part, frac_part),
-            p_left as i32,
-        );
+        let scaled =
+            scale_decimal_str_pow10(&alloc::format!("{}.{}", int_part, frac_part), p_left as i32);
         let (mut s_int, mut s_frac) = match scaled.split_once('.') {
             Some((i, f)) => (i.to_string(), f.to_string()),
             None => (scaled, String::new()),
@@ -1107,9 +1105,10 @@ fn format_standard_decimal_body(
     } else {
         pattern_increment(int_pat, frac_pat.unwrap_or(""))
     };
-    let applied_inc = if let Some((i, f)) = increment.as_deref().and_then(|inc| {
-        round_to_increment(&int_part, &frac_part, inc, rounding.mode, is_negative)
-    }) {
+    let applied_inc = if let Some((i, f)) = increment
+        .as_deref()
+        .and_then(|inc| round_to_increment(&int_part, &frac_part, inc, rounding.mode, is_negative))
+    {
         int_part = i;
         frac_part = f;
         // Mark that increment rounding ran so `round_fraction` only runs again if `frac_part` exceeds `max_frac`.
@@ -1260,7 +1259,8 @@ pub fn format_text_number_with_compiled(
         (false, raw_trimmed)
     };
 
-    let (orig_int_part, orig_frac_part) = unsigned_str.split_once('.').unwrap_or((unsigned_str, ""));
+    let (orig_int_part, orig_frac_part) =
+        unsigned_str.split_once('.').unwrap_or((unsigned_str, ""));
     let orig_is_zero =
         orig_int_part.bytes().all(|b| b == b'0') && orig_frac_part.bytes().all(|b| b == b'0');
 

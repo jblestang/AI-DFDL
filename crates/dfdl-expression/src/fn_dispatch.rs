@@ -194,7 +194,6 @@ pub(crate) fn is_dfdlx_ns(name: &QName, ctx: &ExprContext) -> bool {
         == Some(FnNamespace::Dfdlx)
 }
 
-
 fn try_eval_fn_count(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLResult<Option<DfdlValue>> {
     // Enforce strict 1-argument arity per XPath 2.0 `fn:count($arg)`.
     if args.len() != 1 {
@@ -250,8 +249,7 @@ fn try_eval_fn_count(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLResult<
                 };
                 // Exclude `Absent` slots (optional/unpopulated placeholders).
                 evaled_branch = ctx.find_nodes_sequence(&norm)?;
-                let mut present_count =
-                    evaled_branch.iter().filter(|e| !e.is_absent()).count();
+                let mut present_count = evaled_branch.iter().filter(|e| !e.is_absent()).count();
                 // During unparsing, OVC elements may reside in `ovc_values` before materialization.
                 if present_count == 0 {
                     if let Some(m) = ctx.ovc_values {
@@ -267,7 +265,10 @@ fn try_eval_fn_count(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLResult<
     Ok(None)
 }
 
-fn try_eval_fn_exactly_one(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLResult<Option<DfdlValue>> {
+fn try_eval_fn_exactly_one(
+    args: &[ExprAst],
+    ctx: &mut ExprContext<'_>,
+) -> DFDLResult<Option<DfdlValue>> {
     // Enforce strict 1-argument arity per XPath 2.0 `fn:exactly-one($arg)`.
     if args.len() != 1 {
         return Err(DFDLError::sde_static(
@@ -301,10 +302,7 @@ fn try_eval_fn_exactly_one(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLR
                         "Schema Definition Error: fn:exactly-one sequence does not contain exactly one item (found {})",
                         matches.len()
                     );
-                    return Err(DFDLError::sde(
-                        dfdl_types::SdeKind::ExpressionSyntax,
-                        &msg,
-                    ));
+                    return Err(DFDLError::sde(dfdl_types::SdeKind::ExpressionSyntax, &msg));
                 }
                 if let Some(&elem) = matches.first() {
                     // Populated simple element: return its typed scalar value directly.
@@ -329,10 +327,8 @@ fn try_eval_fn_exactly_one(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLR
                                     }
                                     // Numeric, boolean, and calendar simple types have no empty value.
                                     _ => {
-                                        let elem_name = norm
-                                            .last_step()
-                                            .map(|s| s.raw_target())
-                                            .unwrap_or("");
+                                        let elem_name =
+                                            norm.last_step().map(|s| s.raw_target()).unwrap_or("");
                                         let msg = alloc::format!(
                                             "Expression Evaluation Error: Empty non-string element '{}' has no value",
                                             elem_name
@@ -344,9 +340,7 @@ fn try_eval_fn_exactly_one(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLR
                                     }
                                 },
                                 // Empty complex elements fall through to the NotSimpleValue error below.
-                                dfdl_sir::semantic::SemanticTermKind::ComplexElement {
-                                    ..
-                                } => {}
+                                dfdl_sir::semantic::SemanticTermKind::ComplexElement { .. } => {}
                                 // Non-element terms without simple type default to empty string.
                                 _ => return Ok(Some(DfdlValue::String(String::new()))),
                             },
@@ -356,17 +350,13 @@ fn try_eval_fn_exactly_one(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLR
                     }
                     // Nilled simple element carries no atomic value (not a complex-element error).
                     if elem.is_nil() && !elem.has_children() {
-                        let elem_name =
-                            norm.last_step().map(|s| s.raw_target()).unwrap_or("");
+                        let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
                         let msg = alloc::format!(
                             "Expression Evaluation Error: Nilled element '{}' has no value",
                             elem_name
                         );
-                        return Err(DFDLError::expr(
-                            dfdl_types::ExprKind::NodeHasNoValue,
-                            &msg,
-                        )
-                        .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue));
+                        return Err(DFDLError::expr(dfdl_types::ExprKind::NodeHasNoValue, &msg)
+                            .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue));
                     }
                     // Complex elements (or empty complex terms) cannot yield a simple atomic value.
                     let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
@@ -374,11 +364,8 @@ fn try_eval_fn_exactly_one(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLR
                         "Expression Evaluation Error: Complex element '{}' does not have a simple value",
                         elem_name
                     );
-                    return Err(DFDLError::expr(
-                        dfdl_types::ExprKind::NotSimpleValue,
-                        &msg,
-                    )
-                    .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue));
+                    return Err(DFDLError::expr(dfdl_types::ExprKind::NotSimpleValue, &msg)
+                        .with_code(dfdl_types::error::DFDLErrorCode::NotSimpleValue));
                 }
             }
         }
@@ -387,7 +374,10 @@ fn try_eval_fn_exactly_one(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLR
     Ok(None)
 }
 
-fn try_eval_fn_local_name(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLResult<Option<DfdlValue>> {
+fn try_eval_fn_local_name(
+    args: &[ExprAst],
+    ctx: &mut ExprContext<'_>,
+) -> DFDLResult<Option<DfdlValue>> {
     // Reject > 1 argument per XPath 2.0 `fn:local-name($arg?)`.
     if args.len() > 1 {
         return Err(DFDLError::sde_static(
@@ -417,8 +407,7 @@ fn try_eval_fn_local_name(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLRe
             || norm == *ctx.current_path
             || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
         // Enforce `UnqualifiedPathStepPolicy` while locating the target element.
-        let elem_opt =
-            ctx.find_node_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
+        let elem_opt = ctx.find_node_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
         let local = if let Some(elem) = elem_opt {
             // Materialized element: return its actual XML local name.
             elem.name()
@@ -449,7 +438,10 @@ fn try_eval_fn_local_name(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLRe
     Ok(None)
 }
 
-fn try_eval_fn_nilled(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLResult<Option<DfdlValue>> {
+fn try_eval_fn_nilled(
+    args: &[ExprAst],
+    ctx: &mut ExprContext<'_>,
+) -> DFDLResult<Option<DfdlValue>> {
     // XPath 2.0 F&O §2.5 requires exactly 1 argument (`fn:nilled($arg as node()?)`).
     if args.len() != 1 {
         return Err(DFDLError::sde_static(
@@ -476,8 +468,7 @@ fn try_eval_fn_nilled(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLResult
             || norm == *ctx.current_path
             || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
         // Enforce `UnqualifiedPathStepPolicy` while locating the target element.
-        let elem_opt =
-            ctx.find_node_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
+        let elem_opt = ctx.find_node_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
         if let Some(elem) = elem_opt {
             // Check both runtime `Nil` state and explicit `xsi:nil="true"` metadata.
             let is_nilled = elem.is_nil() || elem.nil_attribute() == Some(true);
@@ -506,7 +497,10 @@ fn try_eval_fn_nilled(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLResult
     Ok(None)
 }
 
-fn try_eval_fn_namespace_uri(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLResult<Option<DfdlValue>> {
+fn try_eval_fn_namespace_uri(
+    args: &[ExprAst],
+    ctx: &mut ExprContext<'_>,
+) -> DFDLResult<Option<DfdlValue>> {
     // Reject > 1 argument per XPath 2.0 `fn:namespace-uri($arg?)`.
     if args.len() > 1 {
         return Err(DFDLError::sde_static(
@@ -538,8 +532,7 @@ fn try_eval_fn_namespace_uri(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFD
             || norm == *ctx.current_path
             || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
         // Enforce `UnqualifiedPathStepPolicy` while locating the target element.
-        let elem_opt =
-            ctx.find_node_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
+        let elem_opt = ctx.find_node_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
         let ns_uri = if let Some(elem) = elem_opt {
             // Materialized element: return its namespace URI or `""` for no-namespace nodes.
             elem.name()
@@ -568,9 +561,7 @@ fn try_eval_fn_namespace_uri(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFD
                                 .as_ref()
                                 .map(|ns| alloc::string::ToString::to_string(ns.as_str())),
                             // Scan in reverse so inner `xmlns:prefix` bindings shadow outer ones.
-                            dfdl_core::expr::path::StepTarget::Prefixed {
-                                prefix, ..
-                            } => ctx
+                            dfdl_core::expr::path::StepTarget::Prefixed { prefix, .. } => ctx
                                 .in_scope_namespaces
                                 .iter()
                                 .rev()
@@ -590,7 +581,10 @@ fn try_eval_fn_namespace_uri(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFD
     Ok(None)
 }
 
-fn try_eval_fn_check_constraints(args: &[ExprAst], ctx: &mut ExprContext<'_>) -> DFDLResult<Option<DfdlValue>> {
+fn try_eval_fn_check_constraints(
+    args: &[ExprAst],
+    ctx: &mut ExprContext<'_>,
+) -> DFDLResult<Option<DfdlValue>> {
     // Reject > 1 argument per DFDL 1.0 §18.5.3 `dfdl:checkConstraints($arg?)`.
     if args.len() > 1 {
         return Err(DFDLError::sde_static(
@@ -599,9 +593,7 @@ fn try_eval_fn_check_constraints(args: &[ExprAst], ctx: &mut ExprContext<'_>) ->
         ));
     }
     // Extract path argument (if provided); scalar non-path arguments are rejected per DFDL §18.5.3.
-    let (path_arg, selected_ast): (Option<&InfosetPath>, Option<&ExprAst>) = match args
-        .first()
-    {
+    let (path_arg, selected_ast): (Option<&InfosetPath>, Option<&ExprAst>) = match args.first() {
         // 0-argument `dfdl:checkConstraints()` validates the current context node `.`.
         None => (None, None),
         Some(first) => {
@@ -664,9 +656,7 @@ fn try_eval_fn_check_constraints(args: &[ExprAst], ctx: &mut ExprContext<'_>) ->
             Ok(v) => v,
             Err(e)
                 if (ctx.is_parsing
-                    || (ctx.doc.is_some()
-                        && ctx.builder.is_none()
-                        && ctx.arena.is_none()))
+                    || (ctx.doc.is_some() && ctx.builder.is_none() && ctx.arena.is_none()))
                     && e.code == Some(dfdl_types::error::DFDLErrorCode::MissingNode) =>
             {
                 return Ok(Some(DfdlValue::Boolean(false)));
@@ -688,9 +678,9 @@ fn try_eval_fn_check_constraints(args: &[ExprAst], ctx: &mut ExprContext<'_>) ->
         // Self-reference has no materialized value yet; mark retryable for unparsing.
         let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
         let msg = alloc::format!(
-                "Expression Evaluation Error: Self referencing element '{}' does not have a value",
-                elem_name
-            );
+            "Expression Evaluation Error: Self referencing element '{}' does not have a value",
+            elem_name
+        );
         return Err(DFDLError::expr(dfdl_types::ExprKind::General, &msg)
             .with_code(dfdl_types::error::DFDLErrorCode::NodeHasNoValue)
             .into_suspension_retryable());
@@ -960,4 +950,3 @@ pub(crate) fn eval_expr_fn_call<'a>(
     // Dispatch pre-evaluated arguments to built-in namespace evaluators or active UDFs.
     eval_fn_call_with_resolved(name, ns, resolved_uri, active_registry, &evaled_args, ctx)
 }
-

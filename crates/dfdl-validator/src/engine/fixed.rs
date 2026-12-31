@@ -116,7 +116,16 @@ pub(super) fn exec_ops(
             }
             ValidatorOp::CheckScalar(sc) => {
                 // Decode, optionally retain, and constraint-check a single scalar field.
-                let end = exec_scalar(sc, &ScalarExecCtx { config, input, total_bits, base_bit_offset }, rt)?;
+                let end = exec_scalar(
+                    sc,
+                    &ScalarExecCtx {
+                        config,
+                        input,
+                        total_bits,
+                        base_bit_offset,
+                    },
+                    rt,
+                )?;
                 // Update high-water mark using the scalar's exclusive end bit offset.
                 *consumed_bits = (*consumed_bits).max(end);
             }
@@ -149,7 +158,16 @@ pub(super) fn exec_ops(
                 for idx in 0..*count {
                     // Advance occurrence origin by `idx * elem_bit_stride` bits.
                     let elem_base = arr_start.saturating_add(idx.saturating_mul(*elem_bit_stride));
-                    let end = exec_scalar(elem_op, &ScalarExecCtx { config, input, total_bits, base_bit_offset: elem_base }, rt)?;
+                    let end = exec_scalar(
+                        elem_op,
+                        &ScalarExecCtx {
+                            config,
+                            input,
+                            total_bits,
+                            base_bit_offset: elem_base,
+                        },
+                        rt,
+                    )?;
                     // Record element end bit so partial failure or non-strided tail is visible.
                     *consumed_bits = (*consumed_bits).max(end);
                 }
@@ -278,4 +296,3 @@ pub(super) fn exec_ops(
     }
     Ok(())
 }
-

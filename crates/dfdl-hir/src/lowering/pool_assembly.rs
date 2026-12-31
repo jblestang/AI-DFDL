@@ -14,13 +14,13 @@ use dfdl_sir::semantic::lowering::{
     expr_ast_references_variable, expr_ast_uses_length_fn, intern_u16_pool,
 };
 use dfdl_sir::semantic::{
-    BinaryFormatPlan, BinaryFormatPlanId, CalendarPlan,
-    CompiledExprEntry, CompiledStaticDelimiter, DelimiterKind,
-    DynamicPropMask, EffectFlags, EncodingId, EscapeSchemeId, ExtendedFramingId,
-    ExtendedFramingPlan, NamespaceEnvId, NilPlan, NilPlanId, PropertyIntrospectionId, PropertyIntrospectionPlan,
-    Requirement, RuntimeTunables, SchemaCapabilities, SemanticSchema,
-    SemanticSchemaParts, SemanticTerm, SemanticTermKind, StatementFlags,
-    StatementPlan, StatementPlanId, StaticDelimId, SuspensionPlan, SuspensionPlanId, TermExprPlan, TermExprPlanId, TextFormatPlan, TextFormatPlanId,
+    BinaryFormatPlan, BinaryFormatPlanId, CalendarPlan, CompiledExprEntry, CompiledStaticDelimiter,
+    DelimiterKind, DynamicPropMask, EffectFlags, EncodingId, EscapeSchemeId, ExtendedFramingId,
+    ExtendedFramingPlan, NamespaceEnvId, NilPlan, NilPlanId, PropertyIntrospectionId,
+    PropertyIntrospectionPlan, Requirement, RuntimeTunables, SchemaCapabilities, SemanticSchema,
+    SemanticSchemaParts, SemanticTerm, SemanticTermKind, StatementFlags, StatementPlan,
+    StatementPlanId, StaticDelimId, SuspensionPlan, SuspensionPlanId, TermExprPlan, TermExprPlanId,
+    TextFormatPlan, TextFormatPlanId,
 };
 use dfdl_sir::types::NodeId;
 use dfdl_types::error::{DFDLError, DFDLResult};
@@ -589,12 +589,22 @@ pub(super) fn assemble_semantic_schema(input: PoolAssemblyInput<'_>) -> DFDLResu
             if is_parse_only_origin(entry.origin) {
                 return false;
             }
+            let match_self = entry.origin != dfdl_sir::semantic::ExprOrigin::OutputValueCalc
+                && semantic_terms
+                    .get(entry.owner.0 as usize)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|t| {
+                        t.analysis
+                            .local_effects
+                            .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
+                    });
             !entry.parsed
                 || entry.deps.uses_dynamic_property_fn
                 || entry.ast.as_ref().is_some_and(|ast| {
-                    dfdl_sir::semantic::lowering::expr_ast_may_read_any_local_name(
+                    dfdl_sir::semantic::lowering::expr_ast_may_read_any_local_name_or_self(
                         ast,
                         &ovc_local_names,
+                        match_self,
                     )
                 })
         });
@@ -649,7 +659,6 @@ pub(super) fn assemble_semantic_schema(input: PoolAssemblyInput<'_>) -> DFDLResu
         calendars: &calendars,
     });
 
-
     // capability bits by construction.
     let schema = SemanticSchema::from_parts(SemanticSchemaParts {
         // Schema entry-point element ID.
@@ -700,7 +709,6 @@ pub(super) fn assemble_semantic_schema(input: PoolAssemblyInput<'_>) -> DFDLResu
         term_deferred_sdes,
     });
     Ok(schema)
-
 }
 
 /// Precompiles every static `(StaticDelimId, EncodingId)` pair used across all terms once (`P1`).
@@ -748,7 +756,6 @@ fn precompile_encoded_delims(
         }
     }
 
-
     encoded_delims
 }
 
@@ -766,14 +773,11 @@ fn precompile_unparse_delims(
     // Lot S3: Pre-encode static unparse delimiter bytes for static byte-aligned encodings.
     let mut encoded_unparse_delim_keys: Vec<dfdl_sir::semantic::EncodedUnparseDelimKey> =
         Vec::new();
-    for term_opt in semantic_terms
-        .iter()
-        .take(if enable_static_preencoding {
-            semantic_terms.len()
-        } else {
-            0
-        })
-    {
+    for term_opt in semantic_terms.iter().take(if enable_static_preencoding {
+        semantic_terms.len()
+    } else {
+        0
+    }) {
         let Some(st) = term_opt.as_ref() else {
             continue;
         };
@@ -882,7 +886,6 @@ fn precompile_unparse_delims(
         }
     }
 
-
     encoded_unparse_delims
 }
 
@@ -965,8 +968,6 @@ fn lift_empty_stmt_seq_and_text_defaults(
             };
         }
     }
-
-
 }
 
 /// Computes deduplicated reachable non-hidden element `QName`s for every `Sequence`, `Choice`,
@@ -1036,5 +1037,3 @@ fn compute_term_reachable_qnames(
     }
     table
 }
-
-

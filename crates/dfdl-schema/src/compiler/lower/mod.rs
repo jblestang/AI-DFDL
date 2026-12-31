@@ -92,20 +92,20 @@ use dfdl_hir::ir::CompiledSchema;
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::XsdSchema;
 
+/// Post-lowering diagnostics, unordered-sequence IVC checks, and unused-component warnings.
+mod diagnostics;
 /// Element declaration, simple-type, and complex-type IR lowering.
 pub(crate) mod element;
 /// Sequence, choice, and named model group IR lowering.
 pub(crate) mod groups;
 /// Shared property resolution and default-value parsing helpers.
 pub(crate) mod helpers;
-/// Post-lowering diagnostics, unordered-sequence IVC checks, and unused-component warnings.
-mod diagnostics;
 /// Root element selection and `unqualifiedPathStepPolicy` resolution.
 mod root_select;
-/// Variable registration and fixed-point `defaultValue` evaluation.
-mod variables;
 /// Pre-lowering AST validations for enumerations, choices, and expressions.
 pub(crate) mod validation;
+/// Variable registration and fixed-point `defaultValue` evaluation.
+mod variables;
 
 /// Crate-internal helper to parse a DFDL `defaultValue` / `fixed` literal or constant expression.
 #[cfg(test)]
@@ -182,7 +182,11 @@ impl SchemaCompiler<'_> {
         // On failure, surface any non-suppressed warnings captured prior to the abort.
         if let Err(err) = res {
             // Merge AST-phase and IR-builder warnings, filtering suppressed, duplicate, and error-embedded entries.
-            let combined = schema.warnings.iter().chain(builder.warnings.iter()).cloned();
+            let combined = schema
+                .warnings
+                .iter()
+                .chain(builder.warnings.iter())
+                .cloned();
             for w in self.filter_error_warnings(combined, &err) {
                 if !out_warnings.contains(&w) {
                     out_warnings.push(w);
@@ -244,9 +248,7 @@ impl SchemaCompiler<'_> {
         // Verify simple-type restriction enumerations remain subsets of base restrictions.
         validation::validate_simple_type_enumeration_subsets(schema)?;
         // Verify polymorphic model-group expressions (e.g. choiceDispatchKey / occursCount).
-        validation::validate_polymorphic_group_expressions(
-            self.source_name.as_deref(),
-            schema)?;
+        validation::validate_polymorphic_group_expressions(self.source_name.as_deref(), schema)?;
         // Verify choice branch particle consistency (COS-equivalent structural rules).
         groups::validate_all_choices_cos_consistent(schema)?;
 
@@ -312,9 +314,11 @@ impl SchemaCompiler<'_> {
             // without mutating `schema.defined_formats`.
             let mut probe = fmt.clone();
             let mut visited = alloc::vec![idx];
-            if let Err(err) =
-                crate::compiler::annotations::resolve_ref_formats_bounded(&mut probe, &schema.defined_formats, &mut visited)
-            {
+            if let Err(err) = crate::compiler::annotations::resolve_ref_formats_bounded(
+                &mut probe,
+                &schema.defined_formats,
+                &mut visited,
+            ) {
                 // When an explicit root is requested, only fail immediately on circular
                 // defineFormat chains or when compiling the whole schema (no target_root),
                 // deferring missing-ref errors in unused format definitions.
@@ -342,7 +346,10 @@ impl SchemaCompiler<'_> {
             doc_fmt.validate_property_entities()?;
             if doc_fmt.get_property("ref").is_some() {
                 let mut probe = doc_fmt.clone();
-                if let Err(err) = crate::compiler::annotations::resolve_ref_formats(&mut probe, &schema.defined_formats) {
+                if let Err(err) = crate::compiler::annotations::resolve_ref_formats(
+                    &mut probe,
+                    &schema.defined_formats,
+                ) {
                     if target_root.is_none()
                         || err.code == Some(dfdl_core::DFDLErrorCode::CircularDefineFormat)
                     {
@@ -408,7 +415,10 @@ impl SchemaCompiler<'_> {
         // Phase 6: Resolve `dfdl:format` `ref` chains on `global_format` and recursively
         // lower the root element tree into IR terms at nesting depth 0.
         let mut resolved_schema_global_format = schema.global_format.clone();
-        crate::compiler::annotations::resolve_ref_formats(&mut resolved_schema_global_format, &schema.defined_formats)?;
+        crate::compiler::annotations::resolve_ref_formats(
+            &mut resolved_schema_global_format,
+            &schema.defined_formats,
+        )?;
         // Root element has no enclosing parent properties; start with an empty store and depth 0.
         let empty_parent_props = dfdl_hir::properties::PropertyStore::new();
         let mut rec_state = LowerRecursionState::default();
@@ -463,7 +473,9 @@ impl SchemaCompiler<'_> {
         // warnings for unused definitions not reachable from `root_elem`.
         if target_root.is_some() {
             let reachable = diagnostics::collect_reachable_def_names(schema, root_elem);
-            diagnostics::collect_unused_component_expr_warnings(schema, root_elem, &reachable, builder);
+            diagnostics::collect_unused_component_expr_warnings(
+                schema, root_elem, &reachable, builder,
+            );
         }
 
         // Snapshot accumulated warnings before `core::mem::take(builder).build()` consumes
@@ -478,7 +490,6 @@ impl SchemaCompiler<'_> {
             }
         }
     }
-
 
     /// Forwards appinfo warning collection to `diagnostics::collect_appinfo_warnings`.
     pub(crate) fn collect_appinfo_warnings(

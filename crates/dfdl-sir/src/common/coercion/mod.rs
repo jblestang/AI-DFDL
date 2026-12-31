@@ -281,7 +281,10 @@ pub(super) fn check_positive_integer_facet(
 /// # Normative References
 ///
 /// - [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059) — Type Compatibility
-pub(super) fn signedness_mismatch_err(raw_for_err: &dyn core::fmt::Display, st: &DfdlSimpleType) -> DFDLError {
+pub(super) fn signedness_mismatch_err(
+    raw_for_err: &dyn core::fmt::Display,
+    st: &DfdlSimpleType,
+) -> DFDLError {
     out_of_range_parse(&alloc::format!(
         "Parsed value {} out of range for {}: must match in signedness (xs:unsignedLong or xs:long or a subtype of those)",
         raw_for_err,
@@ -306,7 +309,10 @@ pub(super) fn signedness_mismatch_err(raw_for_err: &dyn core::fmt::Display, st: 
 /// # Normative References
 ///
 /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
-pub(super) fn range_parse_err(raw_for_err: &dyn core::fmt::Display, st: &DfdlSimpleType) -> DFDLError {
+pub(super) fn range_parse_err(
+    raw_for_err: &dyn core::fmt::Display,
+    st: &DfdlSimpleType,
+) -> DFDLError {
     out_of_range_parse(&alloc::format!(
         "Parsed value {} out of range for {}",
         raw_for_err,
@@ -332,7 +338,10 @@ pub(super) fn range_parse_err(raw_for_err: &dyn core::fmt::Display, st: &DfdlSim
 /// # Normative References
 ///
 /// - [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059) — Type Compatibility
-pub(super) fn cannot_convert_err(raw_for_err: &dyn core::fmt::Display, st: &DfdlSimpleType) -> DFDLError {
+pub(super) fn cannot_convert_err(
+    raw_for_err: &dyn core::fmt::Display,
+    st: &DfdlSimpleType,
+) -> DFDLError {
     DFDLError::parse(
         dfdl_types::ParseKind::ConversionFailed,
         &alloc::format!(
@@ -342,7 +351,6 @@ pub(super) fn cannot_convert_err(raw_for_err: &dyn core::fmt::Display, st: &Dfdl
         ),
     )
 }
-
 
 /// Resolves the effective DFDL representation used when parsing or unparsing nil
 /// values on a simple element (`dfdl:representation`).

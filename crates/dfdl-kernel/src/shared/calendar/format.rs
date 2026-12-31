@@ -338,7 +338,12 @@ struct CalendarRenderCtx<'a> {
 }
 
 /// Renders date/week/era LDML tokens (`y`, `Y`, `u`, `G`, `D`, `M`, `L`, `d`, `e`, `c`, `E`, `F`, `w`, `W`, `Q`, `q`, `g`).
-fn render_date_token(ch: char, count: usize, ctx: &CalendarRenderCtx<'_>, out: &mut String) -> bool {
+fn render_date_token(
+    ch: char,
+    count: usize,
+    ctx: &CalendarRenderCtx<'_>,
+    out: &mut String,
+) -> bool {
     use core::fmt::Write;
     match ch {
         'y' => {
@@ -405,7 +410,9 @@ fn render_date_token(ch: char, count: usize, ctx: &CalendarRenderCtx<'_>, out: &
             }
         }
         'e' | 'c' if count <= 2 => {
-            let dow_iso = ymd_to_days(ctx.y, ctx.m, ctx.d).rem_euclid(7).saturating_add(1);
+            let dow_iso = ymd_to_days(ctx.y, ctx.m, ctx.d)
+                .rem_euclid(7)
+                .saturating_add(1);
             let local_dow = dow_iso
                 .saturating_sub(ctx.fdow_iso)
                 .rem_euclid(7)
@@ -449,7 +456,9 @@ fn render_date_token(ch: char, count: usize, ctx: &CalendarRenderCtx<'_>, out: &
             let wk = if days < w1_start {
                 0
             } else {
-                days.saturating_sub(w1_start).div_euclid(7).saturating_add(1)
+                days.saturating_sub(w1_start)
+                    .div_euclid(7)
+                    .saturating_add(1)
             };
             let _ = write!(out, "{:0width$}", wk, width = count);
         }
@@ -497,7 +506,12 @@ fn write_year_digits(display_y: i64, count: usize, out: &mut String) {
 }
 
 /// Renders time-of-day LDML tokens (`H`, `k`, `K`, `h`, `m`, `s`, `A`, `S`, `a`).
-fn render_time_token(ch: char, count: usize, ctx: &CalendarRenderCtx<'_>, out: &mut String) -> bool {
+fn render_time_token(
+    ch: char,
+    count: usize,
+    ctx: &CalendarRenderCtx<'_>,
+    out: &mut String,
+) -> bool {
     use core::fmt::Write;
     match ch {
         'H' => {

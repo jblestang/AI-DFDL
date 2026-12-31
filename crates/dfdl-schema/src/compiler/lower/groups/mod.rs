@@ -73,8 +73,8 @@ mod choice;
 mod framing;
 mod sequence;
 
-pub(in crate::compiler::lower) use self::choice::validate_all_choices_cos_consistent;
 pub(in crate::compiler::lower) use self::choice::lower_choice_to_ir_with_state;
+pub(in crate::compiler::lower) use self::choice::validate_all_choices_cos_consistent;
 pub(in crate::compiler::lower) use self::sequence::lower_sequence_to_ir_with_state;
 
 /// Bundles mutable lowering state for recursive term dispatch, avoiding 7-parameter signatures.
@@ -150,7 +150,6 @@ pub(super) fn apply_structural_parent_props(
     }
     Ok(())
 }
-
 
 /// Dispatches lowering of an arbitrary `XsdTerm` (`Element`, `Sequence`,
 /// `Choice`, or `GroupRef`) into `builder`.
@@ -235,7 +234,8 @@ pub(super) fn lower_term_to_ir_with_state(
             depth,
             rec_state,
         ),
-        XsdTerm::Sequence(seq) => sequence::lower_sequence_to_ir_with_state(compiler, 
+        XsdTerm::Sequence(seq) => sequence::lower_sequence_to_ir_with_state(
+            compiler,
             builder,
             schema,
             seq,
@@ -243,7 +243,8 @@ pub(super) fn lower_term_to_ir_with_state(
             depth,
             rec_state,
         ),
-        XsdTerm::Choice(choice) => choice::lower_choice_to_ir_with_state(compiler, 
+        XsdTerm::Choice(choice) => choice::lower_choice_to_ir_with_state(
+            compiler,
             builder,
             schema,
             choice,
@@ -298,10 +299,19 @@ pub(super) fn lower_term_to_ir_with_state(
                     qname.namespace.as_ref().map(|ns| String::from(ns.as_str())),
                     qname.local_name.clone(),
                 )];
-                crate::compiler::groups::check_hidden_group_cycles(&group_entry.1.members, schema, &mut visiting)?;
+                crate::compiler::groups::check_hidden_group_cycles(
+                    &group_entry.1.members,
+                    schema,
+                    &mut visiting,
+                )?;
                 // Verify hidden-group elements obey DFDL §14.5 restrictions
                 // (e.g. default/outputValueCalc requirements).
-                crate::compiler::groups::validate_hidden_group_elements(&group_entry.1.members, schema, false, 0)?;
+                crate::compiler::groups::validate_hidden_group_elements(
+                    &group_entry.1.members,
+                    schema,
+                    false,
+                    0,
+                )?;
             }
             if let Some((_, group_seq)) = schema
                 .named_groups
@@ -345,12 +355,21 @@ pub(super) fn lower_term_to_ir_with_state(
                 // the group reference, the group's sequence wrapper, and
                 // any unwrapped inner choice before checking overlaps.
                 let mut resolved_ref_props = group_props.clone();
-                crate::compiler::annotations::resolve_ref_formats(&mut resolved_ref_props, &schema.defined_formats)?;
+                crate::compiler::annotations::resolve_ref_formats(
+                    &mut resolved_ref_props,
+                    &schema.defined_formats,
+                )?;
                 let mut resolved_seq_props = group_seq.properties.clone();
-                crate::compiler::annotations::resolve_ref_formats(&mut resolved_seq_props, &schema.defined_formats)?;
+                crate::compiler::annotations::resolve_ref_formats(
+                    &mut resolved_seq_props,
+                    &schema.defined_formats,
+                )?;
                 let resolved_choice_props_opt = if let Some(inner_choice) = inner_choice_opt {
                     let mut cp = inner_choice.properties.clone();
-                    crate::compiler::annotations::resolve_ref_formats(&mut cp, &schema.defined_formats)?;
+                    crate::compiler::annotations::resolve_ref_formats(
+                        &mut cp,
+                        &schema.defined_formats,
+                    )?;
                     Some(cp)
                 } else {
                     None
@@ -399,41 +418,38 @@ pub(super) fn lower_term_to_ir_with_state(
                 // properties while preserving the definition's `doc_key`
                 // and `target_ns` and applying both definition and caller
                 // document-level `<dfdl:format>` defaults.
-                let combine_resolved_stores =
-                    |base: &mut PropertyStore, ref_props: &PropertyStore| -> DFDLResult<()> {
-                        // Preserve the definition's origin metadata so its
-                        // document-level `<dfdl:format>` remains selectable.
-                        let saved_doc_key = base.meta().doc_key.clone();
-                        let saved_tns = base.meta().target_ns.clone();
-                        base.remove_property("ref");
-                        let mut ref_clean = ref_props.clone();
-                        // Strip `ref` and caller origin metadata before
-                        // overlaying reference properties onto `base`.
-                        ref_clean.remove_property("ref");
-                        ref_clean.meta_mut().doc_key = None;
-                        ref_clean.meta_mut().target_ns = None;
-                        base.try_override_with(&ref_clean)?;
-                        base.add_namespaces(ref_props.in_scope_namespaces())?;
-                        if let Some(dk) = saved_doc_key {
-                            base.meta_mut().doc_key = Some(dk);
-                        }
-                        if let Some(tns) = saved_tns {
-                            base.meta_mut().target_ns = Some(tns);
-                        }
-                        // Apply definition document defaults first, then
-                        // caller document defaults as fallback (`try_extend`).
-                        if let Some(def_doc_fmt) =
-                            schema.doc_format_for(base, &PropertyStore::new())
-                        {
-                            base.try_extend(def_doc_fmt)?;
-                        }
-                        if let Some(caller_doc_fmt) =
-                            schema.doc_format_for(group_props, parent_props)
-                        {
-                            base.try_extend(caller_doc_fmt)?;
-                        }
-                        Ok(())
-                    };
+                let combine_resolved_stores = |base: &mut PropertyStore,
+                                               ref_props: &PropertyStore|
+                 -> DFDLResult<()> {
+                    // Preserve the definition's origin metadata so its
+                    // document-level `<dfdl:format>` remains selectable.
+                    let saved_doc_key = base.meta().doc_key.clone();
+                    let saved_tns = base.meta().target_ns.clone();
+                    base.remove_property("ref");
+                    let mut ref_clean = ref_props.clone();
+                    // Strip `ref` and caller origin metadata before
+                    // overlaying reference properties onto `base`.
+                    ref_clean.remove_property("ref");
+                    ref_clean.meta_mut().doc_key = None;
+                    ref_clean.meta_mut().target_ns = None;
+                    base.try_override_with(&ref_clean)?;
+                    base.add_namespaces(ref_props.in_scope_namespaces())?;
+                    if let Some(dk) = saved_doc_key {
+                        base.meta_mut().doc_key = Some(dk);
+                    }
+                    if let Some(tns) = saved_tns {
+                        base.meta_mut().target_ns = Some(tns);
+                    }
+                    // Apply definition document defaults first, then
+                    // caller document defaults as fallback (`try_extend`).
+                    if let Some(def_doc_fmt) = schema.doc_format_for(base, &PropertyStore::new()) {
+                        base.try_extend(def_doc_fmt)?;
+                    }
+                    if let Some(caller_doc_fmt) = schema.doc_format_for(group_props, parent_props) {
+                        base.try_extend(caller_doc_fmt)?;
+                    }
+                    Ok(())
+                };
 
                 // Lower unwrapped choice group with active-group cycle guard.
                 // Defer error propagation until after `active_groups.pop()`
@@ -445,12 +461,10 @@ pub(super) fn lower_term_to_ir_with_state(
                     // Inherit any properties placed on the wrapper `<xs:group>`
                     // sequence container before overlaying ref properties.
                     combined_choice.properties.try_extend(&resolved_seq_props)?;
-                    combine_resolved_stores(
-                        &mut combined_choice.properties,
-                        &resolved_ref_props,
-                    )?;
+                    combine_resolved_stores(&mut combined_choice.properties, &resolved_ref_props)?;
                     rec_state.active_groups.push(group_key);
-                    let res = choice::lower_choice_to_ir_with_state(compiler, 
+                    let res = choice::lower_choice_to_ir_with_state(
+                        compiler,
                         builder,
                         schema,
                         &combined_choice,
@@ -467,7 +481,8 @@ pub(super) fn lower_term_to_ir_with_state(
                 combined_seq.properties = resolved_seq_props;
                 combine_resolved_stores(&mut combined_seq.properties, &resolved_ref_props)?;
                 rec_state.active_groups.push(group_key);
-                let res = sequence::lower_sequence_to_ir_with_state(compiler, 
+                let res = sequence::lower_sequence_to_ir_with_state(
+                    compiler,
                     builder,
                     schema,
                     &combined_seq,
@@ -491,4 +506,3 @@ pub(super) fn lower_term_to_ir_with_state(
         }
     }
 }
-

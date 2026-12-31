@@ -363,4 +363,3 @@ pub(super) fn build_path(pair: pest::iterators::Pair<Rule>, depth: usize) -> DFD
     let path = parse_path_from_pair_at(pair, depth)?;
     Ok(ExprAst::Path(path))
 }
-

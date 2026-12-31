@@ -774,4 +774,3 @@ impl fmt::Display for InfosetPath {
         }
     }
 }
-

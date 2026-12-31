@@ -1,9 +1,7 @@
 //! Typed XSD/DFDL literal token parsing and lexical canonicalization helpers.
 
-
 use dfdl_infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_types::error::{DFDLError, DFDLResult};
-
 
 use super::ivc::coerce_and_validate_ivc_value_with_positive;
 use super::out_of_range_parse;
@@ -322,4 +320,3 @@ pub fn parse_typed_literal_token_with_positive(
         .filter(|v| !matches!(v, DfdlValue::String(_))),
     }
 }
-

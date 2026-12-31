@@ -492,4 +492,3 @@ pub fn encode_packed_decimal(value: i64) -> Vec<u8> {
     let digits_str = alloc::format!("{}", value.unsigned_abs());
     encode_packed_decimal_with_signs(&digits_str, is_neg, None, true).unwrap_or_default()
 }
-

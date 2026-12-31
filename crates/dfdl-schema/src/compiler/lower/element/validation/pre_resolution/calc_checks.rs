@@ -215,9 +215,7 @@ pub(super) fn validate_pre_resolution_calcs_and_occurs_expr(
                             Some(ExprResultHint::Double)
                         }
                         // Boolean literals evaluate to `xs:boolean`.
-                        ExprAst::Literal(DfdlValue::Boolean(_)) => {
-                            Some(ExprResultHint::Boolean)
-                        }
+                        ExprAst::Literal(DfdlValue::Boolean(_)) => Some(ExprResultHint::Boolean),
                         // Comparison (`=`, `!=`, `<`, `<=`, `>`, `>=`) and logical (`and`, `or`) operators yield `xs:boolean`.
                         ExprAst::Binary {
                             op:

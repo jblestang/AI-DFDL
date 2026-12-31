@@ -12,9 +12,9 @@ use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{SemanticSchema, SemanticTerm};
 #[cfg(any(test, feature = "test-helpers"))]
 use super::SemanticTermKind;
+use super::{SemanticSchema, SemanticTerm};
 #[cfg(any(test, feature = "test-helpers"))]
 use crate::types::{NodeId, SequenceKind};
 use dfdl_infoset::DfdlSimpleType;

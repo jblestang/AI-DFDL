@@ -190,7 +190,6 @@ struct NilDecodedMatchOpts {
     sub_byte_malformed: bool,
 }
 
-
 mod binary;
 mod text;
 
@@ -529,4 +528,3 @@ impl<'a> ParserEngine<'a> {
         Ok(false)
     }
 }
-

@@ -643,8 +643,7 @@ fn test_arena_source_and_sink_helpers_parity() {
     )))
     .unwrap();
     root.try_add_child(InfosetNode::Element(
-        InfosetElement::simple(QName::local("n"), ElementState::Nil)
-            .with_nil_attribute(Some(true)),
+        InfosetElement::simple(QName::local("n"), ElementState::Nil).with_nil_attribute(Some(true)),
     ))
     .unwrap();
     root.try_add_child(InfosetNode::Element(InfosetElement::simple(

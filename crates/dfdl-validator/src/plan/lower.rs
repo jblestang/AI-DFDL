@@ -34,8 +34,8 @@ use dfdl_core::io::traits::BitOrder;
 use dfdl_core::kernel::state::ValueSlotId;
 use dfdl_sir::semantic::{
     BackendProfile, CapabilityDiagnostic, CapabilityReport, CapabilityStatus, ChoiceParseDispatch,
-    ContentBoundary, ExprOrigin, FramingPlan, PhysicalCodecPlan, SemanticSchema,
-    SemanticTermKind, UnsupportedReason,
+    ContentBoundary, ExprOrigin, FramingPlan, PhysicalCodecPlan, SemanticSchema, SemanticTermKind,
+    UnsupportedReason,
 };
 use dfdl_sir::types::{AlignmentKind, NodeId, OccursCountKind};
 
@@ -131,7 +131,10 @@ pub(crate) fn collect_live_dispatch_slots(schema: &SemanticSchema) -> BTreeMap<u
 /// Computes `(min_bits, exact_bits)` recursively across `ops`, descending into nested
 /// `TaggedChoice` branch op lists so variable-length inner choices never yield a false
 /// `exact_wire_bits = Some(...)` (`AUD-F12`).
-pub(crate) fn compute_wire_bounds(ops: &[ValidatorOp], exit_cursor: usize) -> (usize, Option<usize>) {
+pub(crate) fn compute_wire_bounds(
+    ops: &[ValidatorOp],
+    exit_cursor: usize,
+) -> (usize, Option<usize>) {
     let mut min_bits = exit_cursor;
     let mut has_choice = false;
     let mut all_equal = true;
@@ -782,4 +785,3 @@ pub(crate) fn lower_term(
         }
     }
 }
-

@@ -131,7 +131,6 @@ pub(super) struct ReplaySegmentCtx<'a> {
     pub(super) seg0: &'a suspensions::DeferredSegment,
 }
 
-
 /// Intermediate descriptor computed by `UnparserEngine::prepare_tail_capture` before
 /// recording either an ordered or unordered sequence tail.
 ///
@@ -725,5 +724,4 @@ impl<'a> UnparserEngine<'a> {
                     .is_some_and(|(_, bits, ..)| *bits != seg.assumed_ovc_bits)
             })
     }
-
 }

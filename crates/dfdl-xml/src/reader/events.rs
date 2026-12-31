@@ -225,7 +225,7 @@ impl<'a> XmlReader<'a> {
     ///   mismatched end-tag QNames, invalid/unterminated entity references, undeclared prefixes
     ///   (under strict namespaces), duplicate attributes, or oversized tag/attribute names.
     /// - [`XmlErrorKind::LimitExceeded`] if nesting depth or attribute count exceeds
-    ///   [`XmlReaderLimits`], or on vector allocation failure.
+    ///   [`XmlReaderLimits`](crate::limits::XmlReaderLimits), or on vector allocation failure.
     /// - [`XmlErrorKind::NamespaceViolation`] if `xmlns` is bound explicitly or a prefix is
     ///   bound to `http://www.w3.org/2000/xmlns/`.
     /// - [`XmlErrorKind::DisallowedDtd`] if a `<!DOCTYPE>` or `<!ENTITY>` declaration is encountered.
@@ -558,9 +558,7 @@ impl<'a> XmlReader<'a> {
                 format_num_commas(max_attr_len),
                 format_num_commas(self.limits.max_token_length)
             );
-            return Err(
-                XmlError::new(XmlErrorKind::LimitExceeded, &msg).with_location(loc)
-            );
+            return Err(XmlError::new(XmlErrorKind::LimitExceeded, &msg).with_location(loc));
         }
 
         // Validate literal XML 1.0 `Char` range before decoding entities.
@@ -576,9 +574,7 @@ impl<'a> XmlReader<'a> {
                 format_num_commas(decoded.len()),
                 format_num_commas(self.limits.max_token_length)
             );
-            return Err(
-                XmlError::new(XmlErrorKind::LimitExceeded, &msg).with_location(loc)
-            );
+            return Err(XmlError::new(XmlErrorKind::LimitExceeded, &msg).with_location(loc));
         }
 
         let state = match self.pending_start.as_mut() {
@@ -607,7 +603,8 @@ impl<'a> XmlReader<'a> {
                 return Err(XmlError::new_static(
                     XmlErrorKind::NamespaceViolation,
                     "The prefix \"xml\" must be bound to \"http://www.w3.org/XML/1998/namespace\"",
-                ).with_location(loc));
+                )
+                .with_location(loc));
             }
             if decoded.as_ref() == XML_NS_URI && !(p_str == "xmlns" && l_str == "xml") {
                 return Err(XmlError::new_static(
@@ -717,11 +714,8 @@ impl<'a> XmlReader<'a> {
                 // Resolve closing tag QName under the element's own active scope before popping `ns_stack`.
                 let end_qname = self.resolve_qname(p_opt, local.as_str())?;
                 let expected = self.tag_stack.pop().ok_or_else(|| {
-                    XmlError::new_static(
-                        XmlErrorKind::Parse,
-                        "Unexpected end element tag",
-                    )
-                    .with_location(loc)
+                    XmlError::new_static(XmlErrorKind::Parse, "Unexpected end element tag")
+                        .with_location(loc)
                 })?;
 
                 // Verify both expanded QName and lexical prefix match per XML 1.0 §3.1 WFC: Element Type Match.
@@ -803,11 +797,7 @@ impl<'a> XmlReader<'a> {
                 Some(Cow::Borrowed(raw))
             } else {
                 let mut out = String::new();
-                Self::normalize_xml_eol(
-                    raw,
-                    &mut out,
-                    self.limits.max_entity_expansion_bytes,
-                )?;
+                Self::normalize_xml_eol(raw, &mut out, self.limits.max_entity_expansion_bytes)?;
                 Some(Cow::Owned(out))
             }
         } else {

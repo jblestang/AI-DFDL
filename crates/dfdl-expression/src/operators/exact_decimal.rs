@@ -5,7 +5,6 @@ use dfdl_types::error::DFDLResult;
 
 use crate::helpers::value_to_i128;
 
-
 /// Fixed-point exact base-10 decimal (`mantissa * 10^-scale`) supporting up to 38 digits
 /// for XPath 2.0 `xs:decimal` arithmetic and `integer div integer` without binary `f64` loss.
 ///
@@ -419,7 +418,6 @@ impl ExactDecimal {
     }
 }
 
-
 /// Returns a decimal lexical slice for integer or `Decimal` `DfdlValue` operands.
 ///
 /// Used as an arbitrary-precision fallback for comparison operators when `ExactDecimal` exceeds
@@ -448,7 +446,6 @@ pub(super) fn value_to_decimal_str<'a>(
     }
 }
 
-
 /// Converts a `Decimal` or integer `DfdlValue` into a normalized `ExactDecimal`.
 ///
 /// # Arguments
@@ -465,7 +462,6 @@ pub(super) fn value_to_exact_decimal(val: &DfdlValue) -> Option<ExactDecimal> {
         _ => value_to_i128(val).map(ExactDecimal::from_i128),
     }
 }
-
 
 /// Converts an `i128` arithmetic result to `Long`, `UnsignedLong`, or exact `Decimal` (`xs:integer`).
 ///
@@ -484,7 +480,6 @@ pub(super) fn i128_to_int_result(val: i128, _op_label: &'static str) -> DFDLResu
         Ok(DfdlValue::Decimal(alloc::format!("{val}")))
     }
 }
-
 
 /// Converts a signed `i128` result to `Int` when `preserve_i32` and it fits in `i32`,
 /// else `Long` when it fits in `i64`, else exact `DfdlValue::Decimal` (`AUD-014`).

@@ -240,7 +240,6 @@ impl InfosetArena {
             "InfosetArena materialization ended without root",
         ))
     }
-
 }
 
 impl InfosetEventSink for InfosetArena {
@@ -259,7 +258,7 @@ enum ArenaSourceFrame {
 
 /// Lazy, O(depth)-memory streaming [`InfosetSource`] reading directly from an [`InfosetArena`].
 ///
-/// Emits the exact same `InfosetEvent` sequence as [`InfosetTreeSource`](super::tree::InfosetTreeSource)
+/// Emits the exact same `InfosetEvent` sequence as [`InfosetTreeSource`](crate::tree::InfosetTreeSource)
 /// without pre-flattening the entire document into a `VecDeque<InfosetEvent>`.
 #[derive(Debug)]
 pub struct InfosetArenaSource<'a> {

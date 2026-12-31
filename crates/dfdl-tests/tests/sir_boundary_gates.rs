@@ -2981,6 +2981,53 @@ fn sir_gate_12b_unparse_path_and_ovc_reader_capabilities() {
         read_sir.verify_self_invariants().unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
+
+    // 4. OVC element with a post-OVC `setVariable` reading `{ . }` requires `HAS_OVC_READERS`.
+    let mut sb_self = SchemaBuilder::new();
+    sb_self.define_variable(
+        QName::local("captured"),
+        DfdlSimpleType::UnsignedInt,
+        Some(dfdl_core::infoset::value::DfdlValue::UnsignedInt(0)),
+    );
+    let self_id = sb_self
+        .add_term_with_props(
+            QName::local("a"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("a"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                output_value_calc_prop: Some(DfdlProp::Expression(Box::new(
+                    dfdl_hir::DfdlPropExpr {
+                        raw: String::from("{ fn:count(../item) }"),
+                        ast: dfdl_core::expr::parse_expr("fn:count(../item)").unwrap(),
+                    },
+                ))),
+                set_variables_compiled: vec![(
+                    QName::local("captured"),
+                    None,
+                    String::from("{ . }"),
+                )],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    sb_self.set_root(self_id);
+    let mut self_sir = sb_self.build_semantic().expect("self-reading ovc sir");
+    assert!(self_sir.capabilities().needs_unparse_path());
+    assert!(self_sir.capabilities().has_ovc_readers());
+    assert!(self_sir.verify_self_invariants().is_ok());
+    self_sir.set_capabilities_for_test(self_sir.capabilities().with_has_ovc_readers(false));
+    assert_eq!(
+        self_sir.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
 }
 
 /// `SIR-GATE-13` (`M02`): Zero `.needs_infoset_doc()` / `.needs_full_current_path()` calls

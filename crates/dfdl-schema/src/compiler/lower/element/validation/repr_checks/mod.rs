@@ -72,7 +72,11 @@ pub(super) fn validate_binary_and_text_resolved(
     // 1. Validate binary numeric bit-lengths, signedness, float lengths, and packed decimal rules.
     binary_checks::validate_binary_numbers_resolved(
         disallow_signed_integer_length_1bit,
-        elem, args, resolved_props, warnings)?;
+        elem,
+        args,
+        resolved_props,
+        warnings,
+    )?;
     // 2. Validate text number constraints (zoned encoding/patterns, separators, exponents, inf/NaN, rounding).
     text_checks::validate_text_numbers_resolved(elem, args, resolved_props)?;
     // 3. Validate binary boolean representations, byte order, encoding, and framing rules.

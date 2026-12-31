@@ -2,13 +2,11 @@
 
 extern crate alloc;
 
+use crate::{fill_byte_value_sir, value_into_string, MeasureStrip, UnparserEngine};
 use dfdl_core::error::DFDLResult;
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_sir::semantic::{
-    ExprOrigin, SemanticTerm,
-};
+use dfdl_sir::semantic::{ExprOrigin, SemanticTerm};
 use dfdl_sir::types::{LengthKind, NodeId, TextPadKind, Utf16Width};
-use crate::{fill_byte_value_sir, value_into_string, MeasureStrip, UnparserEngine};
 
 impl<'a> UnparserEngine<'a> {
     /// Returns the effective `dfdl:lengthKind` for `term`, applying any active `MeasureStrip`.
@@ -498,5 +496,4 @@ impl<'a> UnparserEngine<'a> {
             fill_byte_value_sir(self.core.schema, term)
         }
     }
-
 }

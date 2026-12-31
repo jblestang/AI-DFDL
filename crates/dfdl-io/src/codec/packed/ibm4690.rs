@@ -128,7 +128,6 @@ pub fn decode_ibm4690_packed(bytes: &[u8]) -> DFDLResult<i64> {
     super::parse_signed_digits_to_i64(is_neg, &digits, "IBM 4690 packed decimal overflow")
 }
 
-
 /// Encodes decimal digits and sign into IBM 4690 Packed Decimal bytes.
 ///
 /// Normalizes leading zeros (encoding zero without a negative sign nibble),
@@ -205,4 +204,3 @@ pub fn encode_ibm4690_packed(value: i64) -> Vec<u8> {
     let digits_str = alloc::format!("{}", value.unsigned_abs());
     encode_ibm4690_packed_digits(&digits_str, is_neg)
 }
-

@@ -6,21 +6,15 @@
 extern crate alloc;
 use alloc::string::String;
 
+use crate::element::validate_unparse_value_sir;
+use crate::{stack_ns_for, write_fill_padding, ActiveDelimiter, UnparserEngine};
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::infoset::InfosetNodeRef;
-use dfdl_sir::semantic::{
-    ExprOrigin, SemanticTerm, SemanticTermKind,
-};
-use crate::element::validate_unparse_value_sir;
-use crate::{
-    stack_ns_for, write_fill_padding, ActiveDelimiter,
-    UnparserEngine,
-};
+use dfdl_sir::semantic::{ExprOrigin, SemanticTerm, SemanticTermKind};
 use dfdl_sir::types::{
     AlignmentKind, EmptyValueDelimiterPolicy, EscapeKind, GenerateEscapeBlock, LengthKind,
-    LengthUnits, NilValueDelimiterPolicy, NodeId, ParseUnparsePolicy,
-    Representation, TextPadKind,
+    LengthUnits, NilValueDelimiterPolicy, NodeId, ParseUnparsePolicy, Representation, TextPadKind,
 };
 
 /// Bundled escape-property descriptor for [`UnparserEngine::check_escape_delim_conflict`].
@@ -32,7 +26,6 @@ struct EscapeDelimConflictCheck<'a> {
 }
 
 impl<'a> UnparserEngine<'a> {
-
     /// Unparses a non-array element occurrence (or root element) with `occurs_index = None`.
     ///
     /// # Arguments
@@ -493,23 +486,23 @@ impl<'a> UnparserEngine<'a> {
             if let Some(scheme) = term.escape_scheme(self.core.schema) {
                 if scheme.escape_kind == EscapeKind::EscapeCharacter {
                     self.check_escape_delim_conflict(
-                EscapeDelimConflictCheck {
-                    prop_raw: scheme.escape_character.as_deref(),
-                    precompiled_ast: scheme.escape_character_ast.as_deref(),
-                    prop_key: "escapeCharacter",
-                    allow_empty: false,
-                },
-                term,
-            )?;
+                        EscapeDelimConflictCheck {
+                            prop_raw: scheme.escape_character.as_deref(),
+                            precompiled_ast: scheme.escape_character_ast.as_deref(),
+                            prop_key: "escapeCharacter",
+                            allow_empty: false,
+                        },
+                        term,
+                    )?;
                     self.check_escape_delim_conflict(
-                EscapeDelimConflictCheck {
-                    prop_raw: scheme.escape_escape_character.as_deref(),
-                    precompiled_ast: scheme.escape_escape_character_ast.as_deref(),
-                    prop_key: "escapeEscapeCharacter",
-                    allow_empty: true,
-                },
-                term,
-            )?;
+                        EscapeDelimConflictCheck {
+                            prop_raw: scheme.escape_escape_character.as_deref(),
+                            precompiled_ast: scheme.escape_escape_character_ast.as_deref(),
+                            prop_key: "escapeEscapeCharacter",
+                            allow_empty: true,
+                        },
+                        term,
+                    )?;
                 }
             }
         }
@@ -1500,5 +1493,4 @@ impl<'a> UnparserEngine<'a> {
         }
         Ok(false)
     }
-
 }

@@ -182,10 +182,7 @@ pub(super) fn validate_text_numbers_resolved(
                         let is_lax = resolved_props.text_number_check_policy
                             == dfdl_hir::types::TextNumberCheckPolicy::Lax;
                         // Under strict policy unsigned numbers cannot carry a sign; under lax, '+' is required if patterned.
-                        if is_lax
-                            && !pat.is_empty()
-                            && !pat.starts_with('+')
-                            && !pat.ends_with('+')
+                        if is_lax && !pat.is_empty() && !pat.starts_with('+') && !pat.ends_with('+')
                         {
                             return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidNumberPattern,
                                 "Schema Definition Error: textNumberPattern must have '+' at the beginning or end for unsigned numbers with textNumberRep='zoned'",
@@ -233,8 +230,7 @@ pub(super) fn validate_text_numbers_resolved(
             };
             // Enforce a defined, non-empty decimal separator when required.
             if requires_decimal_sep {
-                let dec_sep =
-                    elem_scope.get_property(PropertyKey::TextStandardDecimalSeparator);
+                let dec_sep = elem_scope.get_property(PropertyKey::TextStandardDecimalSeparator);
                 // Both missing (`None`) and empty (`Some("")`) separators fail parsing/unparsing.
                 if dec_sep.is_none_or(|s| s.is_empty()) {
                     let msg = alloc::format!(
@@ -303,7 +299,8 @@ pub(super) fn validate_text_numbers_resolved(
                     .get_property(PropertyKey::TextStandardInfinityRep)
                     .is_none_or(|s| s.is_empty())
                 {
-                    return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidPropertyValue,
+                    return Err(DFDLError::sde_static(
+                        dfdl_core::SdeKind::InvalidPropertyValue,
                         "Schema Definition Error: Property textStandardInfinityRep is not defined.",
                     ));
                 }

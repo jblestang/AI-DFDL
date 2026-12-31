@@ -22,7 +22,6 @@ mod pest_grammar {
 
 use pest_grammar::{CalendarPropsPestParser, Rule};
 
-
 /// Extracts signed `(hh, mm)` minutes from a Pest `xs_tz` inner token stream.
 ///
 /// Expects the `xs_tz` branch `tz_sign ~ two_digits ~ ":" ~ two_digits` produced
@@ -71,7 +70,6 @@ fn parse_pest_signed_hm<'a>(
     // Convert `(hh, mm)` into signed total minutes using saturating arithmetic.
     Some(sign.saturating_mul(hh.saturating_mul(60).saturating_add(mm)))
 }
-
 
 /// Validates ISO-8601 `xs:dateTime` syntax and calendar bounds for `dfdl:binaryCalendarEpoch` (§13.13).
 ///
@@ -198,4 +196,3 @@ pub fn is_valid_xs_date_time_epoch(s: &str) -> bool {
     }
     true
 }
-

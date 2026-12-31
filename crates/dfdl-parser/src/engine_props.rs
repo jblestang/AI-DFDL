@@ -647,5 +647,4 @@ impl<'a> ParserEngine<'a> {
         }
         f(&mut ctx)
     }
-
 }

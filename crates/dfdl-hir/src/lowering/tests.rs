@@ -86,8 +86,8 @@ use crate::ir::{
     TextTrimKind,
 };
 use dfdl_core::encoding::EncodingKind;
-use dfdl_infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_core::io::traits::ByteOrder;
+use dfdl_infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_sir::semantic::analysis::{BitLengthBounds, EffectFlags, Presence, Requirement};
 use dfdl_sir::semantic::choice::{ChoiceParseDispatch, ChoiceUnparseMatch};
 use dfdl_sir::semantic::codec::PhysicalCodecPlan;

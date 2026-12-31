@@ -539,8 +539,11 @@ pub(crate) fn parse_element_node(
                     if in_complex_type {
                         // Parse the child sequence model group and attach it as the element's inline type.
                         let seq = crate::compiler::groups::parse_sequence_node(
-                    missing_property_policy,
-                    reader, attributes, ctx)?;
+                            missing_property_policy,
+                            reader,
+                            attributes,
+                            ctx,
+                        )?;
                         inline_type = Some(XsdType::InlineSequence(seq));
                         complex_type_has_model_group = true;
                     } else if super::is_xsd_element_name(name, xsd_prefixes) {
@@ -558,8 +561,7 @@ pub(crate) fn parse_element_node(
                     if in_complex_type {
                         // Parse the child choice model group and attach it as the element's inline type.
                         let choice = crate::compiler::groups::parse_choice_node(
-                    missing_property_policy,
-                    
+                            missing_property_policy,
                             reader,
                             attributes,
                             xsd_prefixes,
@@ -582,10 +584,12 @@ pub(crate) fn parse_element_node(
                     // A `<xs:group ref="...">` inside `<xs:complexType>` wraps into a single-member inline sequence.
                     if in_complex_type {
                         // Parse group reference particle and synthesize a 1-member `XsdSequence` wrapper.
-                        let group_term =
-                            crate::compiler::groups::parse_group_ref_node(
-                    missing_property_policy,
-                    reader, attributes, xsd_prefixes)?;
+                        let group_term = crate::compiler::groups::parse_group_ref_node(
+                            missing_property_policy,
+                            reader,
+                            attributes,
+                            xsd_prefixes,
+                        )?;
                         let seq = XsdSequence {
                             members: alloc::vec![group_term],
                             properties: PropertyStore::new(),
@@ -641,8 +645,7 @@ pub(crate) fn parse_element_node(
                             owner_name: name_opt.as_deref(),
                         };
                         crate::compiler::annotations::parse_annotation_container(
-            missing_property_policy,
-            
+                            missing_property_policy,
                             reader,
                             local,
                             &mut targets,
@@ -673,7 +676,10 @@ pub(crate) fn parse_element_node(
                     } else {
                         // Skip non-DFDL `<xs:appinfo>` subtrees (when `source` does not select DFDL).
                         if local == "appinfo"
-                            && !crate::compiler::annotations::appinfo_source_is_dfdl(attributes, &mut local_props)
+                            && !crate::compiler::annotations::appinfo_source_is_dfdl(
+                                attributes,
+                                &mut local_props,
+                            )
                         {
                             // Consume balanced subtree up to `</xs:appinfo>` without parsing its contents.
                             crate::compiler::annotations::skip_element_subtree(reader, local)?;
@@ -693,8 +699,7 @@ pub(crate) fn parse_element_node(
                             owner_name: name_opt.as_deref(),
                         };
                         crate::compiler::annotations::parse_annotation_container(
-            missing_property_policy,
-            
+                            missing_property_policy,
                             reader,
                             local,
                             &mut targets,
@@ -711,9 +716,7 @@ pub(crate) fn parse_element_node(
                     // Illegal bare `<dfdl:assert>` inside `<xs:complexType>` (`AUD-H06`):
                     // reject under `StrictDfdl10` or consume + warn under `Compat`.
                     if in_complex_type {
-                        if missing_property_policy
-                            == crate::MissingPropertyPolicy::StrictDfdl10
-                        {
+                        if missing_property_policy == crate::MissingPropertyPolicy::StrictDfdl10 {
                             return Err(DFDLError::sde_static(dfdl_core::SdeKind::InvalidAnnotationPlacement,
                                 "Schema Definition Error: <dfdl:assert> is not allowed on xs:complexType",
                             ));
@@ -767,8 +770,7 @@ pub(crate) fn parse_element_node(
                     let mut dummy_val_errs = Vec::new();
                     // Parse `<xs:restriction>` / `<xs:union>` / constraining facets into `local_props`.
                     let res = self::simple_type::parse_simple_type_body(
-                    missing_property_policy,
-                    
+                        missing_property_policy,
                         reader,
                         SimpleTypeBodyArgs {
                             // Thread enclosing schema prefixes and default namespace flags.
@@ -932,7 +934,10 @@ pub(crate) fn parse_element_node(
         it.clone()
     } else if let Some(ref type_name) = type_opt {
         // Resolve `@type` against the pre-captured `type_is_xsd` XMLSchema namespace check.
-        let parsed = crate::compiler::elements::type_names::parse_xsd_type_name_resolved(type_name, type_is_xsd);
+        let parsed = crate::compiler::elements::type_names::parse_xsd_type_name_resolved(
+            type_name,
+            type_is_xsd,
+        );
         // When `@type` resolves to XML Schema, capture raw subtype metadata (`integer`, `anyURI`).
         if type_is_xsd {
             record_xsd_raw_type_meta(&mut local_props, type_name);

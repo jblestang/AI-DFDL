@@ -294,8 +294,7 @@ pub(super) fn validate_binary_numbers_resolved(
                                 ));
                             }
                         }
-                    } else if resolved_props.length_kind
-                        == dfdl_hir::types::LengthKind::Explicit
+                    } else if resolved_props.length_kind == dfdl_hir::types::LengthKind::Explicit
                         && resolved_props.length == Some(0)
                     {
                         // Non-bit units (`Bytes`/`Characters`) are automatically multiples of 4 bits, but `0` is still invalid.
@@ -404,10 +403,7 @@ pub(super) fn validate_binary_numbers_resolved(
                         ));
                     }
                     // When 1-bit signed integers are tolerated by configuration, emit a compatibility warning instead.
-                    if is_signed_int
-                        && bit_len == 1
-                        && !disallow_signed_integer_length_1bit
-                    {
+                    if is_signed_int && bit_len == 1 && !disallow_signed_integer_length_1bit {
                         warnings.push(alloc::format!(
                             "Schema Definition Warning: signed binary integer: minimum length is 2 bit(s), {} out of range on element '{}'",
                             bit_len, elem.name.local_name

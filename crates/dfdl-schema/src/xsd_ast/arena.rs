@@ -4,8 +4,8 @@
 //! Note: `SchemaCompiler` itself currently stores `Vec<XsdTerm>` directly inside
 //! `XsdSequence` / `XsdChoice`.
 
-use alloc::vec::Vec;
 use super::XsdTerm;
+use alloc::vec::Vec;
 
 /// Strongly-typed 32-bit identifier referencing an `XsdTerm` stored in an `XsdArena`.
 ///
@@ -155,4 +155,3 @@ impl XsdArena {
             .map(|(idx, term)| (TermId(idx as u32), term))
     }
 }
-

@@ -774,4 +774,3 @@ pub(crate) fn validate_simple_type_facets(
 
     Ok(())
 }
-

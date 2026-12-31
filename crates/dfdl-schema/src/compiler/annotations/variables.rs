@@ -46,9 +46,9 @@ use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, SourceLocation, XmlReader};
 
+use super::common;
 use crate::annotation::is_dfdlx_ns;
 use crate::compiler::elements::type_names;
-use super::common;
 use crate::xsd_ast::XsdType;
 
 use super::common::COMPONENT_TAGS_WITH_SHORT_FORM;

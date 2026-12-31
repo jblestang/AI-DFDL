@@ -56,7 +56,10 @@ mod lower;
 /// Scalar wire-codec and XSD facet compilation helpers (`build_scalar_op`).
 mod scalar;
 
-pub(crate) use lower::{apply_alignment, collect_live_dispatch_slots, compute_wire_bounds, lower_term, single_reason_report, LowerCtx};
+pub(crate) use lower::{
+    apply_alignment, collect_live_dispatch_slots, compute_wire_bounds, lower_term,
+    single_reason_report, LowerCtx,
+};
 pub(crate) use scalar::build_scalar_op;
 
 extern crate alloc;
@@ -794,4 +797,3 @@ impl ValidatorPlan {
         self.checked_field_count
     }
 }
-

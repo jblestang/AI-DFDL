@@ -53,7 +53,7 @@ struct NullChildTag {
 ///
 /// Discards all scalar `DfdlValue` payloads immediately while preserving exact `ResourceLimits`,
 /// PoU checkpoint/rollback, `LastChildSummary`, `EndElement` pairing, and child-count parity
-/// with [`InfosetBuilder`].
+/// with [`InfosetBuilder`](crate::infoset::InfosetBuilder).
 #[derive(Debug, Clone)]
 pub struct NullInfosetSink {
     limits: ResourceLimits,

@@ -260,7 +260,6 @@ pub(super) struct SeparatedAttemptOutcome {
     pre_elem_cp: dfdl_core::io::Checkpoint,
 }
 
-
 /// Loop policy context passed to [`ParserEngine::parse_separators_none_element`].
 pub(super) struct SepNoneElemCtx {
     pub(super) occurs_count_kind: OccursCountKind,
@@ -1414,9 +1413,7 @@ impl<'a> ParserEngine<'a> {
         }
         false
     }
-
 }
-
 
 /// Collects valid choice-alternative element names around `target_id` inside the enclosing
 /// `<xs:choice>` ancestor (within the enclosing complex element).
@@ -1445,7 +1442,10 @@ pub(super) fn collect_enclosing_choice_expected_elements(
     self_local: &str,
 ) -> alloc::vec::Vec<alloc::string::String> {
     /// Finds the immediate model-group or group-reference parent containing `child`.
-    pub(super) fn find_parent_group(schema: &SemanticSchema, child: NodeId) -> Option<&SemanticTerm> {
+    pub(super) fn find_parent_group(
+        schema: &SemanticSchema,
+        child: NodeId,
+    ) -> Option<&SemanticTerm> {
         schema.terms_iter().find(|t| match &t.kind {
             // Check sequence members, choice branches, or direct group-reference target.
             SemanticTermKind::Sequence(seq) => seq.members.iter().any(|m| m.member_id == child),

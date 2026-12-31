@@ -125,11 +125,8 @@ impl<'a> UnparserEngine<'a> {
             let prev_skip_sep = self.control.skip_next_leading_sep;
             self.control.skip_next_leading_sep =
                 seg0.write_leading_prefix_infix && seg0.remaining_omitted_slots.is_none();
-            let replay_res = self.replay_tail_continuation(
-                ctx,
-                &mut replay_total_count,
-                &mut replay_segs,
-            );
+            let replay_res =
+                self.replay_tail_continuation(ctx, &mut replay_total_count, &mut replay_segs);
             self.control.skip_next_leading_sep = prev_skip_sep;
             replay_res?;
             if !replay_segs.is_empty() {

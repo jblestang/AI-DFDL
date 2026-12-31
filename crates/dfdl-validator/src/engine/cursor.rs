@@ -659,4 +659,3 @@ pub(super) fn exec_cursor_ops(
     }
     Ok(())
 }
-

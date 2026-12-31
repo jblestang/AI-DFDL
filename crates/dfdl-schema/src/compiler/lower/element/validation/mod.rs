@@ -100,9 +100,20 @@ pub(super) fn apply_rep_type_and_validate_resolved(
     warnings: &mut alloc::vec::Vec<alloc::string::String>,
 ) -> DFDLResult<()> {
     // Stage 1: Attach `prefixLengthType`, inherit `dfdlx:repType` properties, and check facets/alignment.
-    compiler.validate_rep_type_and_facets_resolved(schema, elem, &args, resolved_props, warnings)?;
+    compiler.validate_rep_type_and_facets_resolved(
+        schema,
+        elem,
+        &args,
+        resolved_props,
+        warnings,
+    )?;
     // Stage 2: Validate physical binary, text, boolean, calendar, and pattern properties.
     repr_checks::validate_binary_and_text_resolved(
         compiler.disallow_signed_integer_length_1bit,
-        schema, elem, &args, resolved_props, warnings)
+        schema,
+        elem,
+        &args,
+        resolved_props,
+        warnings,
+    )
 }

@@ -354,7 +354,6 @@ pub(crate) fn parse_unsigned_as_i64(is_neg: bool, int_str: &str) -> Option<i64> 
     }
 }
 
-
 mod decode;
 mod numeric;
 
@@ -762,6 +761,4 @@ impl<'a> ParserEngine<'a> {
             )
         })
     }
-
 }
-

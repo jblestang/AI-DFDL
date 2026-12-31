@@ -12,7 +12,6 @@ use super::affixes::{
 };
 use super::{has_outer_whitespace, resolve_compiled_pattern, scale_decimal_str_pow10};
 
-
 /// Test helper normalizing a text number string using lax policy (`strict = false`) and default
 /// `'E'`/`'e'` exponent handling.
 ///
@@ -48,7 +47,6 @@ pub fn normalize_text_number(
         false,
     )
 }
-
 
 /// Inserts `grouping_sep` into `int_part` according to the primary and secondary grouping
 /// intervals defined in `pat_slice`.
@@ -121,7 +119,6 @@ pub fn format_grouped_integer(int_part: String, pat_slice: &str, grouping_sep: &
     out
 }
 
-
 /// Normalizes a text number string according to `pattern`, `decimal_sep`, `grouping_sep`, and
 /// trimming policy without custom `exp_rep` or case-insensitivity overrides.
 ///
@@ -173,7 +170,6 @@ pub fn normalize_text_number_with_policy(
     )
 }
 
-
 /// Options for [`normalize_text_number_with_compiled`] and [`normalize_text_number_with_opts`].
 #[derive(Debug, Clone, Copy)]
 pub struct NormalizeTextNumberOpts<'a> {
@@ -196,7 +192,6 @@ pub struct NormalizeTextNumberOpts<'a> {
     /// `true` when `dfdl:ignoreCase="yes"`.
     pub ignore_case: bool,
 }
-
 
 /// Inputs to strict/lax integer grouping validation and stripping.
 struct GroupingValidationCtx<'a> {
@@ -227,8 +222,7 @@ fn validate_and_strip_grouping(ctx: &GroupingValidationCtx<'_>) -> Option<String
         strict,
     } = *ctx;
     use alloc::string::ToString;
-    let res =
- if strict {
+    let res = if strict {
         // In strict mode, validate decimal point presence and non-empty fraction rules first.
         if let Some(frac_slice) = frac_slice_opt {
             let pat_has_decimal = compiled_ref.is_none_or(CompiledNumberPattern::has_decimal);
@@ -528,16 +522,17 @@ pub fn normalize_text_number_with_compiled(
     }
 
     // Stage 7: Split mantissa into integer slice, decimal tail (including sep), and fraction digits.
-    let (int_slice, dec_tail, frac_slice_opt) =
-        if let Some((idx, sep_len)) = super::super::format::find_decimal_sep_in(mant_slice, eff_dec_sep) {
-            (
-                mant_slice.get(..idx)?,
-                Some(mant_slice.get(idx..)?),
-                Some(mant_slice.get(idx.saturating_add(sep_len)..)?),
-            )
-        } else {
-            (mant_slice, None, None)
-        };
+    let (int_slice, dec_tail, frac_slice_opt) = if let Some((idx, sep_len)) =
+        super::super::format::find_decimal_sep_in(mant_slice, eff_dec_sep)
+    {
+        (
+            mant_slice.get(..idx)?,
+            Some(mant_slice.get(idx..)?),
+            Some(mant_slice.get(idx.saturating_add(sep_len)..)?),
+        )
+    } else {
+        (mant_slice, None, None)
+    };
 
     let v_scale_opt = compiled_ref.and_then(|c| c.v_scale()).filter(|&v| v > 0);
 
@@ -642,7 +637,6 @@ pub fn normalize_text_number_with_compiled(
     Some((is_neg, scaled_dec))
 }
 
-
 /// Extended `normalize_text_number_with_policy` supporting custom `exp_rep` and `ignore_case`.
 ///
 /// Delegates to `normalize_text_number_with_compiled` with `compiled_pattern = None`, causing the
@@ -680,7 +674,6 @@ pub fn normalize_text_number_with_opts(
         },
     )
 }
-
 
 /// Applies DFDL §13.7.1 virtual decimal point (`V`) and scaling factor (`P`) to an unsigned
 /// digit string using pre-classified `NumberBodyKind`.
@@ -783,7 +776,6 @@ pub fn apply_virtual_decimal_and_scaling_kind(digits: &str, body_kind: NumberBod
     }
 }
 
-
 /// Test helper that parses `pattern` leniently and applies DFDL §13.7.1 virtual decimal (`V`) and
 /// scaling (`P`) to an unsigned digit string via `apply_virtual_decimal_and_scaling_kind`.
 ///
@@ -805,7 +797,6 @@ pub fn apply_virtual_decimal_and_scaling(digits: &str, pattern: &str) -> String 
     let compiled = CompiledNumberPattern::parse_lenient(pattern);
     apply_virtual_decimal_and_scaling_kind(digits, compiled.body_kind)
 }
-
 
 /// Validates and cleans integer grouping strictly on the digits preceding the trailing
 /// `v_scale` virtual fraction digits, forbidding grouping separators in the virtual fraction.
@@ -874,7 +865,6 @@ pub fn validate_and_clean_v_grouping(
     Some(alloc::format!("{}{}", clean_int, raw_vfrac))
 }
 
-
 /// Validates and cleans an integer string given optional `(primary, secondary)` grouping sizes.
 ///
 /// Convenience wrapper unpacking `grouping_size` into `validate_and_clean_integer_grouping_dual`.
@@ -905,7 +895,6 @@ pub fn validate_and_clean_integer_grouping(
         grouping_size.map(|g| g.1),
     )
 }
-
 
 /// Validates and cleans an integer string according to primary and secondary grouping sizes.
 ///

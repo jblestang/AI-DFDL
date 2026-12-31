@@ -449,12 +449,18 @@ impl SchemaCompiler<'_> {
         }
         // Expand `dfdl:ref` on the referencing/local element before checking overlap with global
         // or simple-type properties (DFDL §8.1.4 treats format-ref properties as local to the ref).
-        crate::compiler::annotations::resolve_ref_formats(&mut resolved_elem_props, &schema.defined_formats)?;
+        crate::compiler::annotations::resolve_ref_formats(
+            &mut resolved_elem_props,
+            &schema.defined_formats,
+        )?;
 
         if let Some(g) = target_global {
             let mut g_props = g.properties.clone();
             // Expand `dfdl:ref` on the global element declaration as well before overlap checks.
-            crate::compiler::annotations::resolve_ref_formats(&mut g_props, &schema.defined_formats)?;
+            crate::compiler::annotations::resolve_ref_formats(
+                &mut g_props,
+                &schema.defined_formats,
+            )?;
             if is_ref {
                 // Enforce DFDL §7.7 variable distinctness (`setVariable` / `newVariableInstance`)
                 // and DFDL §8.1.4 property non-overlap between the ref and global declaration.
@@ -756,7 +762,10 @@ impl SchemaCompiler<'_> {
             // Expand `dfdl:ref` formats on this simpleType's local properties before overlap
             // and `xsdLength` checks.
             let mut resolved_st_local = st.local_props.clone();
-            crate::compiler::annotations::resolve_ref_formats(&mut resolved_st_local, &schema.defined_formats)?;
+            crate::compiler::annotations::resolve_ref_formats(
+                &mut resolved_st_local,
+                &schema.defined_formats,
+            )?;
 
             // Use the simpleType's own prefix or the referencing QName's prefix for error messages.
             let eff_prefix = st
@@ -901,7 +910,10 @@ impl SchemaCompiler<'_> {
             // Expand `dfdl:ref` on each simpleType's precomputed `effective_props` before merging
             // unbound bindings into `effective_elem_props`.
             let mut resolved_st_eff = st.effective_props.clone();
-            crate::compiler::annotations::resolve_ref_formats(&mut resolved_st_eff, &schema.defined_formats)?;
+            crate::compiler::annotations::resolve_ref_formats(
+                &mut resolved_st_eff,
+                &schema.defined_formats,
+            )?;
             effective_elem_props
                 .try_extend_bindings_excluding(&resolved_st_eff, &elem_direct_props)?;
         }
@@ -933,16 +945,18 @@ impl SchemaCompiler<'_> {
                     e.wrap_message(msg)
                 }
             })?;
-        crate::compiler::annotations::validate_term_assertions(&effective_elem_props).map_err(|e| {
-            let msg = e.to_string();
-            // Avoid duplicating the element name if the assertion validator already included it.
-            if msg.contains(&elem.name.local_name) {
-                e
-            } else {
-                let wrapped = alloc::format!("{} on element '{}'", msg, elem.name.local_name);
-                e.wrap_message(wrapped)
-            }
-        })?;
+        crate::compiler::annotations::validate_term_assertions(&effective_elem_props).map_err(
+            |e| {
+                let msg = e.to_string();
+                // Avoid duplicating the element name if the assertion validator already included it.
+                if msg.contains(&elem.name.local_name) {
+                    e
+                } else {
+                    let wrapped = alloc::format!("{} on element '{}'", msg, elem.name.local_name);
+                    e.wrap_message(wrapped)
+                }
+            },
+        )?;
 
         // Phase 9: Validate semantic constraints on resolved element-level properties before
         // merging ambient document/parent/global defaults.
@@ -1075,7 +1089,10 @@ impl SchemaCompiler<'_> {
                 let resolved_g_fmt: Cow<'_, PropertyStore> =
                     if g_doc_fmt.get_property("ref").is_some() {
                         let mut cloned = g_doc_fmt.clone();
-                        crate::compiler::annotations::resolve_ref_formats(&mut cloned, &schema.defined_formats)?;
+                        crate::compiler::annotations::resolve_ref_formats(
+                            &mut cloned,
+                            &schema.defined_formats,
+                        )?;
                         Cow::Owned(cloned)
                     } else {
                         Cow::Borrowed(g_doc_fmt)
@@ -1088,7 +1105,10 @@ impl SchemaCompiler<'_> {
         if let Some(fmt) = schema.doc_format_for(&elem.properties, parent_props) {
             let resolved_fmt: Cow<'_, PropertyStore> = if fmt.get_property("ref").is_some() {
                 let mut cloned = fmt.clone();
-                crate::compiler::annotations::resolve_ref_formats(&mut cloned, &schema.defined_formats)?;
+                crate::compiler::annotations::resolve_ref_formats(
+                    &mut cloned,
+                    &schema.defined_formats,
+                )?;
                 Cow::Owned(cloned)
             } else {
                 Cow::Borrowed(fmt)
@@ -1103,7 +1123,10 @@ impl SchemaCompiler<'_> {
             if schema.global_format.get_property("ref").is_some() {
                 // Clone only when the root global format itself references a named format.
                 let mut cloned = schema.global_format.clone();
-                crate::compiler::annotations::resolve_ref_formats(&mut cloned, &schema.defined_formats)?;
+                crate::compiler::annotations::resolve_ref_formats(
+                    &mut cloned,
+                    &schema.defined_formats,
+                )?;
                 Cow::Owned(cloned)
             } else {
                 // Common case: borrow `schema.global_format` directly with zero allocation.
@@ -1150,8 +1173,14 @@ impl SchemaCompiler<'_> {
         }
         // Resolve `dfdl:escapeSchemeRef` against defined escape schemes and reject conflicts
         // between escape characters/blocks and framing delimiters (DFDL §7.5 / §13.2).
-        crate::compiler::annotations::resolve_escape_scheme_ref(&mut effective_elem_props, &schema.defined_escape_schemes)?;
-        crate::compiler::annotations::validate_escape_delimiter_conflict(&effective_elem_props, parent_props)?;
+        crate::compiler::annotations::resolve_escape_scheme_ref(
+            &mut effective_elem_props,
+            &schema.defined_escape_schemes,
+        )?;
+        crate::compiler::annotations::validate_escape_delimiter_conflict(
+            &effective_elem_props,
+            parent_props,
+        )?;
 
         // Sample `elem_has_direct_calendar_pattern` from `elem_direct_props` (before document,
         // parent, or global defaults were merged) so callers know whether the element explicitly

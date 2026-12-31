@@ -8,7 +8,6 @@ use dfdl_core::error::{DFDLError, DFDLResult};
 
 use crate::xsd_ast::{XsdSchema, XsdType};
 
-
 /// Validates that local `xs:enumeration` facets on restricted named simple types are subsets of their base type's enumerations.
 ///
 /// For every named simple type in `schema.named_simple_types` that declares at
@@ -114,4 +113,3 @@ pub(crate) fn validate_simple_type_enumeration_subsets(schema: &XsdSchema) -> DF
     }
     Ok(())
 }
-

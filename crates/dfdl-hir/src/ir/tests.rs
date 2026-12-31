@@ -72,8 +72,8 @@
 
 use super::*;
 use alloc::{string::ToString, sync::Arc, vec::Vec};
-use dfdl_infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_core::io::traits::ByteOrder;
+use dfdl_infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_types::QName;
 
 /// Verifies basic `CompiledSchema` root access, name lookup, SIR lowering, and path lookup.

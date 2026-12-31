@@ -228,7 +228,10 @@ fn validate_calendar_pattern(
             s_count = 0;
         }
         if st == DfdlSimpleType::Date
-            && matches!(ch, 'H' | 'h' | 'K' | 'k' | 'm' | 's' | 'S' | 'a' | 'A' | 'Q')
+            && matches!(
+                ch,
+                'H' | 'h' | 'K' | 'k' | 'm' | 's' | 'S' | 'a' | 'A' | 'Q'
+            )
         {
             let msg = alloc::format!(
                 "Schema Definition Error: Character '{}' not allowed in dfdl:calendarPattern for xs:date",
@@ -288,7 +291,8 @@ fn validate_text_standard_base(
     st: DfdlSimpleType,
     resolved_props: &ResolvedProperties,
 ) -> DFDLResult<()> {
-    if resolved_props.text_standard_base == 10 || resolved_props.representation != Representation::Text
+    if resolved_props.text_standard_base == 10
+        || resolved_props.representation != Representation::Text
     {
         return Ok(());
     }

@@ -624,7 +624,6 @@ fn fill_low_bits(fill_byte: u8, count: usize) -> u8 {
     fill_byte & mask
 }
 
-
 impl<W: ByteSink + ?Sized> crate::io::traits::BitCursor for BitWriter<W> {
     #[inline]
     fn cursor_bit_position(&self) -> usize {
@@ -646,4 +645,3 @@ impl<W: ByteSink + ?Sized> crate::io::traits::BitCursor for BitWriter<W> {
         self.write_fill_padding(fill_byte, bits)
     }
 }
-

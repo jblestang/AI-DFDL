@@ -1,13 +1,15 @@
 //! `dfdl:inputValueCalc` value coercion and type/range validation.
 
-
 use dfdl_infoset::{DfdlSimpleType, DfdlValue};
 use dfdl_types::error::{DFDLError, DFDLResult};
 
-
-use super::literal::{canonicalize_decimal_lexical, canonicalize_integer_lexical, coerce_float_to_integer_decimal, is_non_positive_integer_lexical, is_valid_integer_lexical};
+use super::literal::{
+    canonicalize_decimal_lexical, canonicalize_integer_lexical, coerce_float_to_integer_decimal,
+    is_non_positive_integer_lexical, is_valid_integer_lexical,
+};
 use super::{
-    cannot_convert_err, check_positive_integer_facet, parse_hex_binary_str, range_parse_err, signedness_mismatch_err,
+    cannot_convert_err, check_positive_integer_facet, parse_hex_binary_str, range_parse_err,
+    signedness_mismatch_err,
 };
 
 /// Coerces a primitive fixed-width integer `DfdlValue` into target simple type `st`.
@@ -695,4 +697,3 @@ pub fn coerce_and_validate_ivc_value_with_positive(
 }
 
 pub use dfdl_infoset::value::is_valid_decimal_lexical;
-

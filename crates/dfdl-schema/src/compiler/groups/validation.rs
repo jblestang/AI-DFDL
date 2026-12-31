@@ -7,8 +7,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::{DFDLError, DFDLResult};
 use crate::xsd_ast::{XsdSchema, XsdTerm, XsdType};
+use dfdl_core::error::{DFDLError, DFDLResult};
 
 /// Validates DFDL and XML Schema structural constraints across the direct branches of an
 /// `<xs:choice>` model group.
@@ -172,19 +172,11 @@ pub(crate) fn can_term_produce_output_without_infoset(
             match &elem.elem_type {
                 // Inline sequence: every member term must be output-capable.
                 XsdType::InlineSequence(seq) => seq.members.iter().all(|m| {
-                    can_term_produce_output_without_infoset(
-                        m,
-                        schema,
-                        depth.saturating_add(1),
-                    )
+                    can_term_produce_output_without_infoset(m, schema, depth.saturating_add(1))
                 }),
                 // Inline choice: at least one candidate branch must be output-capable.
                 XsdType::InlineChoice(choice) => choice.options.iter().any(|o| {
-                    can_term_produce_output_without_infoset(
-                        o,
-                        schema,
-                        depth.saturating_add(1),
-                    )
+                    can_term_produce_output_without_infoset(o, schema, depth.saturating_add(1))
                 }),
                 XsdType::Complex(qname) => {
                     // Look up the referenced named complex type by local name and apply the
@@ -220,23 +212,21 @@ pub(crate) fn can_term_produce_output_without_infoset(
             }
         }
         // A sequence succeeds only if every member term can produce output without infoset.
-        XsdTerm::Sequence(seq) => seq.members.iter().all(|m| {
-            can_term_produce_output_without_infoset(m, schema, depth.saturating_add(1))
-        }),
+        XsdTerm::Sequence(seq) => seq
+            .members
+            .iter()
+            .all(|m| can_term_produce_output_without_infoset(m, schema, depth.saturating_add(1))),
         // A choice succeeds if at least one candidate branch can produce output without infoset.
-        XsdTerm::Choice(choice) => choice.options.iter().any(|o| {
-            can_term_produce_output_without_infoset(o, schema, depth.saturating_add(1))
-        }),
+        XsdTerm::Choice(choice) => choice
+            .options
+            .iter()
+            .any(|o| can_term_produce_output_without_infoset(o, schema, depth.saturating_add(1))),
         // A group reference delegates to all members of its resolved named group; unresolved
         // group names conservatively return `false`.
         XsdTerm::GroupRef(g_qname, _) => {
             if let Some((_, g_seq)) = schema.find_named_group_by_local(&g_qname.local_name) {
                 g_seq.members.iter().all(|m| {
-                    can_term_produce_output_without_infoset(
-                        m,
-                        schema,
-                        depth.saturating_add(1),
-                    )
+                    can_term_produce_output_without_infoset(m, schema, depth.saturating_add(1))
                 })
             } else {
                 false
@@ -303,23 +293,14 @@ pub(crate) fn check_hidden_group_cycles(
                         })
                     });
                     // Walk the named complex type's model group if present in `schema`.
-                    if let Some((_, ct)) =
-                        schema.find_named_complex_type(ct_ns, &qname.local_name)
+                    if let Some((_, ct)) = schema.find_named_complex_type(ct_ns, &qname.local_name)
                     {
                         match ct {
                             XsdType::InlineSequence(seq) => {
-                                check_hidden_group_cycles(
-                                    &seq.members,
-                                    schema,
-                                    visiting,
-                                )?;
+                                check_hidden_group_cycles(&seq.members, schema, visiting)?;
                             }
                             XsdType::InlineChoice(choice) => {
-                                check_hidden_group_cycles(
-                                    &choice.options,
-                                    schema,
-                                    visiting,
-                                )?;
+                                check_hidden_group_cycles(&choice.options, schema, visiting)?;
                             }
                             _ => {}
                         }
@@ -352,10 +333,7 @@ pub(crate) fn check_hidden_group_cycles(
                             "Schema Definition Error: Hidden group circular reference detected on group '{}'",
                             g_qname.local_name
                         );
-                        return Err(DFDLError::sde(
-                            dfdl_core::SdeKind::CircularReference,
-                            &msg,
-                        ));
+                        return Err(DFDLError::sde(dfdl_core::SdeKind::CircularReference, &msg));
                     }
                     // Match target group by exact `(namespace, local_name)` so distinct
                     // namespaces with identical local names do not collide, then recurse.
@@ -505,9 +483,7 @@ pub(crate) fn validate_hidden_group_elements(
                                             .options
                                             .first()
                                             .map(|t| match t {
-                                                XsdTerm::Element(e) => {
-                                                    e.name.local_name.clone()
-                                                }
+                                                XsdTerm::Element(e) => e.name.local_name.clone(),
                                                 _ => elem.name.local_name.clone(),
                                             })
                                             .unwrap_or_else(|| elem.name.local_name.clone());
@@ -579,11 +555,7 @@ pub(crate) fn validate_hidden_group_elements(
             // Direct choice within a hidden group requires at least one output-capable option.
             XsdTerm::Choice(choice) => {
                 let can_produce = choice.options.iter().any(|opt| {
-                    can_term_produce_output_without_infoset(
-                        opt,
-                        schema,
-                        depth.saturating_add(1),
-                    )
+                    can_term_produce_output_without_infoset(opt, schema, depth.saturating_add(1))
                 });
                 if !can_produce {
                     // Without an enclosing host element, fall back to `"choice"` when the
@@ -609,8 +581,7 @@ pub(crate) fn validate_hidden_group_elements(
             // Follow transitive group references inside the hidden group; unresolved names
             // are skipped here and caught by normal group-reference validation.
             XsdTerm::GroupRef(g_qname, _) => {
-                if let Some((_, g_seq)) = schema.find_named_group_by_local(&g_qname.local_name)
-                {
+                if let Some((_, g_seq)) = schema.find_named_group_by_local(&g_qname.local_name) {
                     validate_hidden_group_elements(
                         &g_seq.members,
                         schema,

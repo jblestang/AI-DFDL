@@ -321,5 +321,4 @@ impl<'a> ParserEngine<'a> {
 
         Ok(nil_matched)
     }
-
 }

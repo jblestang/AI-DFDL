@@ -42,8 +42,8 @@ use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
 
-use crate::annotation::{extract_dfdl_attributes, is_any_dfdl_ns, is_dfdl_ns};
 use super::common::{self, COMPONENT_TAGS_WITH_SHORT_FORM};
+use crate::annotation::{extract_dfdl_attributes, is_any_dfdl_ns, is_dfdl_ns};
 
 /// Parses a `<dfdl:defineFormat>` annotation element and registers the named format.
 ///
@@ -126,7 +126,8 @@ pub(crate) fn parse_define_format_element(
         .find(|a| a.name.prefix.is_none() && a.name.local_name == "name")
         .map(|a| a.value.trim());
     let Some(fmt_name) = name_opt.filter(|n| !n.is_empty()) else {
-        return Err(DFDLError::sde_static(dfdl_core::SdeKind::General,
+        return Err(DFDLError::sde_static(
+            dfdl_core::SdeKind::General,
             "Schema Definition Error: Attribute 'name' must appear on element 'dfdl:defineFormat'",
         ));
     };
@@ -424,18 +425,13 @@ pub(crate) fn resolve_ref_formats_bounded(
             // and merge only missing properties into `store` (local properties win).
             visited_indices.push(idx);
             let mut resolved_fmt = fmt_store.clone();
-            resolve_ref_formats_bounded(
-                &mut resolved_fmt,
-                defined_formats,
-                visited_indices,
-            )?;
+            resolve_ref_formats_bounded(&mut resolved_fmt, defined_formats, visited_indices)?;
             visited_indices.pop();
             store.try_extend(&resolved_fmt)?;
         } else {
             // Format the resolved namespace URI (or raw prefix) for the missing-format error.
             let ns_display = if let Some(p) = target_ns_or_prefix {
-                if let Some((_, uri)) =
-                    store.in_scope_namespaces().iter().find(|(pfx, _)| pfx == p)
+                if let Some((_, uri)) = store.in_scope_namespaces().iter().find(|(pfx, _)| pfx == p)
                 {
                     uri.as_str()
                 } else {

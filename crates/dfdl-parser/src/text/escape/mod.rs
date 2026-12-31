@@ -492,10 +492,9 @@ pub(in crate::text) struct EscapeDelimSpec {
     ignore_case: bool,
 }
 
-
 mod byte_delimited;
-use byte_delimited::{decode_sub_byte_with_policy, validate_escape_delim_conflicts};
 pub(in crate::text) use byte_delimited::unescape_escape_character_text;
+use byte_delimited::{decode_sub_byte_with_policy, validate_escape_delim_conflicts};
 
 impl<'a> ParserEngine<'a> {
     /// Evaluates `dfdl:escapeCharacter` or `dfdl:escapeEscapeCharacter` for `scheme` at `term`.
@@ -1230,9 +1229,7 @@ impl<'a> ParserEngine<'a> {
         // Inform caller whether raw-byte pad trimming already ran (`true`) or text-level trim is still needed (`false`).
         Ok(raw_trimmed)
     }
-
 }
-
 
 #[cfg(test)]
 mod aud05_pad_escape_tests {

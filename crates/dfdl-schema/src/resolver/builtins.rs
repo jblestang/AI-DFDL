@@ -8,7 +8,8 @@
 /// Defines `<dfdl:defineFormat name="GeneralFormat">` extending `GeneralFormatBase` with
 /// `emptyElementParsePolicy="treatAsEmpty"`, allowing standard Daffodil schemas to compile in
 /// `#![no_std]` environments without bundling external JAR or filesystem resources.
-pub const BUILTIN_GENERAL_FORMAT_XSD: &str = include_str!("../../assets/DFDLGeneralFormat.dfdl.xsd");
+pub const BUILTIN_GENERAL_FORMAT_XSD: &str =
+    include_str!("../../assets/DFDLGeneralFormat.dfdl.xsd");
 
 /// Compile-time embedded Apache Daffodil `DFDLGeneralFormatBase.dfdl.xsd` definition.
 ///
@@ -47,4 +48,3 @@ pub fn resolve_builtin_schema(location: &str) -> Option<&'static str> {
         None
     }
 }
-

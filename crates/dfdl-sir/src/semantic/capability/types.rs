@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use crate::types::{LengthKind, NodeId};
 use dfdl_infoset::DfdlSimpleType;
 
-/// Target execution backend profile evaluated by [`analyze_capability`].
+/// Target execution backend profile evaluated by [`analyze_capability`](super::analyze_capability).
 ///
 /// Each variant models a distinct runtime capability envelope over lowered Semantic IR so callers
 /// can route schemas to the fastest sound execution engine without duplicating schema walkers.
@@ -45,7 +45,7 @@ pub enum BackendProfile {
     FullInterpreter,
 }
 
-/// Overall capability outcome returned for a schema or subtree by [`analyze_capability`].
+/// Overall capability outcome returned for a schema or subtree by [`analyze_capability`](super::analyze_capability).
 ///
 /// Encodes a three-state compatibility lattice ordered from unconditional execution down to
 /// fallback-required rejection.
@@ -276,8 +276,8 @@ pub enum CapabilityGuard {
     },
 }
 
-/// Structured backend eligibility report produced by [`analyze_capability`] and
-/// [`analyze_choice_branch_capability`].
+/// Structured backend eligibility report produced by [`analyze_capability`](super::analyze_capability) and
+/// [`analyze_choice_branch_capability`](super::analyze_choice_branch_capability).
 ///
 /// Summarizes whether the analyzed subtree is unconditionally supported, supported under explicit
 /// runtime guards, or unsupported with per-term diagnostics.
@@ -369,4 +369,3 @@ impl core::fmt::Display for CapabilityDiagnostic {
         }
     }
 }
-

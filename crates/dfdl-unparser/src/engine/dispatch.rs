@@ -5,23 +5,15 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::{suspensions, write_fill_padding, UnparserEngine};
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::InfosetElement;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::infoset::InfosetNodeRef;
 use dfdl_core::io::VecByteSink;
-use dfdl_sir::semantic::{
-    ChoicePlan, FramingPlan, SemanticTerm, SemanticTermKind,
-    SequencePlan,
-};
-use crate::{
-    suspensions, write_fill_padding, UnparserEngine,
-};
-use dfdl_sir::types::{
-    LengthKind,
-    LengthUnits, NodeId, OccursCountKind, Utf16Width,
-};
+use dfdl_sir::semantic::{ChoicePlan, FramingPlan, SemanticTerm, SemanticTermKind, SequencePlan};
+use dfdl_sir::types::{LengthKind, LengthUnits, NodeId, OccursCountKind, Utf16Width};
 
 impl<'a> UnparserEngine<'a> {
     /// Dispatches unparsing of any schema term (`Element`, `Sequence`, `Choice`, or `GroupRef`),
@@ -203,7 +195,11 @@ impl<'a> UnparserEngine<'a> {
     /// # Normative References
     ///
     /// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) (Alignment, `leadingSkip`, and `fillByte`)
-    pub(crate) fn apply_left_framing(&mut self, framing: &FramingPlan, term: &SemanticTerm) -> DFDLResult<()> {
+    pub(crate) fn apply_left_framing(
+        &mut self,
+        framing: &FramingPlan,
+        term: &SemanticTerm,
+    ) -> DFDLResult<()> {
         let post_skip_pos = self
             .writer
             .position()

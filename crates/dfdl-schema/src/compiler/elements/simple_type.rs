@@ -11,7 +11,6 @@ use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_hir::properties::PropertyStore;
 use dfdl_xml::{XmlEvent, XmlReader};
 
-
 use super::facets::resolve_named_simple_base_in_slice;
 
 /// Parses the inner body of an `<xs:simpleType>` (inline or top-level) up to its closing `</xs:simpleType>`.
@@ -181,11 +180,12 @@ pub(crate) fn parse_simple_type_body(
                         // Use the first listed member type as the representative AST type for the union.
                         if let Some(first_type) = member_types.split_whitespace().next() {
                             // Resolve the first member QName in the current `<xs:union>` XML scope.
-                            let (parsed_type, _) = crate::compiler::elements::type_names::parse_xsd_type_name_in_scope(
-                                reader,
-                                first_type,
-                                xsd_prefixes,
-                            );
+                            let (parsed_type, _) =
+                                crate::compiler::elements::type_names::parse_xsd_type_name_in_scope(
+                                    reader,
+                                    first_type,
+                                    xsd_prefixes,
+                                );
                             match parsed_type {
                                 // First member is a built-in XSD simple type.
                                 XsdType::Simple(p) => {
@@ -248,15 +248,16 @@ pub(crate) fn parse_simple_type_body(
                         }
                         // Classify `@base` as built-in XSD simple type or named schema type.
                         let (parsed_st_type, is_xsd) =
-                            crate::compiler::elements::type_names::parse_xsd_type_name_in_scope(reader, base, xsd_prefixes);
+                            crate::compiler::elements::type_names::parse_xsd_type_name_in_scope(
+                                reader,
+                                base,
+                                xsd_prefixes,
+                            );
                         // Preserve exact XSD subtype flags for downstream facet validation.
                         if is_xsd {
                             let local_base = base.split_once(':').map_or(base, |(_, l)| l);
                             // Track raw numeric type (`decimal`/`integer`/`nonNegativeInteger`) for facet checks.
-                            if matches!(
-                                local_base,
-                                "decimal" | "integer" | "nonNegativeInteger"
-                            ) {
+                            if matches!(local_base, "decimal" | "integer" | "nonNegativeInteger") {
                                 props.meta_mut().xsd_raw_type = Some(String::from(local_base));
                             } else if local_base == "anyURI" {
                                 // Preserve URI type flag for runtime validation.
@@ -292,7 +293,11 @@ pub(crate) fn parse_simple_type_body(
                     {
                         // Resolve the member restriction's `@base` QName against in-scope namespaces.
                         let (parsed, _) =
-                            crate::compiler::elements::type_names::parse_xsd_type_name_in_scope(reader, base, xsd_prefixes);
+                            crate::compiler::elements::type_names::parse_xsd_type_name_in_scope(
+                                reader,
+                                base,
+                                xsd_prefixes,
+                            );
                         match parsed {
                             // Built-in simple base: adopt it if global lookup is enabled or no type is set yet.
                             XsdType::Simple(p) => {
@@ -314,8 +319,8 @@ pub(crate) fn parse_simple_type_body(
                                             Some(String::from(base));
                                     }
                                     // Temporarily fall back to `String` when forward-referenced.
-                                    xsd_type = resolved
-                                        .unwrap_or(XsdType::Simple(DfdlSimpleType::String));
+                                    xsd_type =
+                                        resolved.unwrap_or(XsdType::Simple(DfdlSimpleType::String));
                                     has_type_def = true;
                                 }
                             }
@@ -421,8 +426,7 @@ pub(crate) fn parse_simple_type_body(
                         owner_name,
                     };
                     crate::compiler::annotations::parse_annotation_container(
-            missing_property_policy,
-            
+                        missing_property_policy,
                         reader,
                         child_local,
                         &mut targets,

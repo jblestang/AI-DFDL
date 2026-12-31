@@ -153,7 +153,6 @@ use crate::compiler::{InvalidRestrictionPolicy, SchemaCompiler};
 use crate::xsd_ast::{XsdElement, XsdSchema, XsdType};
 use dfdl_hir::builder::compute_type_implicit_alignment;
 
-
 mod warnings;
 pub(crate) use self::warnings::check_facets_contradict_warnings;
 
@@ -490,7 +489,10 @@ impl SchemaCompiler<'_> {
                 }
                 // Expand any `dfdl:ref` named format references collected along the `repType` chain
                 // before converting `rep_props_resolved` into `ResolvedProperties`.
-                crate::compiler::annotations::resolve_ref_formats(&mut rep_props_resolved, &schema.defined_formats)?;
+                crate::compiler::annotations::resolve_ref_formats(
+                    &mut rep_props_resolved,
+                    &schema.defined_formats,
+                )?;
                 if let XsdType::Simple(st) = curr_rep {
                     // Daffodil requires `dfdlx:repType` to derive from `xs:integer` (not raw
                     // `xs:decimal`, strings, floats, booleans, hexBinary, or calendar types).
@@ -565,8 +567,7 @@ impl SchemaCompiler<'_> {
                 {
                     if let Some(rep_st) = resolved_props.rep_simple_type() {
                         super::required_props::validate_strict_required_simple_type_properties(
-                    self.missing_property_policy,
-                    
+                            self.missing_property_policy,
                             "repType",
                             &rep_type_str,
                             rep_st,
@@ -634,7 +635,10 @@ impl SchemaCompiler<'_> {
             } else {
                 // Distinguish a built-in XSD primitive type (forbidden directly as `repType`)
                 // from an unresolved user-defined `simpleType` QName.
-                let parsed = crate::compiler::elements::type_names::parse_xsd_type_name(&rep_type_str, &schema.xsd_prefixes);
+                let parsed = crate::compiler::elements::type_names::parse_xsd_type_name(
+                    &rep_type_str,
+                    &schema.xsd_prefixes,
+                );
                 if matches!(parsed, XsdType::Simple(_)) {
                     let msg = alloc::format!(
                         "Schema Definition Error: dfdlx:repType '{}' cannot be a primitive type (must be a named simpleType)",

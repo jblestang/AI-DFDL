@@ -147,8 +147,7 @@ pub(crate) fn parse_xsd_type_name_in_scope(
     // Trim surrounding XML whitespace on attribute values before splitting `prefix:local`.
     let clean = type_name.trim();
     // Check whether an unprefixed QName inherits the XML Schema namespace from `xmlns="..."`.
-    let default_ns_is_xsd =
-        reader.resolve_default_ns() == Some("http://www.w3.org/2001/XMLSchema");
+    let default_ns_is_xsd = reader.resolve_default_ns() == Some("http://www.w3.org/2001/XMLSchema");
     // Check explicit prefix binding first, then fall back to `xsd_prefixes` or default ns.
     let is_xsd = match clean.split_once(':') {
         // Prefixed type: verify against active reader scope or document-level XSD prefixes.

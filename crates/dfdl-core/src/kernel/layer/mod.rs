@@ -43,9 +43,9 @@ pub mod registry;
 mod test_mocks;
 
 pub use contract::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
-pub use registry::{find_layer, get_global_registry, is_known_layer, LayerRegistry};
 #[cfg(any(test, feature = "test-helpers"))]
 pub use registry::init_test_layers;
+pub use registry::{find_layer, get_global_registry, is_known_layer, LayerRegistry};
 #[cfg(any(feature = "std", test))]
 pub use registry::{set_default_layer_init, set_global_registry, LayerInitFn};
 
