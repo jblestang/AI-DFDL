@@ -76,27 +76,19 @@ pub(crate) fn collect_deferred_sdes(
                 } else {
                     DeferredSdeScope::Both
                 };
+                let target = BinarySdeTarget {
+                    hir_term,
+                    sem_term,
+                    simple_type,
+                    scope,
+                };
                 if matches!(
                     simple_type,
                     DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime
                 ) {
-                    check_static_binary_calendar_sde(
-                        ctx,
-                        hir_term,
-                        sem_term,
-                        simple_type,
-                        scope,
-                        &mut out,
-                    );
+                    check_static_binary_calendar_sde(ctx, &target, &mut out);
                 } else {
-                    check_static_binary_length_sde(
-                        ctx,
-                        hir_term,
-                        sem_term,
-                        simple_type,
-                        scope,
-                        &mut out,
-                    );
+                    check_static_binary_length_sde(ctx, &target, &mut out);
                 }
             }
         }
@@ -176,15 +168,26 @@ fn check_static_zoned_sde(
     }
 }
 
+/// Target element context shared by static binary length and calendar SDE checks.
+struct BinarySdeTarget<'a> {
+    hir_term: &'a CompiledTerm,
+    sem_term: &'a SemanticTerm,
+    simple_type: DfdlSimpleType,
+    scope: DeferredSdeScope,
+}
+
 /// Records static binary length/representation SDEs (tunable-dependent 1-bit checks remain runtime).
 fn check_static_binary_length_sde(
     ctx: &DeferredSdeCtx<'_>,
-    hir_term: &CompiledTerm,
-    sem_term: &SemanticTerm,
-    simple_type: DfdlSimpleType,
-    scope: DeferredSdeScope,
+    target: &BinarySdeTarget<'_>,
     out: &mut Vec<(NodeId, DeferredSdeScope, DeferredExprError)>,
 ) {
+    let BinarySdeTarget {
+        hir_term,
+        sem_term,
+        simple_type,
+        scope,
+    } = *target;
     let bf = sem_term
         .framing
         .binary_format_id
@@ -248,12 +251,15 @@ fn check_static_binary_length_sde(
 /// Records static binary calendar framing SDEs for non-prefixed, constant-length calendar elements.
 fn check_static_binary_calendar_sde(
     ctx: &DeferredSdeCtx<'_>,
-    hir_term: &CompiledTerm,
-    sem_term: &SemanticTerm,
-    simple_type: DfdlSimpleType,
-    scope: DeferredSdeScope,
+    target: &BinarySdeTarget<'_>,
     out: &mut Vec<(NodeId, DeferredSdeScope, DeferredExprError)>,
 ) {
+    let BinarySdeTarget {
+        hir_term,
+        sem_term,
+        simple_type,
+        scope,
+    } = *target;
     let cal_opt = sem_term
         .framing
         .calendar_plan_id

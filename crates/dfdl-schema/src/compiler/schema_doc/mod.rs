@@ -73,7 +73,8 @@ use crate::compiler::SchemaCompiler;
 use crate::resolver::SchemaResolver;
 use crate::xsd_ast::XsdSchema;
 
-pub use imports::resolve_schema_location;
+#[cfg(test)]
+pub(crate) use imports::resolve_schema_location;
 
 /// Mutable recursion state shared across root and included/imported schema document parses.
 pub(crate) struct SchemaDocState<'a> {
@@ -227,7 +228,9 @@ impl SchemaCompiler<'_> {
             element_form_default: schema.element_form_default,
         };
         // Parse the `<xs:element>` subtree as a global/top-level declaration (`true`).
-        let elem = self.parse_element_node(reader, name, attributes, location, node_ctx, true)?;
+        let elem = crate::compiler::elements::parse_element_node(
+            self.missing_property_policy,
+            reader, name, attributes, location, node_ctx, true)?;
         // Propagate per-element validation diagnostics to the schema-wide list.
         for v_err in &elem.properties.meta().validation_errors {
             schema.validation_errors.push(v_err.clone());
@@ -357,7 +360,9 @@ impl SchemaCompiler<'_> {
             ));
         }
         // Parse the inner `<xs:sequence>` or `<xs:choice>` content of the group.
-        let seq = self.parse_group_definition(
+        let seq = crate::compiler::groups::parse_group_definition(
+            self.missing_property_policy,
+            
             reader,
             &schema.xsd_prefixes,
             schema.target_namespace.as_deref(),
@@ -412,7 +417,7 @@ impl SchemaCompiler<'_> {
         }
         schema.has_schema_format = true;
         // DFDL annotation elements require unqualified property attributes, not `dfdl:*`.
-        Self::reject_dfdl_prefixed_attrs(attributes, "dfdl:format")?;
+        crate::compiler::annotations::reject_dfdl_prefixed_attrs(attributes, "dfdl:format")?;
         // Extract unqualified attribute-form DFDL properties and record in-scope xmlns bindings.
         extract_dfdl_attributes(attributes, &mut schema.global_format)?;
         schema
@@ -443,7 +448,7 @@ impl SchemaCompiler<'_> {
                     {
                         // Parse `<dfdl:property name="...">value</dfdl:property>` while
                         // checking `fmt_keys` for duplicates and disallowing empty/invalid forms.
-                        Self::parse_dfdl_property_element(
+                        crate::compiler::annotations::parse_dfdl_property_element(
                             reader,
                             sub_n,
                             sub_attrs,
@@ -467,7 +472,7 @@ impl SchemaCompiler<'_> {
             }
         }
         // Normalize `escapeSchemeRef` and `ref` lexical QNames using schema-root namespaces.
-        Self::resolve_qname_properties(reader, &mut schema.global_format)?;
+        crate::compiler::annotations::resolve_qname_properties(reader, &mut schema.global_format)?;
         Ok(())
     }
 
@@ -509,7 +514,7 @@ impl SchemaCompiler<'_> {
         // Use a temporary store because standalone `<dfdl:escapeScheme>` outside
         // `<dfdl:defineEscapeScheme>` is not registered as a named scheme.
         let mut dummy_store = PropertyStore::new();
-        Self::reject_dfdl_prefixed_attrs(attributes, "dfdl:escapeScheme")?;
+        crate::compiler::annotations::reject_dfdl_prefixed_attrs(attributes, "dfdl:escapeScheme")?;
         extract_dfdl_attributes(attributes, &mut dummy_store)?;
         // Drain the `<dfdl:escapeScheme>` subtree while validating nested properties.
         let mut depth: usize = 1;
@@ -527,7 +532,7 @@ impl SchemaCompiler<'_> {
                         && is_any_dfdl_ns(sub_n.namespace.as_deref(), sub_n.prefix.as_deref())
                     {
                         // Validate element-form `<dfdl:property>` children inside the escape scheme.
-                        Self::parse_dfdl_property_element(
+                        crate::compiler::annotations::parse_dfdl_property_element(
                             reader,
                             sub_n,
                             &sub_attrs,
@@ -861,10 +866,14 @@ impl SchemaCompiler<'_> {
                         self.parse_top_level_group(reader, &mut schema, &attributes)?;
                     } else if in_schema && is_xsd && local == "complexType" {
                         // Top-level named `<xs:complexType>` definition.
-                        self.parse_top_level_complex_type(reader, &mut schema, &attributes)?;
+                        types::parse_top_level_complex_type(
+                            self.missing_property_policy,
+                            reader, &mut schema, &attributes)?;
                     } else if in_schema && is_xsd && local == "simpleType" {
                         // Top-level named `<xs:simpleType>` definition.
-                        self.parse_top_level_simple_type(reader, &mut schema, &attributes)?;
+                        types::parse_top_level_simple_type(
+                            self.missing_property_policy,
+                            reader, &mut schema, &attributes)?;
                     } else if in_schema && is_xsd && (local == "import" || local == "include") {
                         // Schema composition via `<xs:import>` or `<xs:include>`.
                         self.parse_schema_import_or_include(
@@ -901,7 +910,7 @@ impl SchemaCompiler<'_> {
                         ));
                     } else if in_schema && is_dfdl && local == "defineVariable" {
                         // Top-level `<dfdl:defineVariable>` external/internal variable declaration.
-                        self.parse_define_variable_element(
+                        crate::compiler::annotations::parse_define_variable_element(
                             reader,
                             &attributes,
                             &schema.xsd_prefixes,
@@ -920,7 +929,7 @@ impl SchemaCompiler<'_> {
                         self.parse_global_dfdl_format(reader, &mut schema, &attributes)?;
                     } else if in_schema && is_dfdl && local == "defineFormat" {
                         // Named reusable `<dfdl:defineFormat>` template.
-                        Self::parse_define_format_element(
+                        crate::compiler::annotations::parse_define_format_element(
                             reader,
                             &attributes,
                             &mut schema.defined_formats,
@@ -929,7 +938,7 @@ impl SchemaCompiler<'_> {
                         )?;
                     } else if in_schema && is_dfdl && local == "defineEscapeScheme" {
                         // Named reusable `<dfdl:defineEscapeScheme>` definition.
-                        Self::parse_define_escape_scheme_element(
+                        crate::compiler::annotations::parse_define_escape_scheme_element(
                             reader,
                             &attributes,
                             &mut schema.defined_escape_schemes,
@@ -941,9 +950,9 @@ impl SchemaCompiler<'_> {
                     } else if in_schema && is_xsd && (local == "annotation" || local == "appinfo") {
                         // Skip `<xs:appinfo>` blocks whose `source` is not a recognized DFDL URI.
                         if local == "appinfo"
-                            && !Self::appinfo_source_is_dfdl(&attributes, &mut schema.global_format)
+                            && !crate::compiler::annotations::appinfo_source_is_dfdl(&attributes, &mut schema.global_format)
                         {
-                            Self::skip_element_subtree(reader, local)?;
+                            crate::compiler::annotations::skip_element_subtree(reader, local)?;
                             continue;
                         }
                         // Route schema-level `<xs:annotation>` / `<xs:appinfo>` contents into `schema`.
@@ -961,7 +970,9 @@ impl SchemaCompiler<'_> {
                             target_namespace: schema.target_namespace.as_deref(),
                             element_form_default: schema.element_form_default,
                         };
-                        self.parse_annotation_container(
+                        crate::compiler::annotations::parse_annotation_container(
+                self.missing_property_policy,
+                
                             reader,
                             local,
                             &mut targets,

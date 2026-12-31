@@ -1,30 +1,30 @@
-//! Canonical Pest-based tokenizer, delimiter-list splitter, and named-entity lookup
+//! Canonical zero-copy scanner, delimiter-list splitter, and named-entity lookup
 //! for DFDL character/byte entities and delimiter alternative specifications.
 //!
 //! # Architecture Role
 //!
-//! This module sits in the `no_std`-compatible core expression/property layer (using
-//! `alloc::vec::Vec`) and provides the single shared lexical representation (`RawEntityToken`)
-//! consumed by DFDL property decoding, delimiter alternative extraction, and string-literal
-//! entity evaluation. By delegating tokenization to the PEG grammar in `dfdl_entities.pest`,
-//! all callers agree on entity boundaries, escape precedence, and malformed-entity recovery.
+//! This module sits in the `no_std`-compatible core property layer (using `alloc::vec::Vec`)
+//! and provides the single shared lexical representation (`RawEntityToken`) consumed by DFDL
+//! property decoding, delimiter alternative extraction, and string-literal entity evaluation.
+//! A single deterministic O(n) byte scanner replaces the former `dfdl_entities.pest` PEG grammar,
+//! eliminating any dependency on `pest` / `pest_derive` in `properties` and `--no-default-features`
+//! builds while preserving identical token boundaries, escape precedence, and malformed-entity
+//! fallback semantics.
 //!
 //! # Key Invariants
 //!
 //! - **Zero-copy tokenization**: All slice fields on `RawEntityToken<'a>` borrow directly from
 //!   the caller's `&str` input without intermediate string allocation.
-//! - **Standard vs. delimiter mode**: `parse_entity_tokens` uses `Rule::entity_string` (where
-//!   `%,` is plain text and whitespace is literal), whereas `parse_delim_alt_tokens` uses
-//!   `Rule::delim_entity_string` (where `%,` produces `RawEntityToken::EscapedComma`).
+//! - **Standard vs. delimiter mode**: `parse_entity_tokens` treats `%,` as plain text and keeps
+//!   whitespace literal, whereas `parse_delim_alt_tokens` emits `RawEntityToken::EscapedComma`.
 //! - **Whitespace protection inside entities**: `parse_delim_alternatives` and
 //!   `first_delim_alternative` split on unescaped ASCII whitespace (` `, `\t`, `\r`, `\n`) while
 //!   preserving whitespace enclosed inside `%...;` entity references (e.g. `%#x 20;`).
 //! - **Non-failing tokenization**: Malformed numeric bodies (such as `%#x12G;`, `%#12a;`, or
-//!   `%#r41Z;`) fall through in the grammar to `ident_body` and surface as
-//!   `RawEntityToken::Named`, while an unclosed `%` produces `RawEntityToken::DanglingPercent`
-//!   with its 0-based byte offset so callers can emit context-appropriate diagnostics.
-//! - **Fast-path equivalence**: ASCII/percent-free inputs and common single-entity delimiter
-//!   patterns bypass Pest parsing while remaining strictly equivalent to the PEG grammar.
+//!   `%#r41Z;`) fall through to `RawEntityToken::Named`, while an unclosed `%` produces
+//!   `RawEntityToken::DanglingPercent` with its 0-based byte offset.
+//! - **Bounded input (`AUD-F09`)**: Inputs exceeding `MAX_ENTITY_INPUT_BYTES` (65 536 bytes)
+//!   return empty vectors (or `trimmed` in `first_delim_alternative`) cleanly without panicking.
 //!
 //! # Normative References
 //!
@@ -40,23 +40,9 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use pest::Parser;
 
-/// Private Pest-derived parser module generated from `expr/properties/dfdl_entities.pest`.
-///
-/// Isolated in a submodule with `#![allow(missing_docs)]` because `pest_derive::Parser`
-/// generates a `Rule` enum whose variants do not carry rustdoc comments.
-mod pest_grammar {
-    #![allow(missing_docs)]
-    use pest_derive::Parser;
-
-    /// PEG parser generated from `dfdl_entities.pest` for DFDL entity strings and delimiter lists.
-    #[derive(Parser)]
-    #[grammar = "properties/dfdl_entities.pest"]
-    pub(super) struct EntityPestParser;
-}
-
-use pest_grammar::{EntityPestParser, Rule};
+/// Maximum input byte length accepted by entity and delimiter scanners (`AUD-F09`).
+const MAX_ENTITY_INPUT_BYTES: usize = 65_536;
 
 /// Zero-copy lexical token produced by parsing a DFDL entity-bearing string or
 /// delimiter alternative.
@@ -77,8 +63,7 @@ pub enum RawEntityToken<'a> {
     /// Escaped literal percent sign (`%%`), representing a single `%` character.
     EscapedPercent,
     /// Escaped literal comma (`%,`), recognized only in delimiter alternative mode
-    /// (`Rule::delim_entity_string`) where unescaped commas can serve as list separators in
-    /// higher-level property syntax.
+    /// where unescaped commas can serve as list separators in higher-level property syntax.
     EscapedComma,
     /// Named entity, character-class entity, unrecognized identifier, or malformed numeric/raw-byte
     /// entity body enclosed in `%...;` (for example `"SP"`, `"NL"`, `"WSP*"`, `"ES"`, or `"#x12G"`).
@@ -235,102 +220,176 @@ pub fn lookup_named_single_char_entity(name: &str) -> Option<char> {
     })
 }
 
-/// Converts a single Pest AST `Pair<'a, Rule>` from `Rule::entity_string` or
-/// `Rule::delim_entity_string` into a `RawEntityToken<'a>` and appends it to `out`.
-///
-/// # Arguments
-///
-/// * `pair` — Child pair yielded by iterating the root `entity_string` or `delim_entity_string`
-///   parse tree.
-/// * `out` — Destination token buffer preserving source order.
-///
-/// # Behavior
-///
-/// * `plain_text` and `delim_plain` emit `RawEntityToken::Plain`.
-/// * `escaped_percent` (`%%`) and `escaped_comma` (`%,`) emit `EscapedPercent` and `EscapedComma`.
-/// * `dangling_percent` captures the 0-based byte offset of the unclosed `%`.
-/// * `entity_ref` inspects its single inner body rule (`raw_byte_body`, `hex_body`, `dec_body`,
-///   or `ident_body`). Because `dfdl_entities.pest` constrains `raw_byte_body` to exactly two
-///   hex digits (`#rXX`), `u8::from_str_radix` succeeds in normal operation, falling back to
-///   `RawEntityToken::Named` defensively if parsing ever fails.
-fn push_entity_pair<'a>(pair: pest::iterators::Pair<'a, Rule>, out: &mut Vec<RawEntityToken<'a>>) {
-    match pair.as_rule() {
-        // Literal text spans (both standard and delimiter-alternative plain rules).
-        Rule::plain_text | Rule::delim_plain => {
-            out.push(RawEntityToken::Plain(pair.as_str()));
-        }
-        // `%%` escape sequence.
-        Rule::escaped_percent => {
-            out.push(RawEntityToken::EscapedPercent);
-        }
-        // `%,` escape sequence (only reachable via `delim_entity_string`).
-        Rule::escaped_comma => {
-            out.push(RawEntityToken::EscapedComma);
-        }
-        // Standalone `%` with no matching valid `%...;` entity; record 0-based byte offset.
-        Rule::dangling_percent => {
-            out.push(RawEntityToken::DanglingPercent {
-                offset: pair.as_span().start(),
-            });
-        }
-        // `%...;` entity reference: unwrap the single `entity_body` inner pair.
-        Rule::entity_ref => {
-            let Some(body_pair) = pair.into_inner().next() else {
-                return;
-            };
-            let body = body_pair.as_str();
-            match body_pair.as_rule() {
-                // `%#rXX;`: strip 2-byte `#r` prefix and decode two hex digits into a raw byte.
-                Rule::raw_byte_body => {
-                    let hex = body.get(2..).unwrap_or("");
-                    if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                        out.push(RawEntityToken::RawByte {
-                            byte,
-                            raw_body: body,
-                        });
-                    } else {
-                        // Defensive fallback if `hex` ever fails to parse as `u8`.
-                        out.push(RawEntityToken::Named(body));
-                    }
-                }
-                // `%#x...;` or `%#X...;`: preserve case flag and strip 2-byte prefix.
-                Rule::hex_body => {
-                    let uppercase_x = body.starts_with("#X");
-                    let digits = body.get(2..).unwrap_or("");
-                    out.push(RawEntityToken::HexChar {
-                        digits,
-                        raw_body: body,
-                        uppercase_x,
-                    });
-                }
-                // `%#d...;` or `%#...;`: track `#d` presence and strip 2-byte or 1-byte prefix.
-                Rule::dec_body => {
-                    let has_d_prefix = body.starts_with("#d");
-                    let digits = if has_d_prefix {
-                        body.get(2..).unwrap_or("")
-                    } else {
-                        body.get(1..).unwrap_or("")
-                    };
-                    out.push(RawEntityToken::DecChar {
-                        digits,
-                        raw_body: body,
-                        has_d_prefix,
-                    });
-                }
-                // Named entity or malformed numeric body that fell through `raw_byte`/`hex`/`dec`.
-                Rule::ident_body => {
-                    out.push(RawEntityToken::Named(body));
-                }
-                // Ignore any unexpected inner rule.
-                _ => {}
-            }
-        }
-        // Ignore silent/boundary rules such as `EOI`.
-        _ => {}
-    }
+/// Returns `true` if `b` is an ASCII whitespace separator in DFDL delimiter lists (§12.3).
+#[inline]
+const fn is_ascii_delim_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
 
-/// Tokenizes a standard DFDL entity-bearing string using the `entity_string` PEG rule.
+/// Finds the byte index of the closing `;` of a `%...;` entity starting after `%`.
+///
+/// Stops and returns `None` if another `%` or end-of-slice is reached before `;`.
+/// Safe on arbitrary UTF-8 because `%` (0x25) and `;` (0x3B) are single-byte ASCII delimiters
+/// that can never appear inside a multi-byte UTF-8 sequence.
+#[inline]
+fn find_entity_end(bytes: &[u8], start_after_percent: usize) -> Option<usize> {
+    let mut j = start_after_percent;
+    while let Some(&b) = bytes.get(j) {
+        if b == b';' {
+            return Some(j);
+        }
+        if b == b'%' {
+            return None;
+        }
+        j = j.saturating_add(1);
+    }
+    None
+}
+
+/// Classifies the slice between `%` and `;` into a typed `RawEntityToken`, matching the exact
+/// precedence order of the former `dfdl_entities.pest` grammar:
+/// 1. `raw_byte_body`: `#r` followed by exactly 2 ASCII hex digits.
+/// 2. `hex_body`: `#x` or `#X` followed by 1+ ASCII hex digits.
+/// 3. `dec_body`: `#d` or `#` followed by 1+ ASCII decimal digits.
+/// 4. `ident_body`: everything else (including empty `""` for `%;` and malformed numeric bodies).
+#[inline]
+fn classify_entity_body(body: &str) -> RawEntityToken<'_> {
+    // 1. Raw single-byte entity: `%#rXX;`.
+    if body.len() == 4 {
+        if let Some(hex) = body.strip_prefix("#r") {
+            if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    return RawEntityToken::RawByte {
+                        byte,
+                        raw_body: body,
+                    };
+                }
+            }
+        }
+    }
+    // 2. Hexadecimal character reference: `%#x...;` or `%#X...;`.
+    if let Some(digits) = body.strip_prefix("#x") {
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return RawEntityToken::HexChar {
+                digits,
+                raw_body: body,
+                uppercase_x: false,
+            };
+        }
+    } else if let Some(digits) = body.strip_prefix("#X") {
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return RawEntityToken::HexChar {
+                digits,
+                raw_body: body,
+                uppercase_x: true,
+            };
+        }
+    }
+    // 3. Decimal character reference: `%#d...;` or `%#...;`.
+    if let Some(digits) = body.strip_prefix("#d") {
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return RawEntityToken::DecChar {
+                digits,
+                raw_body: body,
+                has_d_prefix: true,
+            };
+        }
+    } else if let Some(digits) = body.strip_prefix('#') {
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return RawEntityToken::DecChar {
+                digits,
+                raw_body: body,
+                has_d_prefix: false,
+            };
+        }
+    }
+    // 4. Fallback: named entity, character class, empty body (`%;`), or malformed numeric body.
+    RawEntityToken::Named(body)
+}
+
+/// Deterministic O(n) zero-copy scanner converting a DFDL entity string into `RawEntityToken`s.
+///
+/// Mirrors the exact precedence rules of `entity_string` (`allow_escaped_comma = false`) and
+/// `delim_entity_string` (`allow_escaped_comma = true`): `%%`, optional `%,`, `%...;`,
+/// dangling `%`, and maximal runs of plain text.
+fn scan_entity_tokens(input: &str, allow_escaped_comma: bool) -> Vec<RawEntityToken<'_>> {
+    if input.len() > MAX_ENTITY_INPUT_BYTES {
+        return Vec::new();
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            let next_idx = i.saturating_add(1);
+            let next = bytes.get(next_idx).copied();
+            // Priority 1: `%%` escaped literal percent.
+            if next == Some(b'%') {
+                out.push(RawEntityToken::EscapedPercent);
+                i = i.saturating_add(2);
+                continue;
+            }
+            // Priority 2: `%,` escaped comma (delimiter alternative mode only).
+            if allow_escaped_comma && next == Some(b',') {
+                out.push(RawEntityToken::EscapedComma);
+                i = i.saturating_add(2);
+                continue;
+            }
+            // Priority 3: `%body;` entity reference (must terminate before next `%` or EOF).
+            if let Some(semi) = find_entity_end(bytes, next_idx) {
+                let body = input.get(next_idx..semi).unwrap_or("");
+                out.push(classify_entity_body(body));
+                i = semi.saturating_add(1);
+                continue;
+            }
+            // Priority 4: dangling unclosed `%`.
+            out.push(RawEntityToken::DanglingPercent { offset: i });
+            i = next_idx;
+        } else {
+            // Maximal run of non-`%` bytes forms a single borrowed `Plain` slice.
+            let mut end = i.saturating_add(1);
+            while let Some(&nb) = bytes.get(end) {
+                if nb == b'%' {
+                    break;
+                }
+                end = end.saturating_add(1);
+            }
+            out.push(RawEntityToken::Plain(input.get(i..end).unwrap_or("")));
+            i = end;
+        }
+    }
+    out
+}
+
+/// Scans forward from `start` to the end of the current delimiter alternative, stopping at
+/// the first unshielded ASCII delimiter whitespace byte or EOF.
+///
+/// Escapes (`%%`, `%,`) and closed `%...;` entity bodies shield enclosed whitespace (e.g.
+/// `%#x 20;`) from splitting the alternative.
+#[inline]
+fn scan_delim_alt_end(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            let next_idx = i.saturating_add(1);
+            if matches!(bytes.get(next_idx), Some(b'%' | b',')) {
+                i = i.saturating_add(2);
+            } else if let Some(semi) = find_entity_end(bytes, next_idx) {
+                i = semi.saturating_add(1);
+            } else {
+                i = next_idx;
+            }
+        } else if is_ascii_delim_ws(b) {
+            break;
+        } else {
+            i = i.saturating_add(1);
+        }
+    }
+    i
+}
+
+/// Tokenizes a standard DFDL entity-bearing string.
 ///
 /// Unlike `parse_delim_alt_tokens`, `%,` is treated as literal plain text (`Plain`) and
 /// ASCII whitespace outside `%...;` is preserved verbatim inside `Plain` tokens.
@@ -342,7 +401,7 @@ fn push_entity_pair<'a>(pair: pest::iterators::Pair<'a, Rule>, out: &mut Vec<Raw
 /// # Returns
 ///
 /// Ordered `Vec<RawEntityToken<'_>>` covering the full `input` slice. Returns an empty vector
-/// when `input` is empty.
+/// when `input` is empty or exceeds `MAX_ENTITY_INPUT_BYTES`.
 ///
 /// # Normative References
 ///
@@ -357,30 +416,11 @@ pub fn parse_entity_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
             alloc::vec![RawEntityToken::Plain(input)]
         };
     }
-    let mut out = Vec::new();
-    // Bound Pest input length and recursion/call budget (`AUD-F09`).
-    const MAX_PEST_INPUT_BYTES: usize = 65_536;
-    if input.len() > MAX_PEST_INPUT_BYTES {
-        return out;
-    }
-    crate::util::init_pest_call_limit();
-    // Parse with the `entity_string` grammar (`SOI ~ entity_item* ~ EOI`).
-    let Ok(mut pairs) = EntityPestParser::parse(Rule::entity_string, input) else {
-        return out;
-    };
-    let Some(root) = pairs.next() else {
-        return out;
-    };
-    // Convert each grammar item into its corresponding `RawEntityToken`.
-    for item in root.into_inner() {
-        push_entity_pair(item, &mut out);
-    }
-    out
+    scan_entity_tokens(input, false)
 }
 
 /// Splits a whitespace-separated DFDL delimiter specification into individual alternative
-/// slices using the `delim_list` PEG rule, preserving whitespace enclosed inside `%...;`
-/// entity references.
+/// slices, preserving whitespace enclosed inside `%...;` entity references.
 ///
 /// # Arguments
 ///
@@ -391,42 +431,42 @@ pub fn parse_entity_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
 ///
 /// `Vec<&str>` of non-empty delimiter alternative slices in source order, with surrounding
 /// and separating ASCII whitespace (` `, `\t`, `\r`, `\n`) stripped. Returns an empty vector
-/// when `input` is empty or whitespace-only.
+/// when `input` is empty, whitespace-only, or exceeds `MAX_ENTITY_INPUT_BYTES`.
 ///
 /// # Normative References
 ///
 /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — Framing Delimiter Properties
 /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) — Whitespace-Separated Delimiter Alternatives
 pub fn parse_delim_alternatives(input: &str) -> Vec<&str> {
-    // Empty input has zero delimiter alternatives.
     if input.is_empty() {
         return Vec::new();
     }
     // Fast path: without ASCII whitespace, the entire non-empty input is a single alternative.
-    if !input
-        .bytes()
-        .any(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n')
-    {
+    if !input.bytes().any(is_ascii_delim_ws) {
         return alloc::vec![input];
     }
-    let mut alts = Vec::new();
-    // Parse with `delim_list` so `%...;` shields internal whitespace from splitting.
-    const MAX_PEST_INPUT_BYTES: usize = 65_536;
-    if input.len() > MAX_PEST_INPUT_BYTES {
+    if input.len() > MAX_ENTITY_INPUT_BYTES {
         return Vec::new();
     }
-    crate::util::init_pest_call_limit();
-    let Ok(mut pairs) = EntityPestParser::parse(Rule::delim_list, input) else {
-        return alts;
-    };
-    let Some(root) = pairs.next() else {
-        return alts;
-    };
-    // Collect each matched `delim_alt` span as a borrowed `&str`.
-    for item in root.into_inner() {
-        if item.as_rule() == Rule::delim_alt {
-            alts.push(item.as_str());
+    let bytes = input.as_bytes();
+    let mut alts = Vec::new();
+    let mut i: usize = 0;
+
+    while i < bytes.len() {
+        // Skip separating ASCII whitespace between alternatives.
+        while bytes.get(i).is_some_and(|&b| is_ascii_delim_ws(b)) {
+            i = i.saturating_add(1);
         }
+        if i >= bytes.len() {
+            break;
+        }
+        let end = scan_delim_alt_end(bytes, i);
+        if let Some(alt) = input.get(i..end) {
+            if !alt.is_empty() {
+                alts.push(alt);
+            }
+        }
+        i = end;
     }
     alts
 }
@@ -442,8 +482,8 @@ pub fn parse_delim_alternatives(input: &str) -> Vec<&str> {
 /// # Returns
 ///
 /// Borrowed slice of the first delimiter alternative, or `""` when `input` is empty or
-/// contains only ASCII whitespace. Falls back to `trimmed` if Pest ever fails to parse
-/// `Rule::delim_list`.
+/// contains only ASCII whitespace. Returns `trimmed` unchanged if `trimmed` exceeds
+/// `MAX_ENTITY_INPUT_BYTES`.
 ///
 /// # Normative References
 ///
@@ -455,31 +495,17 @@ pub fn first_delim_alternative(input: &str) -> &str {
         return "";
     }
     // Fast path: if no ASCII whitespace remains, `trimmed` is the sole alternative.
-    if !trimmed
-        .bytes()
-        .any(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n')
-    {
+    if !trimmed.bytes().any(is_ascii_delim_ws) {
         return trimmed;
     }
-    // Run `delim_list` so `%...;` entities containing spaces (e.g. `%#x 20;`) stay intact.
-    const MAX_PEST_INPUT_BYTES: usize = 65_536;
-    if trimmed.len() > MAX_PEST_INPUT_BYTES {
+    if trimmed.len() > MAX_ENTITY_INPUT_BYTES {
         return trimmed;
     }
-    crate::util::init_pest_call_limit();
-    let Ok(mut pairs) = EntityPestParser::parse(Rule::delim_list, trimmed) else {
-        return trimmed;
-    };
-    let Some(root) = pairs.next() else {
-        return trimmed;
-    };
-    // Return the first `delim_alt` span, or `""` if `trimmed` had no alternatives.
-    root.into_inner()
-        .find(|item| item.as_rule() == Rule::delim_alt)
-        .map_or("", |item| item.as_str())
+    let end = scan_delim_alt_end(trimmed.as_bytes(), 0);
+    trimmed.get(..end).unwrap_or(trimmed)
 }
 
-/// Tokenizes a single DFDL delimiter alternative using the `delim_entity_string` PEG rule.
+/// Tokenizes a single DFDL delimiter alternative.
 ///
 /// Unlike `parse_entity_tokens`, this recognizes `%,` as `RawEntityToken::EscapedComma` in
 /// addition to `%%`, named/numeric/raw-byte entities, dangling `%`, and literal plain text.
@@ -492,14 +518,13 @@ pub fn first_delim_alternative(input: &str) -> &str {
 /// # Returns
 ///
 /// Ordered `Vec<RawEntityToken<'_>>` representing the tokens in `input`. Returns an empty
-/// vector when `input` is empty.
+/// vector when `input` is empty or exceeds `MAX_ENTITY_INPUT_BYTES`.
 ///
 /// # Performance
 ///
-/// Avoids invoking Pest when `input` contains no `%` or when `input` matches one of the 15
-/// most frequent standard delimiter entity patterns (single-entity `%NL;`, `%CR;`, `%LF;`,
-/// `%SP;`, `%HT;`, `%NUL;`, `%ES;`, `%WSP;`, `%WSP*;`, `%WSP+;`, `%NEL;`, `%LS;`, `%FF;`,
-/// `%VT;`, and the two-entity `"%CR;%LF;"` sequence).
+/// Avoids scanning when `input` contains no `%` or when `input` matches one of the 15
+/// most frequent standard delimiter entity patterns (`%NL;`, `%CR;`, `%LF;`, `%SP;`, `%HT;`,
+/// `%NUL;`, `%ES;`, `%WSP;`, `%WSP*;`, `%WSP+;`, `%NEL;`, `%LS;`, `%FF;`, `%VT;`, `"%CR;%LF;"`).
 ///
 /// # Normative References
 ///
@@ -536,28 +561,9 @@ pub fn parse_delim_alt_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
         }
         _ => {}
     }
-    let mut out = Vec::new();
-    // General fallback: parse via `delim_entity_string` so `%,` and arbitrary sequences work.
-    const MAX_PEST_INPUT_BYTES: usize = 65_536;
-    if input.len() > MAX_PEST_INPUT_BYTES {
-        return Vec::new();
-    }
-    crate::util::init_pest_call_limit();
-    let Ok(mut pairs) = EntityPestParser::parse(Rule::delim_entity_string, input) else {
-        return out;
-    };
-    let Some(root) = pairs.next() else {
-        return out;
-    };
-    // Emit each parsed item into `out`.
-    for item in root.into_inner() {
-        push_entity_pair(item, &mut out);
-    }
-    out
+    scan_entity_tokens(input, true)
 }
 
-/// Unit tests verifying Pest entity tokenization, delimiter alternative splitting,
-/// malformed-entity fallback, scalar decoding, and fast-path parity.
 /// Returns `true` when a single delimiter alternative can match zero characters (`%ES;` or `%WSP*;`).
 #[inline]
 pub(crate) fn is_empty_matching_delim_token(tok: &str) -> bool {
@@ -571,6 +577,8 @@ pub(crate) fn is_empty_matching_delim_token(tok: &str) -> bool {
             .all(|t| matches!(t, RawEntityToken::Named("ES" | "WSP*")))
 }
 
+/// Unit tests verifying zero-copy entity scanning, delimiter alternative splitting,
+/// malformed-entity fallback, scalar decoding, fast-path parity, and edge cases.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,9 +588,7 @@ mod tests {
     /// and a trailing unclosed `%` with its exact 0-based byte offset.
     #[test]
     fn parses_standard_entities_and_escapes() {
-        // Act: tokenize a string containing every `RawEntityToken` variant except `EscapedComma`.
         let toks = parse_entity_tokens("a%%b%SP;%#x0A;%#13;%#r41;%");
-        // Assert: verify exact token variants, stripped slices, decoded byte 0x41, and offset 25.
         assert_eq!(
             toks,
             alloc::vec![
@@ -614,17 +620,14 @@ mod tests {
     /// plain text (including embedded spaces) and named entities.
     #[test]
     fn splits_delimiter_alternatives_preserving_entity_whitespace() {
-        // Assert: `%#x 20;` keeps its internal space while outer spaces split 5 alternatives.
         assert_eq!(
             parse_delim_alternatives("%NL; %WSP*; %, ; %#x 20;"),
             alloc::vec!["%NL;", "%WSP*;", "%,", ";", "%#x 20;"]
         );
-        // Assert: `%,` tokenizes as `EscapedComma` in delimiter alternative mode.
         assert_eq!(
             parse_delim_alt_tokens("%,%CR;"),
             alloc::vec![RawEntityToken::EscapedComma, RawEntityToken::Named("CR"),]
         );
-        // Assert: literal spaces inside a single delimiter alternative stay inside `Plain`.
         assert_eq!(
             parse_delim_alt_tokens("a b%,%CR;"),
             alloc::vec![
@@ -636,10 +639,9 @@ mod tests {
     }
 
     /// Verifies that malformed raw-byte, hex, and decimal entity bodies (`#r41Z`, `#x12G`,
-    /// `#12a`) do not fail parsing and instead fall through to `ident_body` as `Named` tokens.
+    /// `#12a`) do not fail parsing and instead fall through as `Named` tokens.
     #[test]
     fn malformed_numeric_bodies_fall_through_to_named() {
-        // Assert: invalid trailing digits cause each entity to match `ident_body` as `Named`.
         assert_eq!(
             parse_entity_tokens("%#r41Z;%#x12G;%#12a;"),
             alloc::vec![
@@ -654,7 +656,6 @@ mod tests {
     /// both `allow_d_prefix = false` and `true`, plus `first_delim_alternative` edge cases.
     #[test]
     fn decodes_chars_and_extracts_first_delimiter_alternative() {
-        // Assert: lowercase `%#x41;` decodes to `'A'` regardless of `allow_d_prefix`.
         assert_eq!(
             RawEntityToken::HexChar {
                 digits: "41",
@@ -664,7 +665,6 @@ mod tests {
             .decode_char(false),
             Some('A')
         );
-        // Assert: `%#d66;` is rejected when `allow_d_prefix` is `false`.
         assert_eq!(
             RawEntityToken::DecChar {
                 digits: "66",
@@ -674,7 +674,6 @@ mod tests {
             .decode_char(false),
             None
         );
-        // Assert: `%#d66;` decodes to `'B'` (ASCII 66) when `allow_d_prefix` is `true`.
         assert_eq!(
             RawEntityToken::DecChar {
                 digits: "66",
@@ -684,33 +683,96 @@ mod tests {
             .decode_char(true),
             Some('B')
         );
-        // Assert: leading whitespace is trimmed and entity-internal whitespace is preserved.
         assert_eq!(first_delim_alternative("  %#x 20; , "), "%#x 20;");
-        // Assert: `%%` followed by `%NL;` remains a single first alternative before `:`.
         assert_eq!(first_delim_alternative("%%%NL; :"), "%%%NL;");
     }
 
     /// Verifies that all 15 exact-match fast-path arms in `parse_delim_alt_tokens` produce
-    /// identical token vectors to the full Pest `Rule::delim_entity_string` parser.
+    /// identical token vectors to the general `scan_entity_tokens` scanner.
     #[test]
     fn fast_path_matches_standard_delimiter_entities() {
-        // Iterate over every fast-path pattern defined in `parse_delim_alt_tokens`.
         for pat in [
             "%NL;", "%CR;", "%LF;", "%SP;", "%HT;", "%NUL;", "%ES;", "%WSP;", "%WSP*;", "%WSP+;",
             "%NEL;", "%LS;", "%FF;", "%VT;", "%CR;%LF;",
         ] {
-            // Compute reference tokens directly via `EntityPestParser::parse`.
-            let mut expected = Vec::new();
-            if let Ok(mut pairs) = EntityPestParser::parse(Rule::delim_entity_string, pat) {
-                if let Some(root) = pairs.next() {
-                    for item in root.into_inner() {
-                        push_entity_pair(item, &mut expected);
-                    }
-                }
-            }
-            // Assert: Pest produced a non-empty token list and matches the fast-path output.
-            assert!(!expected.is_empty(), "pest failed for {pat}");
+            let expected = scan_entity_tokens(pat, true);
+            assert!(!expected.is_empty(), "scanner returned empty for {pat}");
             assert_eq!(parse_delim_alt_tokens(pat), expected, "mismatch for {pat}");
         }
+    }
+
+    /// Verifies edge-case parity with the former `dfdl_entities.pest` PEG priority rules:
+    /// empty `%;`, dangling `%` before a valid entity, `%%;`, `%,;` mode distinction,
+    /// uppercase `#X`, `#d` prefix, raw bytes (`%#rFF;`, `%#r0;`), UTF-8 text, and multi-whitespace
+    /// delimiter lists.
+    #[test]
+    fn scanner_edge_cases_and_peg_parity() {
+        // Empty entity body `%;` -> Named("").
+        assert_eq!(
+            parse_entity_tokens("%;"),
+            alloc::vec![RawEntityToken::Named("")]
+        );
+        // `%` followed by non-`;` text and another `%SP;` -> DanglingPercent(0), Plain, Named.
+        assert_eq!(
+            parse_entity_tokens("%foo%SP;"),
+            alloc::vec![
+                RawEntityToken::DanglingPercent { offset: 0 },
+                RawEntityToken::Plain("foo"),
+                RawEntityToken::Named("SP"),
+            ]
+        );
+        // `%%;` consumes `%%` as EscapedPercent leaving literal `;`.
+        assert_eq!(
+            parse_entity_tokens("%%;"),
+            alloc::vec![RawEntityToken::EscapedPercent, RawEntityToken::Plain(";")]
+        );
+        // `%,;` in standard mode parses as Named(","), vs EscapedComma + Plain(";") in delim mode.
+        assert_eq!(
+            parse_entity_tokens("%,;"),
+            alloc::vec![RawEntityToken::Named(",")]
+        );
+        assert_eq!(
+            parse_delim_alt_tokens("%,;"),
+            alloc::vec![RawEntityToken::EscapedComma, RawEntityToken::Plain(";")]
+        );
+        // Uppercase `#X`, `#d`, valid raw byte `#rFF`, and 1-digit malformed raw byte `#r0`.
+        assert_eq!(
+            parse_entity_tokens("%#X41;%#d65;%#rFF;%#r0;"),
+            alloc::vec![
+                RawEntityToken::HexChar {
+                    digits: "41",
+                    raw_body: "#X41",
+                    uppercase_x: true,
+                },
+                RawEntityToken::DecChar {
+                    digits: "65",
+                    raw_body: "#d65",
+                    has_d_prefix: true,
+                },
+                RawEntityToken::RawByte {
+                    byte: 0xFF,
+                    raw_body: "#rFF",
+                },
+                RawEntityToken::Named("#r0"),
+            ]
+        );
+        // Multi-byte UTF-8 inside plain text and entity bodies preserves offsets cleanly.
+        assert_eq!(
+            parse_entity_tokens("é%α;%"),
+            alloc::vec![
+                RawEntityToken::Plain("é"),
+                RawEntityToken::Named("α"),
+                RawEntityToken::DanglingPercent { offset: 6 },
+            ]
+        );
+        // Multi-whitespace delimiter list with leading/trailing tabs/newlines and shielded space.
+        assert_eq!(
+            parse_delim_alternatives("\t\r\n %SP; \t %#x\t20;\r\n%,\n"),
+            alloc::vec!["%SP;", "%#x\t20;", "%,"]
+        );
+        assert!(parse_delim_alternatives("  \t\r\n  ").is_empty());
+        assert_eq!(first_delim_alternative("  \t\r\n  "), "");
+        assert!(is_empty_matching_delim_token("%ES;%WSP*;"));
+        assert!(!is_empty_matching_delim_token("%SP;"));
     }
 }

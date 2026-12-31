@@ -10,32 +10,19 @@ use dfdl_sir::semantic::choice::{
 };
 use dfdl_sir::types::{NodeId, SequenceKind};
 
-/// Lowers a `CompiledChoice` and its term properties into a `ChoicePlan`.
-///
-/// Performs a single pass over `choice.branches` in schema declaration order to build:
-/// 1. Parse-time exact keys (`exact_keys`) and numeric ranges (`key_ranges`) when
-///    `dfdl:choiceDispatchKey` is present.
-/// 2. Per-branch JIT single-byte tags (`single_byte_tag`) and duplicate-tag detection.
-/// 3. The default empty-on-unparse branch (`default_empty_branch`).
-/// 4. The sorted `unparse_first_elements` map with UPA ambiguity tracking.
-/// 5. An optional `CompiledLookAheadDispatch` when `dispatch_bound_op` is a valid
-///    `BoundExprOp::LookAheadU64`.
-///
-/// # Arguments
-///
-/// * `terms` - Full slice of compiled IR terms from the schema.
-/// * `choice_term` - The `CompiledTerm` owning `choice` (supplies resolved properties).
-/// * `choice` - Compiled branch list (`CompiledChoice`) for `choice_term`.
-/// * `can_be_empty` - Slice indexed by `NodeId.0 as usize` indicating whether each term
-///   can produce zero infoset events on unparse.
-/// * `skippable` - Slice indexed by `NodeId.0 as usize` indicating whether each term can
-///   be skipped entirely on unparse (e.g., hidden groups or sequences of hidden terms).
-/// * `dispatch_bound_op` - Optional pre-bound expression operation for
-///   `dfdl:choiceDispatchKey`, if expression lowering succeeded.
-///
-/// # Returns
-///
-/// A fully populated `ChoicePlan` ready for parse and unparse execution.
+/// Shared lowering context passed to [`lower_choice_plan`].
+pub(crate) struct ChoiceLowerCtx<'a> {
+    /// Full compiled HIR term slice.
+    pub(crate) terms: &'a [CompiledTerm],
+    /// Memoized per-term `can_be_empty` flags indexed by `NodeId`.
+    pub(crate) can_be_empty: &'a [bool],
+    /// Memoized per-term choice-match skippability flags indexed by `NodeId`.
+    pub(crate) skippable: &'a [bool],
+    /// Optional prebound `choiceDispatchKey` fast-path op.
+    pub(crate) dispatch_bound_op: Option<&'a dfdl_sir::semantic::BoundExprOp>,
+}
+
+/// Lowers a `CompiledChoice` and its branches into a dispatchable `ChoicePlan`.
 ///
 /// # Normative References
 ///
@@ -45,13 +32,16 @@ use dfdl_sir::types::{NodeId, SequenceKind};
 /// - [DFDL 1.0 §15.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570196)
 /// - [DFDL 1.0 §15.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570197)
 pub fn lower_choice_plan(
-    terms: &[CompiledTerm],
+    ctx: &ChoiceLowerCtx<'_>,
     choice_term: &CompiledTerm,
     choice: &CompiledChoice,
-    can_be_empty: &[bool],
-    skippable: &[bool],
-    dispatch_bound_op: Option<&dfdl_sir::semantic::BoundExprOp>,
 ) -> dfdl_types::error::DFDLResult<ChoicePlan> {
+    let ChoiceLowerCtx {
+        terms,
+        can_be_empty,
+        skippable,
+        dispatch_bound_op,
+    } = *ctx;
     let props = &choice_term.properties;
     // Direct dispatch is active whenever either a lowered AST or raw property string exists.
     let has_dispatch_key =

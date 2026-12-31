@@ -9,7 +9,8 @@ description = "Core DFDL engine vocabulary, types, panic-free utilities, and exe
 license = "MIT OR Apache-2.0"
 
 [features]
-default = []
+default = ["expr-parser"]
+expr-parser = ["dep:pest", "dep:pest_derive"]
 std = ["dfdl-encodings/std", "dfdl-regex/std", "dfdl-types/std", "dfdl-io/std", "dfdl-infoset/std"]
 test-helpers = ["std"]
 
@@ -19,8 +20,8 @@ dfdl-infoset = { path = "../dfdl-infoset", default-features = false }
 dfdl-io = { path = "../dfdl-io", default-features = false }
 dfdl-regex = { path = "../dfdl-regex" }
 dfdl-types = { path = "../dfdl-types", default-features = false }
-pest = { version = "2.7", default-features = false }
-pest_derive = { version = "2.7", default-features = false }
+pest = { version = "2.7", default-features = false, optional = true }
+pest_derive = { version = "2.7", default-features = false, optional = true }
 
 
 [lints]

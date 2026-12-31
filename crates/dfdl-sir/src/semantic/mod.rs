@@ -72,6 +72,8 @@ pub mod framing;
 pub mod group_ref;
 /// HIR-to-SIR schema lowering pass types (`SemanticSchema`, `SemanticTerm`).
 pub mod lowering;
+/// Leaf pad-character descriptors (`CompiledPadSpec`, `CompiledPadEncoding`) shared by format and calendar plans.
+mod pad;
 /// Pure SIR path-step matching and direct-child traversal shared with HIR validation.
 #[doc(hidden)]
 pub mod path_match;
@@ -124,10 +126,9 @@ pub use expr_plan::{
     VarSlot,
 };
 pub use format::{
-    BinaryFormatPlan, BinaryFormatPlanId, CompiledPadEncoding, CompiledPadSpec, ExtendedFramingId,
-    ExtendedFramingPlan, OutputNewLineKind, PrefixLengthExtras, PropertyIntrospectionId,
-    PropertyIntrospectionPlan, StaticTextFormatExtras, StopValueAlt, StopValuePlan, TextFormatPlan,
-    TextFormatPlanId,
+    BinaryFormatPlan, BinaryFormatPlanId, ExtendedFramingId, ExtendedFramingPlan,
+    OutputNewLineKind, PrefixLengthExtras, PropertyIntrospectionId, PropertyIntrospectionPlan,
+    StaticTextFormatExtras, StopValueAlt, StopValuePlan, TextFormatPlan, TextFormatPlanId,
 };
 pub use framing::{
     collect_enclosing_group_chain, text_boolean_requires_equal_length_from_framing,
@@ -140,6 +141,7 @@ pub use lowering::{
     EncodedUnparseDelimKey, EncodedUnparseDelimResult, NamespaceEnvId, RuntimeTunables,
     SchemaCapabilities, SemanticSchema, SemanticSchemaParts, SemanticTerm, SemanticTermKind,
 };
+pub use pad::{CompiledPadEncoding, CompiledPadSpec};
 pub use sequence::{
     separator_obligation, CardinalityKind, DefaultSynthesisKind, FixedBinaryFieldStep,
     FixedBinaryIneligibilityReason, FixedBinaryScalarCodec, FixedBinarySequencePlan,

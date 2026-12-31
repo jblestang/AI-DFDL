@@ -32,75 +32,7 @@
 //! - [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228) (Forward References & Suspension)
 
 /// Conservative three-state analysis lattice distinguishing proven absence from uncertainty.
-///
-/// Only `Requirement::NotRequired` authorizes omitting runtime tracking or optimizations;
-/// `Requirement::Unknown` must preserve conservative execution or reject specialized lowering.
-///
-/// # Lattice Ordering
-///
-/// Ordered monotonically as `NotRequired < Unknown < Required` under `Requirement::join`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Requirement {
-    /// Statically proven unnecessary across every reachable schema context.
-    NotRequired,
-    /// Statically proven required by at least one reachable schema construct.
-    Required,
-    /// Analysis encountered unresolved paths, unparsed expressions, multi-context ambiguity,
-    /// or resource bounds and cannot prove absence.
-    #[default]
-    Unknown,
-}
-
-impl Requirement {
-    /// Returns `true` when the runtime must conservatively enable the tracked behavior
-    /// (`Required` or `Unknown`).
-    ///
-    /// # Returns
-    ///
-    /// `true` for `Requirement::Required` and `Requirement::Unknown`; `false` only for
-    /// `Requirement::NotRequired`.
-    #[inline]
-    #[must_use]
-    pub const fn is_needed(self) -> bool {
-        // Conservatively treat `Unknown` identically to `Required`.
-        !matches!(self, Self::NotRequired)
-    }
-
-    /// Returns `true` only when the requirement is statically proven absent (`NotRequired`).
-    ///
-    /// # Returns
-    ///
-    /// `true` iff `self` is `Requirement::NotRequired`.
-    #[inline]
-    #[must_use]
-    pub const fn is_proven_not_required(self) -> bool {
-        matches!(self, Self::NotRequired)
-    }
-
-    /// Monotone join in the lattice `NotRequired < Unknown < Required`.
-    ///
-    /// # Arguments
-    ///
-    /// - `self`: Left lattice operand.
-    /// - `other`: Right lattice operand.
-    ///
-    /// # Returns
-    ///
-    /// The least upper bound of `self` and `other`: `Required` if either is `Required`,
-    /// else `Unknown` if either is `Unknown`, else `NotRequired`.
-    #[inline]
-    #[must_use]
-    pub const fn join(self, other: Self) -> Self {
-        match (self, other) {
-            // `Required` is the top element and dominates both `Unknown` and `NotRequired`.
-            (Self::Required, _) | (_, Self::Required) => Self::Required,
-            // `Unknown` dominates `NotRequired` when neither branch proves `Required`.
-            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
-            // Absence holds only when both combined contexts prove `NotRequired`.
-            (Self::NotRequired, Self::NotRequired) => Self::NotRequired,
-        }
-    }
-}
+pub use crate::types::Requirement;
 
 /// Static occurrence and calculated-value presence classification for a schema term.
 ///

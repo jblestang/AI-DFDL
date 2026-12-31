@@ -17,6 +17,7 @@ pub mod entities;
 pub mod entity_parser;
 pub mod keys;
 pub mod parsers;
+pub mod syntax;
 
 pub use entities::{
     decode_dfdl_character_entities, decode_pad_character, decode_tdml_dfdl_entities,
@@ -30,3 +31,4 @@ pub use parsers::{
     parse_byte_order, validate_literal_character_nil_value, validate_logical_value_nil_value,
     validate_text_standard_distinctness, TextStandardDistinctness,
 };
+pub use syntax::PropertySyntax;

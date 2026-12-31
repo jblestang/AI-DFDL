@@ -26,177 +26,7 @@
 //! - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222) (Expression Functions)
 //! - [XPath 2.0](https://www.w3.org/TR/xpath20/) (Base Expression Grammar and Semantics)
 
-extern crate alloc;
-use alloc::boxed::Box;
-use alloc::vec::Vec;
-
-use super::path::InfosetPath;
-use dfdl_infoset::value::DfdlValue;
-use dfdl_types::types::QName;
-
-/// Unary prefix operators supported in DFDL expressions.
-///
-/// Covers XPath 2.0 arithmetic unary signs (`+`, `-`) and logical negation (`not`),
-/// evaluated according to DFDL numeric coercion and Effective Boolean Value (EBV) rules.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
-/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnaryOp {
-    /// Unary arithmetic identity (`+expr`).
-    ///
-    /// Preserves the numeric value of the operand after numeric type validation.
-    Plus,
-    /// Unary arithmetic negation (`-expr`).
-    ///
-    /// Negates numeric values (integer, decimal, float, or double), propagating signed-zero
-    /// and `NaN` semantics for floating-point operands.
-    Negate,
-    /// Logical negation (`not expr`).
-    ///
-    /// Coerces the operand to its Effective Boolean Value (EBV) and inverts the boolean result.
-    /// Note that in XPath/DFDL syntax this corresponds to `fn:not(...)` as well as unary logical
-    /// negation forms accepted by the parser.
-    Not,
-}
-
-/// Binary infix operators supported in DFDL expressions.
-///
-/// Includes arithmetic, value/node comparison, and short-circuiting logical connectives
-/// defined by the DFDL 1.0 subset of XPath 2.0.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
-/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BinaryOp {
-    /// Arithmetic addition (`+`).
-    ///
-    /// Performs numeric promotion across `xs:integer`, `xs:decimal`, `xs:float`, and `xs:double`.
-    Add,
-    /// Arithmetic subtraction (`-`).
-    ///
-    /// Subtracts the right-hand numeric operand from the left-hand numeric operand.
-    Sub,
-    /// Arithmetic multiplication (`*`).
-    ///
-    /// Multiplies two numeric operands using XPath 2.0 numeric promotion rules.
-    Mul,
-    /// Numeric division (`div`).
-    ///
-    /// Returns a floating-point or decimal quotient rather than truncating to an integer
-    /// (use `IDiv` for truncating integer division).
-    Div,
-    /// Truncating integer division (`idiv`).
-    ///
-    /// Divides two numeric operands and truncates the quotient toward zero as an integer.
-    IDiv,
-    /// Modulo / remainder operator (`mod`).
-    ///
-    /// Computes the remainder after truncating division; the result takes the sign of the
-    /// dividend per XPath 2.0 rules.
-    Mod,
-    /// Equality comparison (`=`).
-    ///
-    /// Compares scalar values (with numeric promotion where applicable) and yields `xs:boolean`.
-    Eq,
-    /// Inequality comparison (`!=`).
-    ///
-    /// Returns the logical negation of `Eq` for comparable scalar operands.
-    Ne,
-    /// Strictly less-than comparison (`<`).
-    ///
-    /// Orders numeric, string, date/time, or boolean values per XPath 2.0 comparison rules.
-    Lt,
-    /// Less-than-or-equal comparison (`<=`).
-    ///
-    /// Returns `true` when the left operand orders before or equal to the right operand.
-    Le,
-    /// Strictly greater-than comparison (`>`).
-    ///
-    /// Orders numeric, string, date/time, or boolean values per XPath 2.0 comparison rules.
-    Gt,
-    /// Greater-than-or-equal comparison (`>=`).
-    ///
-    /// Returns `true` when the left operand orders after or equal to the right operand.
-    Ge,
-    /// Logical conjunction (`and`).
-    ///
-    /// Coerces operands to Effective Boolean Value (EBV) and short-circuits if the left operand
-    /// evaluates to `false`.
-    And,
-    /// Logical disjunction (`or`).
-    ///
-    /// Coerces operands to Effective Boolean Value (EBV) and short-circuits if the left operand
-    /// evaluates to `true`.
-    Or,
-}
-
-/// Abstract Syntax Tree (AST) node representing a compiled DFDL expression.
-///
-/// Produced by `crate::expr::parse_expr` and consumed by both compile-time schema analysis
-/// and runtime expression evaluation across parser/unparser contexts.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215)
-/// - [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217)
-/// - [DFDL 1.0 §18.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570220)
-#[derive(Debug, Clone, PartialEq)]
-pub enum ExprAst {
-    /// Constant literal value (integer, decimal, double, string, or boolean).
-    ///
-    /// Never accesses the Infoset document or external variables.
-    Literal(DfdlValue),
-    /// DFDL variable reference (e.g., `$var`, `$ns:var`, or Clark-expanded `$QName`).
-    ///
-    /// Resolved against the active variable map in scope, including `dfdl:newVariableInstance`
-    /// and `dfdl:setVariable` bindings.
-    Variable(QName),
-    /// Infoset location path reference (e.g., `../header/len`, `/root/body`, or `.`).
-    ///
-    /// Resolved relative to the current Infoset evaluation node (or document root for absolute
-    /// paths) using 1-based predicate indexing where specified.
-    Path(InfosetPath),
-    /// Conditional `if (cond) then A else B` expression node.
-    ///
-    /// Evaluates `cond` to its Effective Boolean Value first and only evaluates the selected
-    /// branch (`then_expr` or `else_expr`).
-    IfThenElse {
-        /// Condition sub-expression coerced to an Effective Boolean Value (`xs:boolean`).
-        cond: Box<ExprAst>,
-        /// Branch expression evaluated and returned when `cond` is `true`.
-        then_expr: Box<ExprAst>,
-        /// Branch expression evaluated and returned when `cond` is `false`.
-        else_expr: Box<ExprAst>,
-    },
-    /// Unary prefix operation node (`+expr`, `-expr`, or `not expr`).
-    Unary {
-        /// Unary operator applied to `expr`.
-        op: UnaryOp,
-        /// Operand sub-expression.
-        expr: Box<ExprAst>,
-    },
-    /// Binary infix operation node (`left op right`).
-    Binary {
-        /// Binary arithmetic, comparison, or logical operator.
-        op: BinaryOp,
-        /// Left-hand operand sub-expression (evaluated first for short-circuiting ops).
-        left: Box<ExprAst>,
-        /// Right-hand operand sub-expression.
-        right: Box<ExprAst>,
-    },
-    /// Function invocation node (e.g., `fn:concat(a, b)` or `dfdl:valueLength(., 'bytes')`).
-    FnCall {
-        /// Qualified function name (namespace URI/prefix plus local function name).
-        name: QName,
-        /// Positional argument sub-expressions evaluated left-to-right before dispatch.
-        args: Vec<ExprAst>,
-    },
-}
+pub use super::model::{BinaryOp, ExprAst, UnaryOp};
 
 impl ExprAst {
     /// Returns `true` if evaluating this expression AST may access the active Infoset document.
@@ -407,9 +237,17 @@ impl ExprAst {
                 } else {
                     // Fallback: parse raw `predicate_expr` text if no cached AST is present;
                     // invalid predicate syntax evaluates to `false` here and fails during eval.
-                    s.predicate_expr.as_deref().is_some_and(|pred| {
-                        super::parse_expr(pred).is_ok_and(|ast| ast.has_variable_or_property_ref())
-                    })
+                    #[cfg(feature = "expr-parser")]
+                    {
+                        s.predicate_expr.as_deref().is_some_and(|pred| {
+                            super::parse_expr(pred)
+                                .is_ok_and(|ast| ast.has_variable_or_property_ref())
+                        })
+                    }
+                    #[cfg(not(feature = "expr-parser"))]
+                    {
+                        false
+                    }
                 }
             }),
             // Check condition and both branches of conditional expressions.
@@ -438,9 +276,13 @@ impl ExprAst {
 
 /// Unit tests for `ExprAst` static analysis predicates (`needs_infoset_doc`,
 /// `is_pure_local_or_self`, and `needs_full_current_path`).
-#[cfg(test)]
+#[cfg(all(test, feature = "expr-parser"))]
 mod tests {
     use super::*;
+    use crate::expr::model::InfosetPath;
+    use alloc::boxed::Box;
+    use dfdl_infoset::value::DfdlValue;
+    use dfdl_types::types::QName;
 
     /// Verifies that `ExprAst::needs_infoset_doc` distinguishes pure scalar/variable/lookahead
     /// expressions from path- or node-inspecting expressions.

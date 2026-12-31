@@ -20,7 +20,7 @@ use crate::ir::path_match::find_term;
 use crate::ir::{CompiledTerm, CompiledType, TermKind};
 
 use super::dfs::*;
-use super::push_unique;
+use super::util::push_unique;
 
 /// Computes bottom-up sets of descendant OVC nodes and written [`VarSlot`]s for every term.
 ///

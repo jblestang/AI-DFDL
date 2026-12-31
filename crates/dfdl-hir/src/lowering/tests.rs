@@ -87,7 +87,7 @@ use crate::ir::{
 };
 use dfdl_core::encoding::EncodingKind;
 use dfdl_infoset::{DfdlSimpleType, DfdlValue};
-use dfdl_io::io::traits::ByteOrder;
+use dfdl_core::io::traits::ByteOrder;
 use dfdl_sir::semantic::analysis::{BitLengthBounds, EffectFlags, Presence, Requirement};
 use dfdl_sir::semantic::choice::{ChoiceParseDispatch, ChoiceUnparseMatch};
 use dfdl_sir::semantic::codec::PhysicalCodecPlan;
@@ -4414,7 +4414,7 @@ fn test_gate_b_direct_expr_id_handles_and_context_overflow_warning() {
 #[test]
 fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
     use crate::builder::SchemaBuilder;
-    use dfdl_io::io::BitOrder;
+    use dfdl_core::io::BitOrder;
     use dfdl_sir::semantic::{ExprId, SemanticTermKind};
     use dfdl_types::error::DFDLErrorKind;
 
@@ -4674,7 +4674,7 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
 #[test]
 fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
     use crate::builder::SchemaBuilder;
-    use dfdl_io::io::traits::BitOrder;
+    use dfdl_core::io::traits::BitOrder;
     use dfdl_sir::semantic::sequence::FixedBinaryIneligibilityReason;
 
     // Helper closure constructing explicit-bit-width MSB-first big-endian binary properties.
@@ -5113,7 +5113,7 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
 #[test]
 fn test_w05_diamond_dag_step_budget_cap() {
     use crate::builder::SchemaBuilder;
-    use dfdl_io::io::traits::BitOrder;
+    use dfdl_core::io::traits::BitOrder;
     use dfdl_sir::semantic::sequence::FixedBinaryIneligibilityReason;
 
     // Shared 8-bit MSB-first ordered binary properties reused across every level of the DAG.
@@ -8795,7 +8795,7 @@ fn test_pr6_hir_sir_architectural_boundaries() {
 /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Dynamic `byteOrder`)
 #[test]
 fn test_pr4_runtime_value_and_statement_flags() {
-    use dfdl_io::io::traits::ByteOrder;
+    use dfdl_core::io::traits::ByteOrder;
     use dfdl_sir::semantic::expr_plan::{ExprId, ExprOrigin, RuntimeValue};
     use dfdl_sir::semantic::lowering::SemanticTermKind;
     use dfdl_sir::semantic::validation::StatementFlags;
@@ -8979,7 +8979,7 @@ fn test_pr3_compiled_static_delimiter_flags() {
 /// `all_bcd_strict_compiled`) for scalar, array, and BCD plans.
 #[test]
 fn test_fixed_binary_plan_precomputed_flags() {
-    use dfdl_io::io::traits::BitOrder;
+    use dfdl_core::io::traits::BitOrder;
     use dfdl_sir::semantic::sequence::SequencePlan;
     use dfdl_sir::semantic::SemanticTermKind;
     use dfdl_sir::types::{
@@ -9310,7 +9310,7 @@ fn test_aud_17_01_constant_length_single_authority() {
 /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Dynamic `byteOrder`)
 #[test]
 fn test_aud_17_02_runtime_value_dynamic_none_rejected() {
-    use dfdl_io::io::traits::BitOrder;
+    use dfdl_core::io::traits::BitOrder;
     use dfdl_sir::semantic::expr_plan::{ExprId, RuntimeValue};
     use dfdl_sir::semantic::lowering::SemanticTermKind;
     use dfdl_sir::types::DfdlPropExpr;

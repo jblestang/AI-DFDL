@@ -18,10 +18,12 @@ use crate::ir::{CompiledTerm, CompiledType, TermKind};
 mod ast_analysis;
 mod const_fold;
 mod dfs;
+mod util;
 
 use ast_analysis::*;
 use const_fold::{build_static_var_table, try_fold_const_expr};
 use dfs::*;
+use util::extend_unique;
 
 /// Converts a folded constant [`dfdl_core::infoset::DfdlValue`] into its [`dfdl_sir::semantic::StaticExprType`].
 fn static_type_of_value(val: &dfdl_core::infoset::DfdlValue) -> dfdl_sir::semantic::StaticExprType {
@@ -48,62 +50,16 @@ fn static_type_of_value(val: &dfdl_core::infoset::DfdlValue) -> dfdl_sir::semant
     }
 }
 
-/// Pushes `item` into `vec` only if not already present (preserving deterministic insertion order).
-///
-/// # Arguments
-///
-/// - `vec`: Destination deduplicated vector.
-/// - `item`: Candidate element to append if absent.
-///
-/// # Complexity
-///
-/// Linear `O(n)` scan per insertion; suitable for small bounded sets (`<= MAX_COMPILE_NODE_CONTEXTS`
-/// or per-term variable/target lists) without hash-table allocation overhead in `#![no_std]`.
-#[inline]
-pub(super) fn push_unique<T: PartialEq>(vec: &mut Vec<T>, item: T) {
-    if !vec.contains(&item) {
-        vec.push(item);
-    }
-}
-
-/// Merges unique elements from `src` into `dst` while preserving first-seen order.
-///
-/// # Arguments
-///
-/// - `dst`: Destination deduplicated vector.
-/// - `src`: Source slice of `Copy + PartialEq` items to merge.
-///
-/// # Complexity
-///
-/// `O(|dst| * |src|)` preserving deterministic insertion order across repeated Pass-4 joins.
-pub(super) fn extend_unique<T: Copy + PartialEq>(dst: &mut Vec<T>, src: &[T]) {
-    for &item in src {
-        push_unique(dst, item);
-    }
+/// Read-only context for evaluating a term expression's 3-state suspension [`Requirement`].
+struct SuspensionDepCtx<'a> {
+    dfs: &'a StaticDfsInfo,
+    var_writers: &'a [Vec<NodeId>],
+    bit_offset_reqs: &'a [Requirement],
+    ovc_sets: &'a [Vec<NodeId>],
+    suspension_reqs: &'a [Requirement],
 }
 
 /// Evaluates the 3-state suspension [`Requirement`] induced by `deps` on `reader_id`.
-///
-/// Combines direct expression hazards (`has_forward_ovc_dep` -> `Required`; unresolved paths,
-/// unresolved variable reads, unparsed sub-expressions, or `dfdl:property` -> `Unknown`),
-/// per-target suspension inheritance, `contentLength`/`valueLength` sensitivity (marking
-/// `deps.has_forward_length_dep = true` when a length target is downstream/enclosing/unknown
-/// with bit-offset sensitivity, OVC descendants, or suspensions, or when a backward target itself
-/// can suspend), and `$var` write-ordering hazards via `var_read_suspension_req`.
-///
-/// # Arguments
-///
-/// - `reader_id`: Term whose expression is evaluated.
-/// - `deps`: Mutable `ExprDependencies` (updated with `has_forward_length_dep` when triggered).
-/// - `dfs`: Precomputed multi-context DFS info.
-/// - `var_writers`: Reverse map from `VarSlot.0` to writer `NodeId`s.
-/// - `bit_offset_reqs`: Precomputed per-term content bit-offset sensitivity requirements.
-/// - `ovc_sets`: Precomputed per-term descendant OVC node sets.
-/// - `suspension_reqs`: Current Pass-4 per-term 3-state suspension requirements.
-///
-/// # Returns
-///
-/// Conservative `Requirement` for suspending on `deps` during unparsing.
 ///
 /// # Normative References
 ///
@@ -111,14 +67,17 @@ pub(super) fn extend_unique<T: Copy + PartialEq>(dst: &mut Vec<T>, src: &[T]) {
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222) (`dfdl:contentLength` / `dfdl:valueLength`)
 /// - [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228) (Forward References)
 fn deps_suspension_requirement(
+    ctx: &SuspensionDepCtx<'_>,
     reader_id: NodeId,
     deps: &mut ExprDependencies,
-    dfs: &StaticDfsInfo,
-    var_writers: &[Vec<NodeId>],
-    bit_offset_reqs: &[Requirement],
-    ovc_sets: &[Vec<NodeId>],
-    suspension_reqs: &[Requirement],
 ) -> Requirement {
+    let SuspensionDepCtx {
+        dfs,
+        var_writers,
+        bit_offset_reqs,
+        ovc_sets,
+        suspension_reqs,
+    } = *ctx;
     let mut req = Requirement::NotRequired;
     // Direct value read of a forward/enclosing/unknown OVC subtree requires suspension.
     if deps.has_forward_ovc_dep {
@@ -235,72 +194,43 @@ pub struct LoweredExprPlans {
     pub unparsed_start_bits_req: Requirement,
 }
 
-/// Lowers per-term expression plans ([`TermExprPlan`]), dependency-guided suspension metadata
-/// ([`SuspensionPlan`]), the unified [`CompiledExprEntry`] inventory, and the 3-state
-/// `unparsed_start_bits` [`Requirement`] once during schema compilation.
-///
-/// Executes the four-pass Semantic IR expression pipeline:
-/// - **Pre-pass**: Computes multi-context DFS intervals (`build_static_dfs_info`) and per-term
-///   bit-offset sensitivity (`compute_bit_offset_sensitivity`).
-/// - **Pass 1**: Populates multi-context flags, enclosing element stacks, direct `dfdl:length`
-///   variable slots, and `setVariable`/`newVariableInstance` `VarSlot` handles.
-/// - **Pass 2**: Aggregates bottom-up subtree OVC node sets, variable write sets, and the
-///   schema-wide `VarSlot -> writers` reverse map.
-/// - **Pass 3**: Compiles OVC, `setVariable`, and all dynamic/statement expressions into
-///   `expr_inventory`, lowering eligible `BoundExprOp` fast paths and wiring `ExprId` handles.
-/// - **Pass 4**: Runs bounded fixed-point propagation (`MAX_COMPILE_FIXED_POINT_ITERS`) for
-///   3-state suspension reachability and subtree dependency metadata, degrading conservatively to
-///   `Requirement::Unknown` if the iteration cap is reached.
-///
-/// # Arguments
-///
-/// - `root_element_id`: Schema root element `NodeId`.
-/// - `terms`: Compiled HIR term arena.
-/// - `variable_map`: Schema `VariableMap` containing defined variable slots.
-/// - `unqualified_path_step_policy`: Schema `dfdl:unqualifiedPathStepPolicy`.
-/// - `slot_len`: Number of `NodeId` slots (`0` returns empty plans with `NotRequired`).
-///
-/// # Returns
-///
-/// [`LoweredExprPlans`] ready for ingestion into `SemanticSchema`.
-///
-/// # Errors
-///
-/// Returns `DFDLErrorKind::ImplementationLimit` if schema graph traversal depth exceeds
-/// `MAX_COMPILE_GRAPH_DEPTH`.
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131) (Unparsing and Suspensions)
-/// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (Calculated Values)
-/// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) (DFDL Expression Language)
-/// - [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234) (Implementation-Defined Limits)
-pub fn lower_expr_and_suspension_plans(
-    root_element_id: NodeId,
-    terms: &[CompiledTerm],
-    variable_map: &VariableMap,
-    unqualified_path_step_policy: UnqualifiedPathStepPolicy,
-    slot_len: usize,
-) -> DFDLResult<LoweredExprPlans> {
-    lower_expr_and_suspension_plans_with_options(
-        root_element_id,
-        terms,
-        variable_map,
-        unqualified_path_step_policy,
-        slot_len,
-        true,
-    )
+/// Bundled inputs for [`lower_expr_and_suspension_plans_with_options`].
+pub struct ExprPlanLowerCtx<'a> {
+    /// Distinguished schema root element `NodeId`.
+    pub root_element_id: NodeId,
+    /// Flat compiled HIR term slice.
+    pub terms: &'a [CompiledTerm],
+    /// Schema-defined and predefined variable map.
+    pub variable_map: &'a VariableMap,
+    /// Unqualified XPath step resolution policy.
+    pub unqualified_path_step_policy: UnqualifiedPathStepPolicy,
+    /// Dense `NodeId`-indexed table capacity.
+    pub slot_len: usize,
+    /// Enables compile-time pure constant folding (`Lot S1`).
+    pub enable_const_folding: bool,
+}
+
+/// Output of Pass 3 expression analysis consumed by Pass 4 fixed-point propagation.
+struct Pass3Output {
+    expr_inventory: Vec<CompiledExprEntry>,
+    suspensions: Vec<SuspensionPlan>,
+    unparsed_unparse_flags: Vec<bool>,
+    dyn_unparse_deps_per_term: Vec<Vec<ExprDependencies>>,
+    start_bits_req: Requirement,
 }
 
 /// Like [`lower_expr_and_suspension_plans`], with explicit control over constant folding (`S8`).
 pub fn lower_expr_and_suspension_plans_with_options(
-    root_element_id: NodeId,
-    terms: &[CompiledTerm],
-    variable_map: &VariableMap,
-    unqualified_path_step_policy: UnqualifiedPathStepPolicy,
-    slot_len: usize,
-    enable_const_folding: bool,
+    ctx: &ExprPlanLowerCtx<'_>,
 ) -> DFDLResult<LoweredExprPlans> {
+    let ExprPlanLowerCtx {
+        root_element_id,
+        terms,
+        variable_map,
+        unqualified_path_step_policy: _,
+        slot_len,
+        enable_const_folding: _,
+    } = *ctx;
     // Degenerate empty-arena fast exit requires no DFS or start-bit tracking.
     if slot_len == 0 {
         return Ok(LoweredExprPlans {
@@ -404,6 +334,68 @@ pub fn lower_expr_and_suspension_plans_with_options(
     // Build reverse index mapping each `VarSlot` to every term that mutates it.
     let var_writers = collect_var_writers(terms, &expr_plans, variable_map);
 
+
+    let mut pass3 = analyze_all_term_exprs(
+        ctx,
+        &Pass3Env {
+            dfs: &dfs,
+            static_vars: &static_vars,
+            bit_offset_reqs: &bit_offset_reqs,
+            ovc_sets: &ovc_sets,
+            write_sets: &write_sets,
+        },
+        &mut expr_plans,
+    );
+    propagate_suspension_fixed_point(
+        &FixedPointEnv {
+            terms,
+            slot_len,
+            dfs: &dfs,
+            var_writers: &var_writers,
+            bit_offset_reqs: &bit_offset_reqs,
+            ovc_sets: &ovc_sets,
+        },
+        &mut expr_plans,
+        &mut pass3,
+    );
+    Ok(LoweredExprPlans {
+        expr_plans,
+        suspensions: pass3.suspensions,
+        expr_inventory: pass3.expr_inventory,
+        unparsed_start_bits_req: pass3.start_bits_req,
+    })
+}
+
+/// Read-only pre-pass tables consumed by [`analyze_all_term_exprs`].
+struct Pass3Env<'a> {
+    dfs: &'a StaticDfsInfo,
+    static_vars: &'a [Option<const_fold::StaticVarConst>],
+    bit_offset_reqs: &'a [Requirement],
+    ovc_sets: &'a [Vec<NodeId>],
+    write_sets: &'a [Vec<dfdl_core::expr::variables::VarSlot>],
+}
+
+/// Pass 3: analyzes OVC, `setVariable`, and all dynamic/statement expressions into `expr_inventory`.
+fn analyze_all_term_exprs(
+    ctx: &ExprPlanLowerCtx<'_>,
+    env: &Pass3Env<'_>,
+    expr_plans: &mut [TermExprPlan],
+) -> Pass3Output {
+    let Pass3Env {
+        dfs,
+        static_vars,
+        bit_offset_reqs,
+        ovc_sets,
+        write_sets,
+    } = *env;
+    let ExprPlanLowerCtx {
+        root_element_id,
+        terms,
+        variable_map,
+        unqualified_path_step_policy,
+        slot_len,
+        enable_const_folding,
+    } = *ctx;
     // Pass 3: analyze OVC, setVariable, and all dynamic/statement expressions into the unified ExprId inventory.
     // Tracks whether any unparse-affecting expression on a term failed to parse into an AST.
     let mut unparsed_unparse_flags = vec![false; slot_len];
@@ -461,11 +453,11 @@ pub fn lower_expr_and_suspension_plans_with_options(
                         &ExprAnalysisCtx {
                             root_element_id,
                             terms,
-                            dfs: &dfs,
+                            dfs,
                             term,
                             ns_env: ovc_ns,
                             vmap: variable_map,
-                            ovc_sets: &ovc_sets,
+                            ovc_sets,
                             policy: unqualified_path_step_policy,
                         },
                     ),
@@ -489,7 +481,7 @@ pub fn lower_expr_and_suspension_plans_with_options(
                         terms,
                         ovc_ns,
                         variable_map,
-                        &static_vars,
+                        static_vars,
                     )
                 })
             });
@@ -579,11 +571,11 @@ pub fn lower_expr_and_suspension_plans_with_options(
                         &ExprAnalysisCtx {
                             root_element_id,
                             terms,
-                            dfs: &dfs,
+                            dfs,
                             term,
                             ns_env: &term.properties.in_scope_namespaces,
                             vmap: variable_map,
-                            ovc_sets: &ovc_sets,
+                            ovc_sets,
                             policy: unqualified_path_step_policy,
                         },
                     ),
@@ -601,11 +593,11 @@ pub fn lower_expr_and_suspension_plans_with_options(
                             &ExprAnalysisCtx {
                                 root_element_id,
                                 terms,
-                                dfs: &dfs,
+                                dfs,
                                 term,
                                 ns_env: &term.properties.in_scope_namespaces,
                                 vmap: variable_map,
-                                ovc_sets: &ovc_sets,
+                                ovc_sets,
                                 policy: unqualified_path_step_policy,
                             },
                         ),
@@ -635,7 +627,7 @@ pub fn lower_expr_and_suspension_plans_with_options(
                         terms,
                         &term.properties.in_scope_namespaces,
                         variable_map,
-                        &static_vars,
+                        static_vars,
                     )
                 })
             });
@@ -733,11 +725,11 @@ pub fn lower_expr_and_suspension_plans_with_options(
                     &ExprAnalysisCtx {
                         root_element_id,
                         terms,
-                        dfs: &dfs,
+                        dfs,
                         term,
                         ns_env: origin_ns,
                         vmap: variable_map,
-                        ovc_sets: &ovc_sets,
+                        ovc_sets,
                         policy: unqualified_path_step_policy,
                     },
                 )
@@ -756,7 +748,7 @@ pub fn lower_expr_and_suspension_plans_with_options(
                         terms,
                         origin_ns,
                         variable_map,
-                        &static_vars,
+                        static_vars,
                     )
                 })
             });
@@ -864,6 +856,47 @@ pub fn lower_expr_and_suspension_plans_with_options(
         }
     }
 
+
+    Pass3Output {
+        expr_inventory,
+        suspensions,
+        unparsed_unparse_flags,
+        dyn_unparse_deps_per_term,
+        start_bits_req,
+    }
+}
+
+/// Read-only schema metadata for Pass 4 fixed-point suspension propagation.
+struct FixedPointEnv<'a> {
+    terms: &'a [CompiledTerm],
+    slot_len: usize,
+    dfs: &'a StaticDfsInfo,
+    var_writers: &'a [Vec<NodeId>],
+    bit_offset_reqs: &'a [Requirement],
+    ovc_sets: &'a [Vec<NodeId>],
+}
+
+/// Pass 4: bounded fixed-point propagation for 3-state suspension reachability & subtree metadata.
+fn propagate_suspension_fixed_point(
+    env: &FixedPointEnv<'_>,
+    expr_plans: &mut [TermExprPlan],
+    pass3: &mut Pass3Output,
+) {
+    let FixedPointEnv {
+        terms,
+        slot_len,
+        dfs,
+        var_writers,
+        bit_offset_reqs,
+        ovc_sets,
+    } = *env;
+    let Pass3Output {
+        unparsed_unparse_flags,
+        dyn_unparse_deps_per_term,
+        suspensions,
+        start_bits_req,
+        ..
+    } = pass3;
     // Pass 4: bounded fixed-point propagation for 3-state suspension reachability & subtree metadata.
     // Start every term at `NotRequired` and join dependencies upward monotonically.
     let mut suspension_reqs = vec![Requirement::NotRequired; slot_len];
@@ -881,50 +914,35 @@ pub fn lower_expr_and_suspension_plans_with_options(
             } else {
                 Requirement::NotRequired
             };
-            // Join suspension requirements from OVC, `setVariable`, and dynamic unparse properties.
-            if let Some(ep) = expr_plans.get_mut(slot) {
-                // OVC expression suspension requirement (also back-populates `has_forward_length_dep`).
-                if let Some(ref mut ovc) = ep.ovc_deps {
-                    term_req = term_req.join(deps_suspension_requirement(
-                        term.id,
-                        ovc,
-                        &dfs,
-                        &var_writers,
-                        &bit_offset_reqs,
-                        &ovc_sets,
-                        &suspension_reqs,
-                    ));
+            {
+                let dep_ctx = SuspensionDepCtx {
+                    dfs,
+                    var_writers,
+                    bit_offset_reqs,
+                    ovc_sets,
+                    suspension_reqs: &suspension_reqs,
+                };
+                // Join suspension requirements from OVC, `setVariable`, and dynamic unparse properties.
+                if let Some(ep) = expr_plans.get_mut(slot) {
+                    // OVC expression suspension requirement (also back-populates `has_forward_length_dep`).
+                    if let Some(ref mut ovc) = ep.ovc_deps {
+                        term_req = term_req.join(deps_suspension_requirement(&dep_ctx, term.id, ovc));
+                    }
+                    // `dfdl:setVariable` expression suspension requirements.
+                    for sv_dep in &mut ep.set_var_deps {
+                        term_req = term_req.join(deps_suspension_requirement(&dep_ctx, term.id, sv_dep));
+                    }
+                    // Any dynamic framing/representation property with forward/unknown deps suspends the term.
+                    if ep.dynamic_prop_has_forward_dep {
+                        term_req = term_req.join(Requirement::Required);
+                    }
                 }
-                // `dfdl:setVariable` expression suspension requirements.
-                for sv_dep in &mut ep.set_var_deps {
-                    term_req = term_req.join(deps_suspension_requirement(
-                        term.id,
-                        sv_dep,
-                        &dfs,
-                        &var_writers,
-                        &bit_offset_reqs,
-                        &ovc_sets,
-                        &suspension_reqs,
-                    ));
-                }
-                // Any dynamic framing/representation property with forward/unknown deps suspends the term.
-                if ep.dynamic_prop_has_forward_dep {
-                    term_req = term_req.join(Requirement::Required);
-                }
-            }
-            // Individual unparse-affecting dynamic properties and `newVariableInstance` defaults.
-            if let Some(dyn_deps) = dyn_unparse_deps_per_term.get_mut(slot) {
-                // Re-evaluate each unparse-affecting dynamic dependency against updated `suspension_reqs`.
-                for dyn_dep in dyn_deps {
-                    term_req = term_req.join(deps_suspension_requirement(
-                        term.id,
-                        dyn_dep,
-                        &dfs,
-                        &var_writers,
-                        &bit_offset_reqs,
-                        &ovc_sets,
-                        &suspension_reqs,
-                    ));
+                // Individual unparse-affecting dynamic properties and `newVariableInstance` defaults.
+                if let Some(dyn_deps) = dyn_unparse_deps_per_term.get_mut(slot) {
+                    // Re-evaluate each unparse-affecting dynamic dependency against updated `suspension_reqs`.
+                    for dyn_dep in dyn_deps {
+                        term_req = term_req.join(deps_suspension_requirement(&dep_ctx, term.id, dyn_dep));
+                    }
                 }
             }
 
@@ -1012,7 +1030,7 @@ pub fn lower_expr_and_suspension_plans_with_options(
     // conservatively to `Requirement::Unknown` rather than leaving stale `NotRequired` flags.
     if changed {
         // Unconverged suspension analysis also prevents proving `unparsed_start_bits_req` unnecessary.
-        start_bits_req = start_bits_req.join(Requirement::Unknown);
+        *start_bits_req = start_bits_req.join(Requirement::Unknown);
         for (slot, sp) in suspensions.iter_mut().enumerate() {
             let cur = suspension_reqs
                 .get(slot)
@@ -1027,12 +1045,5 @@ pub fn lower_expr_and_suspension_plans_with_options(
         }
     }
 
-    // Assemble finalized expression plans, suspension plans, inventory, and start-bit requirement.
-    // Every returned vector aligns 1:1 with `0..slot_len`, except `expr_inventory` (`0..N`).
-    Ok(LoweredExprPlans {
-        expr_plans,
-        suspensions,
-        expr_inventory,
-        unparsed_start_bits_req: start_bits_req,
-    })
+
 }

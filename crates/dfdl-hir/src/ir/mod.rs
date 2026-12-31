@@ -33,7 +33,9 @@ mod path_validation;
 mod properties;
 // Core HIR graph types (`CompiledSchema`, `CompiledTerm`, `TermKind`, etc.).
 pub(crate) mod schema;
-// Structural HIR and post-lowering SIR validation routines.
+// Leaf HIR node/graph-parts data types shared without pulling in `CompiledSchema` methods.
+pub(crate) mod types;
+// Structural HIR validation routines.
 pub(crate) mod validation;
 
 // Unit tests covering compiled HIR construction, property resolution, and path validation.
@@ -51,7 +53,7 @@ pub use dfdl_sir::common::*;
 // Re-export `ResolvedProperties`, `DfdlProp`, and category property sub-structs.
 pub use properties::*;
 // Re-export the core HIR graph types at `schema::ir` for builder and lowering callers.
-pub use schema::{
-    CompiledChoice, CompiledElement, CompiledSchema, CompiledSequence, CompiledTerm, CompiledType,
-    TermKind,
+pub use schema::CompiledSchema;
+pub use types::{
+    CompiledChoice, CompiledElement, CompiledSequence, CompiledTerm, CompiledType, TermKind,
 };

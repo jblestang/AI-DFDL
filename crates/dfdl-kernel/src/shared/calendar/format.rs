@@ -319,6 +319,344 @@ pub struct CalendarFormatOpts<'a> {
     pub observe_dst: bool,
 }
 
+/// Resolved civil timestamp and locale/week context used while rendering LDML pattern tokens.
+struct CalendarRenderCtx<'a> {
+    y: i64,
+    m: usize,
+    d: i64,
+    h: u32,
+    min: u32,
+    sec: u32,
+    frac_str: Option<&'a str>,
+    tz_offset_mins: Option<i32>,
+    lang_opt: Option<&'a str>,
+    tz_override_opt: Option<&'a str>,
+    eff_observe_dst: bool,
+    fdow_iso: i64,
+    days_first_wk: i64,
+    has_era: bool,
+}
+
+/// Renders date/week/era LDML tokens (`y`, `Y`, `u`, `G`, `D`, `M`, `L`, `d`, `e`, `c`, `E`, `F`, `w`, `W`, `Q`, `q`, `g`).
+fn render_date_token(ch: char, count: usize, ctx: &CalendarRenderCtx<'_>, out: &mut String) -> bool {
+    use core::fmt::Write;
+    match ch {
+        'y' => {
+            let display_y = if ctx.has_era && ctx.y <= 0 {
+                1i64.saturating_sub(ctx.y)
+            } else {
+                ctx.y
+            };
+            write_year_digits(display_y, count, out);
+        }
+        'Y' => {
+            let days = ymd_to_days(ctx.y, ctx.m, ctx.d);
+            let w1_next =
+                week1_start_for_year(ctx.y.saturating_add(1), ctx.fdow_iso, ctx.days_first_wk);
+            let w1_curr = week1_start_for_year(ctx.y, ctx.fdow_iso, ctx.days_first_wk);
+            let wy = if days >= w1_next {
+                ctx.y.saturating_add(1)
+            } else if days < w1_curr {
+                ctx.y.saturating_sub(1)
+            } else {
+                ctx.y
+            };
+            let display_wy = if ctx.has_era && wy <= 0 {
+                1i64.saturating_sub(wy)
+            } else {
+                wy
+            };
+            write_year_digits(display_wy, count, out);
+        }
+        'u' => {
+            if ctx.y < 0 {
+                out.push('-');
+                let _ = write!(out, "{:0width$}", ctx.y.unsigned_abs(), width = count);
+            } else {
+                let _ = write!(out, "{:0width$}", ctx.y, width = count);
+            }
+        }
+        'G' => out.push_str(&format_era_name(ctx.lang_opt, ctx.y > 0, count)),
+        'D' => {
+            let is_leap = (ctx.y % 4 == 0 && ctx.y % 100 != 0) || (ctx.y % 400 == 0);
+            let days_in_months: [u32; 12] = if is_leap {
+                [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+            } else {
+                [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+            };
+            let prior_days: u32 = days_in_months.iter().take(ctx.m.saturating_sub(1)).sum();
+            let doy = prior_days.saturating_add(ctx.d.max(1) as u32);
+            let _ = write!(out, "{:0width$}", doy, width = count);
+        }
+        'M' | 'L' => {
+            if count == 1 {
+                let _ = write!(out, "{}", ctx.m);
+            } else if count == 2 {
+                let _ = write!(out, "{:02}", ctx.m);
+            } else {
+                out.push_str(&format_month_name(ctx.lang_opt, ctx.m, count, ch == 'L'));
+            }
+        }
+        'd' => {
+            if count == 1 {
+                let _ = write!(out, "{}", ctx.d);
+            } else {
+                let _ = write!(out, "{:0width$}", ctx.d, width = count);
+            }
+        }
+        'e' | 'c' if count <= 2 => {
+            let dow_iso = ymd_to_days(ctx.y, ctx.m, ctx.d).rem_euclid(7).saturating_add(1);
+            let local_dow = dow_iso
+                .saturating_sub(ctx.fdow_iso)
+                .rem_euclid(7)
+                .saturating_add(1);
+            let _ = write!(out, "{:0width$}", local_dow, width = count);
+        }
+        'E' | 'e' | 'c' => {
+            let dow = (ymd_to_days(ctx.y, ctx.m, ctx.d).saturating_add(1)).rem_euclid(7) as usize;
+            out.push_str(&format_weekday_name(ctx.lang_opt, dow, count, ch == 'c'));
+        }
+        'F' => {
+            let dom_ord = (ctx.d.saturating_sub(1).div_euclid(7)).saturating_add(1);
+            let _ = write!(out, "{:0width$}", dom_ord, width = count);
+        }
+        'w' => {
+            let days = ymd_to_days(ctx.y, ctx.m, ctx.d);
+            let w1_next =
+                week1_start_for_year(ctx.y.saturating_add(1), ctx.fdow_iso, ctx.days_first_wk);
+            let w1_curr = week1_start_for_year(ctx.y, ctx.fdow_iso, ctx.days_first_wk);
+            let wk = if days >= w1_next {
+                days.saturating_sub(w1_next).div_euclid(7).saturating_add(1)
+            } else if days >= w1_curr {
+                days.saturating_sub(w1_curr).div_euclid(7).saturating_add(1)
+            } else {
+                let w1_prev =
+                    week1_start_for_year(ctx.y.saturating_sub(1), ctx.fdow_iso, ctx.days_first_wk);
+                days.saturating_sub(w1_prev).div_euclid(7).saturating_add(1)
+            };
+            let _ = write!(out, "{:0width$}", wk, width = count);
+        }
+        'W' => {
+            let days = ymd_to_days(ctx.y, ctx.m, ctx.d);
+            let m1 = ymd_to_days(ctx.y, ctx.m, 1);
+            let m1_dow = m1.rem_euclid(7).saturating_add(1);
+            let offset = m1_dow.saturating_sub(ctx.fdow_iso).rem_euclid(7);
+            let w1_start = if 7i64.saturating_sub(offset) >= ctx.days_first_wk {
+                m1.saturating_sub(offset)
+            } else {
+                m1.saturating_sub(offset).saturating_add(7)
+            };
+            let wk = if days < w1_start {
+                0
+            } else {
+                days.saturating_sub(w1_start).div_euclid(7).saturating_add(1)
+            };
+            let _ = write!(out, "{:0width$}", wk, width = count);
+        }
+        'Q' | 'q' => {
+            let q = ctx
+                .m
+                .saturating_sub(1)
+                .checked_div(3)
+                .unwrap_or(0)
+                .saturating_add(1);
+            if count <= 2 {
+                let _ = write!(out, "{:0width$}", q, width = count);
+            } else if count == 3 {
+                let _ = write!(out, "Q{}", q);
+            } else {
+                out.push_str(format_quarter_wide_for_lang(ctx.lang_opt, q));
+            }
+        }
+        'g' => {
+            let jd = ymd_to_days(ctx.y, ctx.m, ctx.d).saturating_add(1_721_426);
+            if jd < 0 {
+                out.push('-');
+                let _ = write!(out, "{:0width$}", jd.unsigned_abs(), width = count);
+            } else {
+                let _ = write!(out, "{:0width$}", jd, width = count);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Writes a calendar or week-year value with 2-digit truncation when `count == 2`.
+fn write_year_digits(display_y: i64, count: usize, out: &mut String) {
+    use core::fmt::Write;
+    if count == 2 {
+        let y2 = display_y.unsigned_abs().checked_rem(100).unwrap_or(0) as u32;
+        let _ = write!(out, "{:02}", y2);
+    } else if display_y < 0 {
+        out.push('-');
+        let _ = write!(out, "{:0width$}", display_y.unsigned_abs(), width = count);
+    } else {
+        let _ = write!(out, "{:0width$}", display_y, width = count);
+    }
+}
+
+/// Renders time-of-day LDML tokens (`H`, `k`, `K`, `h`, `m`, `s`, `A`, `S`, `a`).
+fn render_time_token(ch: char, count: usize, ctx: &CalendarRenderCtx<'_>, out: &mut String) -> bool {
+    use core::fmt::Write;
+    match ch {
+        'H' => {
+            let _ = write!(out, "{:0width$}", ctx.h, width = count);
+        }
+        'k' => {
+            let k_val = if ctx.h == 0 { 24 } else { ctx.h };
+            let _ = write!(out, "{:0width$}", k_val, width = count);
+        }
+        'K' => {
+            let _ = write!(out, "{:0width$}", ctx.h % 12, width = count);
+        }
+        'h' => {
+            let h_val = match ctx.h % 12 {
+                0 => 12,
+                val => val,
+            };
+            let _ = write!(out, "{:0width$}", h_val, width = count);
+        }
+        'm' => {
+            let _ = write!(out, "{:0width$}", ctx.min, width = count);
+        }
+        's' => {
+            let _ = write!(out, "{:0width$}", ctx.sec, width = count);
+        }
+        'A' => {
+            let ms_digits = ctx.frac_str.unwrap_or("");
+            let mut ms_buf = String::with_capacity(3);
+            for c in ms_digits.chars().take(3) {
+                ms_buf.push(c);
+            }
+            while ms_buf.len() < 3 {
+                ms_buf.push('0');
+            }
+            let sub_ms = ms_buf.parse::<u64>().unwrap_or(0);
+            let ms_in_day = u64::from(ctx.h)
+                .saturating_mul(3_600_000)
+                .saturating_add(u64::from(ctx.min).saturating_mul(60_000))
+                .saturating_add(u64::from(ctx.sec).saturating_mul(1_000))
+                .saturating_add(sub_ms);
+            let _ = write!(out, "{:0width$}", ms_in_day, width = count);
+        }
+        'S' => {
+            let mut s_padded = String::from(ctx.frac_str.unwrap_or(""));
+            while s_padded.len() < count {
+                s_padded.push('0');
+            }
+            if let Some(sub) = s_padded.get(..count) {
+                out.push_str(sub);
+            }
+        }
+        'a' => out.push_str(&format_day_period(ctx.lang_opt, ctx.h >= 12, count)),
+        _ => return false,
+    }
+    true
+}
+
+/// Renders timezone LDML tokens (`z`, `v`, `O`, `V`, `Z`, `X`, `x`).
+fn render_tz_token(
+    ch: char,
+    count: usize,
+    ctx: &CalendarRenderCtx<'_>,
+    out: &mut String,
+) -> DFDLResult<bool> {
+    use core::fmt::Write;
+    if !matches!(ch, 'z' | 'v' | 'O' | 'V' | 'Z' | 'X' | 'x') {
+        return Ok(false);
+    }
+    let Some(total_mins) = ctx.tz_offset_mins else {
+        return Err(DFDLError::unparse_static(
+            dfdl_types::UnparseKind::InvalidCalendarValue,
+            "Unparse Error: Cannot format timezone symbol for calendar value without timezone",
+        ));
+    };
+    let abs_mins = total_mins.abs() % 60;
+    let abs_hours = total_mins.abs() / 60;
+    let sign = if total_mins < 0 { '-' } else { '+' };
+    match ch {
+        'z' | 'v' | 'O' => {
+            if count < 4 {
+                if total_mins == 0 {
+                    out.push_str("GMT");
+                } else if abs_mins == 0 {
+                    let _ = write!(out, "GMT{}{}", sign, abs_hours);
+                } else {
+                    let _ = write!(out, "GMT{}{}:{:02}", sign, abs_hours, abs_mins);
+                }
+            } else {
+                let _ = write!(out, "GMT{}{:02}:{:02}", sign, abs_hours, abs_mins);
+            }
+        }
+        'V' if count == 1 => out.push_str(if total_mins == 0 { "gmt" } else { "unk" }),
+        'V' if count == 2 => {
+            let iana = ctx.tz_override_opt.filter(|t| {
+                let s = t.trim();
+                let looks_iana = s.contains('/')
+                    || s.eq_ignore_ascii_case("UTC")
+                    || s.eq_ignore_ascii_case("GMT");
+                looks_iana
+                    && effective_tz_offset_minutes_at_hms(
+                        s,
+                        super::tz::CivilDateTime {
+                            year: ctx.y,
+                            month: ctx.m,
+                            day: ctx.d,
+                            hour: ctx.h,
+                            minute: ctx.min,
+                            second: ctx.sec,
+                        },
+                        ctx.eff_observe_dst,
+                        false,
+                    )
+                    .is_some_and(|off| off == total_mins)
+            });
+            if let Some(zone_id) = iana {
+                out.push_str(zone_id.trim());
+            } else if total_mins == 0 {
+                out.push_str("Etc/GMT");
+            } else if total_mins % 60 == 0 && total_mins.abs() <= 12 * 60 {
+                let inv_sign = if total_mins < 0 { '+' } else { '-' };
+                let _ = write!(out, "Etc/GMT{}{}", inv_sign, abs_hours);
+            } else if total_mins % 60 == 0 {
+                let _ = write!(out, "GMT{}{:02}:00", sign, abs_hours);
+            } else {
+                out.push_str("Etc/Unknown");
+            }
+        }
+        'V' => {
+            let _ = write!(out, "GMT{}{:02}:{:02}", sign, abs_hours, abs_mins);
+        }
+        'Z' if count < 4 => {
+            let _ = write!(out, "{}{:02}{:02}", sign, abs_hours, abs_mins);
+        }
+        'Z' if count == 4 => {
+            let _ = write!(out, "GMT{}{:02}:{:02}", sign, abs_hours, abs_mins);
+        }
+        'Z' if total_mins == 0 => out.push('Z'),
+        'Z' => {
+            let _ = write!(out, "{}{:02}:{:02}", sign, abs_hours, abs_mins);
+        }
+        'X' if total_mins == 0 => out.push('Z'),
+        'X' | 'x' => {
+            if count == 1 {
+                if abs_mins == 0 {
+                    let _ = write!(out, "{}{:02}", sign, abs_hours);
+                } else {
+                    let _ = write!(out, "{}{:02}{:02}", sign, abs_hours, abs_mins);
+                }
+            } else if count == 2 || count == 4 {
+                let _ = write!(out, "{}{:02}{:02}", sign, abs_hours, abs_mins);
+            } else {
+                let _ = write!(out, "{}{:02}:{:02}", sign, abs_hours, abs_mins);
+            }
+        }
+        _ => {}
+    }
+    Ok(true)
+}
+
 /// Formats a canonical Infoset calendar string using an optional pre-compiled `CompiledCalendarPattern`.
 ///
 /// Parses `infoset_str` as `xs:date`, `xs:time`, or `xs:dateTime`, validates or compiles
@@ -330,12 +668,7 @@ pub struct CalendarFormatOpts<'a> {
 ///
 /// * `infoset_str` - Canonical XSD `xs:date`, `xs:time`, or `xs:dateTime` lexical value (leading/trailing whitespace trimmed).
 /// * `pattern` - Raw `dfdl:calendarPattern` string used for compilation or cache verification.
-/// * `compiled_pattern_opt` - Optional pre-compiled `CompiledCalendarPattern` reused when `c.raw == pattern`.
-/// * `lang_opt` - Optional BCP-47 `dfdl:calendarLanguage` tag for localized names; defaults to `"en"` when `None`.
-/// * `tz_override_opt` - Optional `dfdl:calendarTimeZone` value applied only when `infoset_str` lacks an explicit timezone.
-/// * `first_day_of_week` - Configured `dfdl:calendarFirstDayOfWeek` for week-based fields (`Y`, `w`, `W`, `e`, `c`).
-/// * `days_in_first_week` - Configured `dfdl:calendarDaysInFirstWeek` (clamped to `1..=7` days).
-/// * `observe_dst` - Configured `dfdl:calendarObserveDST` flag; effective only when a date component is present.
+/// * `opts` - Pre-compiled pattern, locale, timezone, and week-numbering configuration.
 ///
 /// # Returns
 ///
@@ -350,15 +683,12 @@ pub struct CalendarFormatOpts<'a> {
 /// # Edge Cases & Pattern Semantics
 ///
 /// - **Proleptic BCE Years**: XSD `xs:date` / `xs:dateTime` lexical parsing yields `y <= 0` for
-///   negative years (with `0` or `-1` representing `1 BCE` depending on XSD 1.0/1.1 mode). When
-///   `compiled_cow.has_era` is `true` (pattern contains `'G'`), `'y'` and `'Y'` convert `y <= 0`
-///   via `1 - y` so `-0001` formats as year `2 BC` or `0000` formats as `1 BC`.
+///   negative years. When `compiled_cow.has_era` is `true`, `'y'` and `'Y'` convert `y <= 0` via `1 - y`.
 /// - **End-of-Day Midnight (`24:00:00`)**: If `hour == 24` with zero minutes, seconds, and
 ///   fractional digits, `hour` resets to `0` and `(y, m, d)` advances by one proleptic day when a
 ///   date component is present.
 /// - **Time-Only Values**: When `infoset_str` has no date component, `y/m/d` default to
-///   `2020-01-01` (a leap year) and `eff_observe_dst` is forced to `false` so `tz_override_opt`
-///   uses standard offset rather than arbitrary seasonal DST transitions.
+///   `2020-01-01` and `eff_observe_dst` is forced to `false`.
 /// - **Missing Timezone**: Any timezone pattern symbol (`z`, `v`, `O`, `V`, `Z`, `X`, `x`) fails
 ///   with `DFDLErrorKind::Unparse` if neither `infoset_str` nor `tz_override_opt` provides an offset.
 ///
@@ -382,9 +712,7 @@ pub fn format_calendar_with_compiled_opts(
         days_in_first_week,
         observe_dst,
     } = *opts;
-    // Trim surrounding XML whitespace before inspecting lexical structure.
     let infoset_str = infoset_str.trim();
-    // Extracted calendar components populated from `date_candidate` and/or `time_candidate`.
     let mut year: Option<i64> = None;
     let mut month: Option<usize> = None;
     let mut day: Option<i64> = None;
@@ -394,31 +722,22 @@ pub fn format_calendar_with_compiled_opts(
     let mut frac_str: Option<&str> = None;
     let mut tz_offset_mins: Option<i32> = None;
 
-    // Classify date vs time: If contains 'T', it is dateTime.
-    // If it starts with hh: (index 2 is ':') or has ':' without any hyphens '-', it is time.
-    // Otherwise (including dates with timezone like 2013-03-01+00:00), it is a date.
     let (date_candidate, time_candidate) = if let Some((d, t)) = infoset_str.split_once('T') {
-        // Presence of `'T'` splits `xs:dateTime` into date prefix and time+tz suffix.
         (Some(d), Some(t))
     } else if infoset_str.as_bytes().get(2) == Some(&b':')
         || (infoset_str.contains(':') && !infoset_str.contains('-'))
     {
-        // Pure `xs:time` (e.g. `12:30:00Z` or `12:30:00-05:00` where byte 2 is `':'`).
         (None, Some(infoset_str))
     } else {
-        // Pure `xs:date` (including negative years and `YYYY-MM-DD[+-]HH:MM` timezone suffixes).
         (Some(infoset_str), None)
     };
-    // Map presence of date/time parts to the corresponding DFDL simple type for pattern checks.
     let inferred_st = match (date_candidate.is_some(), time_candidate.is_some()) {
         (true, false) => dfdl_infoset::DfdlSimpleType::Date,
         (false, true) => dfdl_infoset::DfdlSimpleType::Time,
         _ => dfdl_infoset::DfdlSimpleType::DateTime,
     };
-    // Reuse the caller's pre-compiled pattern when `raw` matches; otherwise compile on demand.
     let compiled_cow = match compiled_pattern_opt {
         Some(c) if c.raw == pattern => {
-            // Even cached patterns must be validated against this value's inferred simple type.
             c.validate_for_type(inferred_st)?;
             alloc::borrow::Cow::Borrowed(c)
         }
@@ -427,29 +746,21 @@ pub fn format_calendar_with_compiled_opts(
             Some(inferred_st),
         )?),
     };
-    // Eagerly validate `dfdl:calendarTimeZone` so invalid schema timezone strings fail early.
     if let Some(tz_override) = tz_override_opt {
         super::iso::validate_calendar_time_zone(tz_override)?;
     }
-
-    // Shared unparse error factory for malformed Infoset date/time lexical values.
     let invalid_cal_err = || {
         DFDLError::unparse(
             dfdl_types::UnparseKind::InvalidCalendarValue,
             &alloc::format!("Unparse Error: Invalid calendar value '{}'", infoset_str),
         )
     };
-
-    // Parse the XSD date component (allowing optional trailing timezone when date-only).
     if let Some(d_str) = date_candidate {
         let (d_parsed, d_tz) = parse_xsd_date_str(d_str, true).ok_or_else(invalid_cal_err)?;
         if let Some(tz) = d_tz {
-            // In `xs:dateTime` (`YYYY-MM-DDThh:mm:ss`), a timezone suffix may appear only after
-            // the time half, never between the date and `'T'`.
             if time_candidate.is_some() {
                 return Err(invalid_cal_err());
             }
-            // Capture explicit date timezone offset in minutes from UTC.
             if tz_offset_mins.is_none() {
                 tz_offset_mins = parse_tz_offset_minutes(tz);
             }
@@ -458,12 +769,9 @@ pub fn format_calendar_with_compiled_opts(
         month = Some(d_parsed.month);
         day = Some(d_parsed.day);
     }
-
-    // Parse the XSD time component and any trailing timezone suffix (`Z` or `[+-]HH:MM`).
     if let Some(t_str) = time_candidate {
         let (t_parsed, t_tz) = parse_xsd_time_str(t_str).ok_or_else(invalid_cal_err)?;
         if let Some(tz) = t_tz {
-            // Preserve any previously resolved offset; otherwise parse the time suffix offset.
             if tz_offset_mins.is_none() {
                 tz_offset_mins = parse_tz_offset_minutes(tz);
             }
@@ -474,33 +782,25 @@ pub fn format_calendar_with_compiled_opts(
         second = Some(t_parsed.second);
     }
 
-    // Track whether a real date was parsed so time-only values do not apply DST transitions.
     let has_date = year.is_some();
     let eff_observe_dst = observe_dst && has_date;
-    // Default omitted date fields to leap year 2020-01-01 and omitted time fields to 00:00:00.
     let mut y = year.unwrap_or(2020);
     let mut m = month.unwrap_or(1);
     let mut d = day.unwrap_or(1);
     let mut h = hour.unwrap_or(0);
     let min = minute.unwrap_or(0);
     let sec = second.unwrap_or(0);
-    // Normalize XSD end-of-day midnight (`24:00:00(.0*)`) to `00:00:00` of the next calendar day.
     if h == 24 && min == 0 && sec == 0 && frac_str.is_none_or(|f| f.bytes().all(|b| b == b'0')) {
-        // Reset hour to `0` so hour symbols (`H`, `k`, `K`, `h`) and day period (`a`) see midnight.
         h = 0;
         if has_date {
-            // Advance calendar date by 1 proleptic day using `ymd_to_days` / `days_to_ymd` roundtrip.
             let (ny, nm, nd) = days_to_ymd(ymd_to_days(y, m, d).saturating_add(1));
             y = ny;
             m = nm;
             d = nd;
         }
     }
-
-    // When the Infoset value had no explicit timezone, resolve `tz_override_opt` at `(y, m, d, h, min, sec)`.
     if tz_offset_mins.is_none() {
         if let Some(tz_override) = tz_override_opt {
-            // Pass `is_utc = false` because `(y..sec)` are local wall-clock components in `tz_override`.
             tz_offset_mins = effective_tz_offset_minutes_at_hms(
                 tz_override,
                 super::tz::CivilDateTime {
@@ -517,529 +817,38 @@ pub fn format_calendar_with_compiled_opts(
         }
     }
 
-    // Pre-allocate output buffer and precompute week-configuration parameters used across tokens.
+    let ctx = CalendarRenderCtx {
+        y,
+        m,
+        d,
+        h,
+        min,
+        sec,
+        frac_str,
+        tz_offset_mins,
+        lang_opt,
+        tz_override_opt,
+        eff_observe_dst,
+        fdow_iso: fdow_to_iso(first_day_of_week),
+        days_first_wk: i64::from(days_in_first_week.clamp(1, 7)),
+        has_era: compiled_cow.has_era,
+    };
     let mut result = String::with_capacity(32);
-    let fdow_iso = fdow_to_iso(first_day_of_week);
-    // Clamp `calendarDaysInFirstWeek` to the valid `[1..=7]` range per DFDL §13.12.
-    let days_first_wk = i64::from(days_in_first_week.clamp(1, 7));
-    let has_era = compiled_cow.has_era;
-    // Render each compiled pattern token in sequence.
     for tok in &compiled_cow.tokens {
         match tok {
-            // Single-quoted literal segments (`'...'` or escaped `''`) emit verbatim.
             CalendarPatternToken::QuotedLiteral(s) => result.push_str(s),
-            // Unquoted non-pattern punctuation/whitespace characters emit verbatim.
             CalendarPatternToken::LiteralChar(ch) => result.push(*ch),
-            // Pattern field symbol repeated `count` times.
-            CalendarPatternToken::Field {
-                ch: ch_ref,
-                count: count_ref,
-            } => {
-                let ch = *ch_ref;
-                let count = *count_ref;
-                match ch {
-                    // Calendar year (`y`): converts astronomical `y <= 0` to 1-based BCE year `1 - y`
-                    // whenever an era symbol (`G`) is present in the pattern; `yy` truncates to 2 digits.
-                    'y' => {
-                        // Astronomical year `0` is `1 BCE`, `-1` is `2 BCE`, etc., when paired with era `'G'`.
-                        let display_y = if ch == 'y' && has_era && y <= 0 {
-                            1i64.saturating_sub(y)
-                        } else {
-                            y
-                        };
-                        if count == 2 {
-                            // Two-digit year (`yy`) takes `display_y mod 100` zero-padded to width 2.
-                            let y2 = display_y.unsigned_abs().checked_rem(100).unwrap_or(0) as u32;
-                            use core::fmt::Write;
-                            let _ = write!(result, "{:02}", y2);
-                        } else if display_y < 0 {
-                            // Negative astronomical year (no `G` in pattern): emit leading `'-'` before zero-padded digits.
-                            use core::fmt::Write;
-                            result.push('-');
-                            let _ = write!(
-                                result,
-                                "{:0width$}",
-                                display_y.unsigned_abs(),
-                                width = count
-                            );
-                        } else {
-                            // Positive (or era-inverted BCE) year zero-padded to minimum width `count`.
-                            use core::fmt::Write;
-                            let _ = write!(result, "{:0width$}", display_y, width = count);
-                        }
-                    }
-                    // Week-based year (`Y`): resolves whether `(y, m, d)` belongs to week 1 of `y + 1`,
-                    // the trailing week of `y - 1`, or `y` itself using `week1_start_for_year`.
-                    'Y' => {
-                        let days = ymd_to_days(y, m, d);
-                        let w1_next =
-                            week1_start_for_year(y.saturating_add(1), fdow_iso, days_first_wk);
-                        let w1_curr = week1_start_for_year(y, fdow_iso, days_first_wk);
-                        let wy = if days >= w1_next {
-                            // Date falls on or after week 1 start of `y + 1`.
-                            y.saturating_add(1)
-                        } else if days < w1_curr {
-                            // Date precedes week 1 start of `y`, so it belongs to `y - 1`'s final week.
-                            y.saturating_sub(1)
-                        } else {
-                            // Date falls within week-year `y`.
-                            y
-                        };
-                        // Apply era-aware BCE inversion (`1 - wy`) when `G` appears in the pattern.
-                        let display_wy = if has_era && wy <= 0 {
-                            1i64.saturating_sub(wy)
-                        } else {
-                            wy
-                        };
-                        if count == 2 {
-                            // `YY` truncates week-year to last 2 digits zero-padded.
-                            let y2 = display_wy.unsigned_abs().checked_rem(100).unwrap_or(0) as u32;
-                            use core::fmt::Write;
-                            let _ = write!(result, "{:02}", y2);
-                        } else if display_wy < 0 {
-                            // Negative week-year without era symbol: emit explicit `'-'` sign.
-                            use core::fmt::Write;
-                            result.push('-');
-                            let _ = write!(
-                                result,
-                                "{:0width$}",
-                                display_wy.unsigned_abs(),
-                                width = count
-                            );
-                        } else {
-                            // Non-negative week-year zero-padded to `count`.
-                            use core::fmt::Write;
-                            let _ = write!(result, "{:0width$}", display_wy, width = count);
-                        }
-                    }
-                    // Extended astronomical year (`u`): always signed without era inversion or `yy` truncation.
-                    'u' => {
-                        use core::fmt::Write;
-                        if y < 0 {
-                            // Negative astronomical year keeps `'-'` and zero-pads magnitude to `count`.
-                            result.push('-');
-                            let _ = write!(result, "{:0width$}", y.unsigned_abs(), width = count);
-                        } else {
-                            // Year `0` and positive years format directly with zero-padding.
-                            let _ = write!(result, "{:0width$}", y, width = count);
-                        }
-                    }
-                    // Era designator (`G`): localized AD/CE (`y > 0`) or BC/BCE (`y <= 0`) at width `count`.
-                    'G' => {
-                        result.push_str(&format_era_name(lang_opt, y > 0, count));
-                    }
-                    // Day of year (`D`, 1..=366): sums proleptic month lengths prior to `m`, accounting for leap years.
-                    'D' => {
-                        // Proleptic Gregorian leap-year rule (divisible by 4, except centuries not divisible by 400).
-                        let is_leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
-                        let days_in_months: [u32; 12] = if is_leap {
-                            [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-                        } else {
-                            [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-                        };
-                        // Sum completed months `1..(m - 1)` and add 1-based day-of-month `d`.
-                        let prior_days: u32 = days_in_months.iter().take(m.saturating_sub(1)).sum();
-                        let doy = prior_days.saturating_add(d.max(1) as u32);
-                        use core::fmt::Write;
-                        let _ = write!(result, "{:0width$}", doy, width = count);
-                    }
-                    // Month in year: format (`M`) or stand-alone (`L`); numeric for count 1..=2, localized name for >= 3.
-                    'M' | 'L' => {
-                        if count == 1 {
-                            // Single `M`/`L`: unpadded month number `1..=12`.
-                            use core::fmt::Write;
-                            let _ = write!(result, "{}", m);
-                        } else if count == 2 {
-                            // `MM`/`LL`: two-digit zero-padded month number `01..=12`.
-                            use core::fmt::Write;
-                            let _ = write!(result, "{:02}", m);
-                        } else {
-                            // `MMM+`/`LLL+`: abbreviated, wide, or narrow CLDR month name (`ch == 'L'` selects stand-alone).
-                            result.push_str(&format_month_name(lang_opt, m, count, ch == 'L'));
-                        }
-                    }
-                    // Day of month (`d`, 1..=31): unpadded for `d`, zero-padded to `count` otherwise.
-                    'd' => {
-                        if count == 1 {
-                            // Single `d`: unpadded day `1..=31`.
-                            use core::fmt::Write;
-                            let _ = write!(result, "{}", d);
-                        } else {
-                            // `dd+`: zero-padded to width `count`.
-                            use core::fmt::Write;
-                            let _ = write!(result, "{:0width$}", d, width = count);
-                        }
-                    }
-                    // Numeric local day of week (`e`/`ee`, `c`/`cc`): 1-based relative to `fdow_iso`.
-                    'e' | 'c' if count <= 2 => {
-                        let days = ymd_to_days(y, m, d);
-                        // `0001-01-01` (days == 0) is Monday, so `rem_euclid(7) + 1` gives `1=Mon..7=Sun`.
-                        let dow_iso = days.rem_euclid(7).saturating_add(1);
-                        // Rotate into `1..=7` starting at `fdow_iso`.
-                        let local_dow = dow_iso
-                            .saturating_sub(fdow_iso)
-                            .rem_euclid(7)
-                            .saturating_add(1);
-                        use core::fmt::Write;
-                        let _ = write!(result, "{:0width$}", local_dow, width = count);
-                    }
-                    // Named weekday (`E`, or `e`/`c` with count >= 3): uses CLDR Sunday-0 indexing (`0=Sun..6=Sat`).
-                    'E' | 'e' | 'c' => {
-                        let days = ymd_to_days(y, m, d);
-                        // Shift `0=Mon` by +1 before `rem_euclid(7)` so `0=Sun, 1=Mon, ..., 6=Sat`.
-                        let dow = (days.saturating_add(1)).rem_euclid(7) as usize;
-                        result.push_str(&format_weekday_name(lang_opt, dow, count, ch == 'c'));
-                    }
-                    // Day of week in month (`F`): 1-based ordinal occurrence of this weekday within the month (days 1..=7 -> 1, 8..=14 -> 2, etc.).
-                    'F' => {
-                        let dom_ord = (d.saturating_sub(1).div_euclid(7)).saturating_add(1);
-                        use core::fmt::Write;
-                        let _ = write!(result, "{:0width$}", dom_ord, width = count);
-                    }
-                    // Week of week-year (`w`, 1..=53): measured from the applicable year's week 1 start.
-                    'w' => {
-                        let days = ymd_to_days(y, m, d);
-                        let w1_next =
-                            week1_start_for_year(y.saturating_add(1), fdow_iso, days_first_wk);
-                        let w1_curr = week1_start_for_year(y, fdow_iso, days_first_wk);
-                        let wk = if days >= w1_next {
-                            // Date belongs to early week(s) of next week-year.
-                            days.saturating_sub(w1_next).div_euclid(7).saturating_add(1)
-                        } else if days >= w1_curr {
-                            // Date falls within the current year's week sequence.
-                            days.saturating_sub(w1_curr).div_euclid(7).saturating_add(1)
-                        } else {
-                            // Date precedes `w1_curr`, so count weeks from the previous year's week 1 start.
-                            let w1_prev =
-                                week1_start_for_year(y.saturating_sub(1), fdow_iso, days_first_wk);
-                            days.saturating_sub(w1_prev).div_euclid(7).saturating_add(1)
-                        };
-                        use core::fmt::Write;
-                        let _ = write!(result, "{:0width$}", wk, width = count);
-                    }
-                    // Week of month (`W`): `0` if before the month's week 1 threshold; otherwise 1-based week index.
-                    'W' => {
-                        let days = ymd_to_days(y, m, d);
-                        let m1 = ymd_to_days(y, m, 1);
-                        let m1_dow = m1.rem_euclid(7).saturating_add(1);
-                        let offset = m1_dow.saturating_sub(fdow_iso).rem_euclid(7);
-                        // Determine start of week 1 in month `m` using the `days_first_wk` threshold.
-                        let w1_start = if 7i64.saturating_sub(offset) >= days_first_wk {
-                            m1.saturating_sub(offset)
-                        } else {
-                            m1.saturating_sub(offset).saturating_add(7)
-                        };
-                        let wk = if days < w1_start {
-                            // Partial leading days before month week 1 are numbered `0`.
-                            0
-                        } else {
-                            days.saturating_sub(w1_start)
-                                .div_euclid(7)
-                                .saturating_add(1)
-                        };
-                        use core::fmt::Write;
-                        let _ = write!(result, "{:0width$}", wk, width = count);
-                    }
-                    // Hour in day (0..=23).
-                    'H' => {
-                        use core::fmt::Write;
-                        let _ = write!(result, "{:0width$}", h, width = count);
-                    }
-                    // Hour in day (1..=24): midnight `0` maps to `24`.
-                    'k' => {
-                        let k_val = if h == 0 { 24 } else { h };
-                        use core::fmt::Write;
-                        let _ = write!(result, "{:0width$}", k_val, width = count);
-                    }
-                    // Hour in am/pm (0..=11).
-                    'K' => {
-                        let k_val = h % 12;
-                        use core::fmt::Write;
-                        let _ = write!(result, "{:0width$}", k_val, width = count);
-                    }
-                    // Hour in am/pm (1..=12): `0` and `12` map to `12`.
-                    'h' => {
-                        let h_val = match h % 12 {
-                            0 => 12,
-                            val => val,
-                        };
-                        use core::fmt::Write;
-                        let _ = write!(result, "{:0width$}", h_val, width = count);
-                    }
-                    // Minute in hour (0..=59).
-                    'm' => {
-                        use core::fmt::Write;
-                        let _ = write!(result, "{:0width$}", min, width = count);
-                    }
-                    // Second in minute (0..=59).
-                    's' => {
-                        use core::fmt::Write;
-                        let _ = write!(result, "{:0width$}", sec, width = count);
-                    }
-                    // Quarter of year (`Q` format / `q` stand-alone): 1..=4 numeric, `Q1`..`Q4` abbr, or wide label.
-                    'Q' | 'q' => {
-                        // Map months 1..=3 -> 1, 4..=6 -> 2, 7..=9 -> 3, 10..=12 -> 4.
-                        let q = m
-                            .saturating_sub(1)
-                            .checked_div(3)
-                            .unwrap_or(0)
-                            .saturating_add(1);
-                        if count <= 2 {
-                            // `Q`/`QQ` or `q`/`qq`: numeric quarter `1..=4` or `01..=04`.
-                            use core::fmt::Write;
-                            let _ = write!(result, "{:0width$}", q, width = count);
-                        } else if count == 3 {
-                            // `QQQ`/`qqq`: abbreviated `"Q1"`..`"Q4"`.
-                            use core::fmt::Write;
-                            let _ = write!(result, "Q{}", q);
-                        } else {
-                            // `QQQQ+`/`qqqq+`: localized wide quarter label (English fallback) (`AUD-L03`).
-                            result.push_str(format_quarter_wide_for_lang(lang_opt, q));
-                        }
-                    }
-                    // Milliseconds in day (`A`): `(h * 3_600_000 + min * 60_000 + sec * 1_000 + ms)`.
-                    'A' => {
-                        let ms_digits = frac_str.unwrap_or("");
-                        // Extract up to 3 fractional digits and right-pad with `'0'` to convert to milliseconds.
-                        let mut ms_buf = String::with_capacity(3);
-                        for c in ms_digits.chars().take(3) {
-                            ms_buf.push(c);
-                        }
-                        while ms_buf.len() < 3 {
-                            ms_buf.push('0');
-                        }
-                        // Combine hours, minutes, seconds, and sub-second milliseconds into total ms since midnight.
-                        let sub_ms = ms_buf.parse::<u64>().unwrap_or(0);
-                        let ms_in_day = u64::from(h)
-                            .saturating_mul(3_600_000)
-                            .saturating_add(u64::from(min).saturating_mul(60_000))
-                            .saturating_add(u64::from(sec).saturating_mul(1_000))
-                            .saturating_add(sub_ms);
-                        use core::fmt::Write;
-                        let _ = write!(result, "{:0width$}", ms_in_day, width = count);
-                    }
-                    // Fractional seconds (`S`): right-pad with `'0'` or truncate to exact width `count`.
-                    'S' => {
-                        let frac = frac_str.unwrap_or("");
-                        // Right-pad shorter fractions (e.g. `.5` with `SSS` -> `500`), then slice `..count`
-                        // to truncate higher precision (e.g. `.12345` with `SSS` -> `123`).
-                        let mut s_padded = String::from(frac);
-                        while s_padded.len() < count {
-                            s_padded.push('0');
-                        }
-                        if let Some(sub) = s_padded.get(..count) {
-                            result.push_str(sub);
-                        }
-                    }
-                    // AM/PM day period (`a`): `is_pm = (h >= 12)`.
-                    'a' => {
-                        result.push_str(&format_day_period(lang_opt, h >= 12, count));
-                    }
-                    // Localized GMT timezone offset (`z`, `v`, `O`): requires a resolved timezone offset.
-                    'z' | 'v' | 'O' => {
-                        // Fail unparse when the value has no timezone and no `dfdl:calendarTimeZone` fallback.
-                        let Some(total_mins) = tz_offset_mins else {
-                            return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::InvalidCalendarValue,
-                            "Unparse Error: Cannot format timezone symbol for calendar value without timezone",
-                        ));
-                        };
-                        // Split signed total minutes into sign (`+`/`-`), whole hours, and remainder minutes.
-                        let abs_mins = total_mins.abs() % 60;
-                        let abs_hours = total_mins.abs() / 60;
-                        let sign = if total_mins < 0 { '-' } else { '+' };
-                        if count < 4 {
-                            // Short localized GMT (`O`, `z`, `v`): omit zero minutes/zero offset.
-                            if total_mins == 0 {
-                                result.push_str("GMT");
-                            } else if abs_mins == 0 {
-                                use core::fmt::Write;
-                                let _ = write!(result, "GMT{}{}", sign, abs_hours);
-                            } else {
-                                use core::fmt::Write;
-                                let _ = write!(result, "GMT{}{}:{:02}", sign, abs_hours, abs_mins);
-                            }
-                        } else {
-                            // Long localized GMT (`OOOO`, `zzzz`, `vvvv`): always `GMT[+-]HH:MM`.
-                            use core::fmt::Write;
-                            let _ = write!(result, "GMT{}{:02}:{:02}", sign, abs_hours, abs_mins);
-                        }
-                    }
-                    // Time zone ID (`V`): `V` short ID, `VV` IANA/Etc-GMT ID, `VVV`/`VVVV` localized GMT fallback.
-                    'V' => {
-                        let Some(total_mins) = tz_offset_mins else {
-                            return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::InvalidCalendarValue,
-                            "Unparse Error: Cannot format timezone symbol for calendar value without timezone",
-                        ));
-                        };
-                        if count == 1 {
-                            // Short zone ID (`V`): `"gmt"` for UTC, `"unk"` when only a numeric offset is known.
-                            if total_mins == 0 {
-                                result.push_str("gmt");
-                            } else {
-                                result.push_str("unk");
-                            }
-                        } else if count == 2 {
-                            // Long zone ID (`VV`): prefer `tz_override_opt` if it looks like an IANA ID whose
-                            // effective offset matches `total_mins`; otherwise synthesize POSIX `Etc/GMT*`.
-                            let iana = tz_override_opt.filter(|t| {
-                                let s = t.trim();
-                                // Heuristic check for IANA-style zone IDs (`Area/Location`, `UTC`, `GMT`).
-                                let looks_iana = s.contains('/')
-                                    || s.eq_ignore_ascii_case("UTC")
-                                    || s.eq_ignore_ascii_case("GMT");
-                                // Verify the candidate zone actually produces `total_mins` at this instant.
-                                looks_iana
-                                    && effective_tz_offset_minutes_at_hms(
-                                        s,
-                                        super::tz::CivilDateTime {
-                                            year: y,
-                                            month: m,
-                                            day: d,
-                                            hour: h,
-                                            minute: min,
-                                            second: sec,
-                                        },
-                                        eff_observe_dst,
-                                        false,
-                                    )
-                                    .is_some_and(|off| off == total_mins)
-                            });
-                            if let Some(zone_id) = iana {
-                                result.push_str(zone_id.trim());
-                            } else if total_mins == 0 {
-                                result.push_str("Etc/GMT");
-                            } else if total_mins % 60 == 0 && total_mins.abs() <= 12 * 60 {
-                                // POSIX `Etc/GMT` reverses sign: UTC+2 is `Etc/GMT-2`, UTC-5 is `Etc/GMT+5`.
-                                // `Etc/GMT±13`/`±14` are non-standard (`AUD-M08`); clamp to `GMT±HH:MM` outside ±12h.
-                                let inv_sign = if total_mins < 0 { '+' } else { '-' };
-                                let abs_hours = total_mins.abs() / 60;
-                                use core::fmt::Write;
-                                let _ = write!(result, "Etc/GMT{}{}", inv_sign, abs_hours);
-                            } else if total_mins % 60 == 0 {
-                                let sign = if total_mins < 0 { '-' } else { '+' };
-                                let abs_hours = total_mins.abs() / 60;
-                                use core::fmt::Write;
-                                let _ = write!(result, "GMT{}{:02}:00", sign, abs_hours);
-                            } else {
-                                // Sub-hour offsets cannot be represented as `Etc/GMT±N`.
-                                result.push_str("Etc/Unknown");
-                            }
-                        } else {
-                            // `VVV` / `VVVV`: fall back to full `GMT[+-]HH:MM` representation.
-                            let abs_mins = total_mins.abs() % 60;
-                            let abs_hours = total_mins.abs() / 60;
-                            let sign = if total_mins < 0 { '-' } else { '+' };
-                            use core::fmt::Write;
-                            let _ = write!(result, "GMT{}{:02}:{:02}", sign, abs_hours, abs_mins);
-                        }
-                    }
-                    // Timezone offset (`Z`): `Z`..`ZZZ` => `[+-]HHMM`, `ZZZZ` => `GMT[+-]HH:MM`, `ZZZZZ` => `Z` or `[+-]HH:MM`.
-                    'Z' => {
-                        let Some(total_mins) = tz_offset_mins else {
-                            return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::InvalidCalendarValue,
-                            "Unparse Error: Cannot format timezone symbol for calendar value without timezone",
-                        ));
-                        };
-                        let abs_mins = total_mins.abs() % 60;
-                        let abs_hours = total_mins.abs() / 60;
-                        let sign = if total_mins < 0 { '-' } else { '+' };
-                        if count < 4 {
-                            // ISO-8601 basic / RFC 822 offset (`+HHMM`).
-                            use core::fmt::Write;
-                            let _ = write!(result, "{}{:02}{:02}", sign, abs_hours, abs_mins);
-                        } else if count == 4 {
-                            // Localized GMT (`ZZZZ`).
-                            use core::fmt::Write;
-                            let _ = write!(result, "GMT{}{:02}:{:02}", sign, abs_hours, abs_mins);
-                        } else if total_mins == 0 {
-                            // ISO-8601 extended UTC (`ZZZZZ`).
-                            result.push('Z');
-                        } else {
-                            // ISO-8601 extended non-UTC (`ZZZZZ`).
-                            use core::fmt::Write;
-                            let _ = write!(result, "{}{:02}:{:02}", sign, abs_hours, abs_mins);
-                        }
-                    }
-                    // ISO-8601 offset with `'Z'` for UTC (`X`): `X` (`[+-]HH[MM]`), `XX`/`XXXX` (`[+-]HHMM`), `XXX`/`XXXXX` (`[+-]HH:MM`).
-                    'X' => {
-                        let Some(total_mins) = tz_offset_mins else {
-                            return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::InvalidCalendarValue,
-                            "Unparse Error: Cannot format timezone symbol for calendar value without timezone",
-                        ));
-                        };
-                        if total_mins == 0 {
-                            // Uppercase `X` always emits literal `'Z'` at UTC.
-                            result.push('Z');
-                        } else {
-                            let abs_mins = total_mins.abs() % 60;
-                            let abs_hours = total_mins.abs() / 60;
-                            let sign = if total_mins < 0 { '-' } else { '+' };
-                            use core::fmt::Write;
-                            if count == 1 {
-                                // `X`: omit minutes when zero (`+02`), otherwise compact `+0530`.
-                                if abs_mins == 0 {
-                                    let _ = write!(result, "{}{:02}", sign, abs_hours);
-                                } else {
-                                    let _ =
-                                        write!(result, "{}{:02}{:02}", sign, abs_hours, abs_mins);
-                                }
-                            } else if count == 2 || count == 4 {
-                                // `XX` / `XXXX`: ISO-8601 basic `[+-]HHMM` without colon.
-                                let _ = write!(result, "{}{:02}{:02}", sign, abs_hours, abs_mins);
-                            } else {
-                                // `XXX` / `XXXXX`: ISO-8601 extended `[+-]HH:MM` with colon.
-                                let _ = write!(result, "{}{:02}:{:02}", sign, abs_hours, abs_mins);
-                            }
-                        }
-                    }
-                    // ISO-8601 offset without `'Z'` for UTC (`x`): always emits explicit numeric `[+-]...` offset.
-                    'x' => {
-                        let Some(total_mins) = tz_offset_mins else {
-                            return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::InvalidCalendarValue,
-                            "Unparse Error: Cannot format timezone symbol for calendar value without timezone",
-                        ));
-                        };
-                        let abs_mins = total_mins.abs() % 60;
-                        let abs_hours = total_mins.abs() / 60;
-                        let sign = if total_mins < 0 { '-' } else { '+' };
-                        use core::fmt::Write;
-                        if count == 1 {
-                            // `x`: `[+-]HH` when minutes are zero, otherwise `[+-]HHMM`.
-                            if abs_mins == 0 {
-                                let _ = write!(result, "{}{:02}", sign, abs_hours);
-                            } else {
-                                let _ = write!(result, "{}{:02}{:02}", sign, abs_hours, abs_mins);
-                            }
-                        } else if count == 2 || count == 4 {
-                            // `xx` / `xxxx`: `[+-]HHMM` without colon.
-                            let _ = write!(result, "{}{:02}{:02}", sign, abs_hours, abs_mins);
-                        } else {
-                            // `xxx` / `xxxxx`: `[+-]HH:MM` with colon.
-                            let _ = write!(result, "{}{:02}:{:02}", sign, abs_hours, abs_mins);
-                        }
-                    }
-                    // Modified Julian Day (`g`): `0001-01-01` (epoch day `0`) corresponds to Julian Day `1_721_426`.
-                    'g' => {
-                        let jd = ymd_to_days(y, m, d).saturating_add(1_721_426);
-                        use core::fmt::Write;
-                        if jd < 0 {
-                            // Pre-epoch negative Julian Day: emit explicit `'-'` before zero-padded magnitude.
-                            result.push('-');
-                            let _ = write!(result, "{:0width$}", jd.unsigned_abs(), width = count);
-                        } else {
-                            let _ = write!(result, "{:0width$}", jd, width = count);
-                        }
-                    }
-                    // Fallback for any unhandled pattern symbol: emit `ch` literally `count` times.
-                    _ => {
-                        for _ in 0..count {
-                            result.push(ch);
-                        }
+            CalendarPatternToken::Field { ch, count } => {
+                if !render_date_token(*ch, *count, &ctx, &mut result)
+                    && !render_time_token(*ch, *count, &ctx, &mut result)
+                    && !render_tz_token(*ch, *count, &ctx, &mut result)?
+                {
+                    for _ in 0..*count {
+                        result.push(*ch);
                     }
                 }
             }
         }
     }
-
     Ok(result)
 }

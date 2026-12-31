@@ -15,7 +15,7 @@ use dfdl_types::UnqualifiedPathStepPolicy;
 use crate::ir::path_match::{collect_direct_child_element_ids, find_term};
 use crate::ir::{CompiledTerm, CompiledType, TermKind};
 
-use super::push_unique;
+use super::util::push_unique;
 
 /// Compact multi-context static structural index built once during Semantic IR lowering.
 ///

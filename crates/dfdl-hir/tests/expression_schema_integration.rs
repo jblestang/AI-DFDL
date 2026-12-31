@@ -2306,8 +2306,8 @@ fn test_wave_pu5b_property_ovc_functions_and_errors() {
     // evaluates an embedded DFDL expression against the active `ExprContext`.
     // Note: `encoding_prop` exercises conditional branching over `occursIndex` (`eq 2 -> UTF-8`).
     let props = ResolvedProperties {
-        byte_order: dfdl_io::io::traits::ByteOrder::LittleEndian,
-        byte_order_prop: DfdlProp::constant(dfdl_io::io::traits::ByteOrder::LittleEndian),
+        byte_order: dfdl_core::io::traits::ByteOrder::LittleEndian,
+        byte_order_prop: DfdlProp::constant(dfdl_core::io::traits::ByteOrder::LittleEndian),
         encoding_prop: DfdlProp::Expression(alloc::boxed::Box::new(
             dfdl_sir::types::DfdlPropExpr {
                 raw: String::from("{ if (dfdl:occursIndex() eq 2) then 'UTF-8' else 'US-ASCII' }"),

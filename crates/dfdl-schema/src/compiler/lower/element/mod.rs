@@ -56,7 +56,9 @@
 
 /// Lowers resolved `XsdType` definitions (simple, inline model groups, and named types) to IR.
 mod complex_type;
-/// Resolves `xs:element/@ref`, DFDL property inheritance chains, and `prefixLengthType` descriptors.
+/// Resolves `dfdl:prefixLengthType` descriptors for `lengthKind="prefixed"` elements.
+mod prefix_length;
+/// Resolves `xs:element/@ref`, DFDL property inheritance chains, and union member types.
 mod type_resolution;
 /// Pre-resolution and post-resolution static Schema Definition validations for elements.
 pub(in crate::compiler::lower) mod validation;
@@ -66,7 +68,7 @@ use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_hir::builder::SchemaBuilder;
 use dfdl_hir::ir::{CompiledElement, CompiledType, TermKind};
 use dfdl_hir::properties::{PropertyScope, PropertyStore};
-use dfdl_sir::types::NodeId;
+use dfdl_hir::types::NodeId;
 
 use super::LowerRecursionState;
 use crate::compiler::SchemaCompiler;
@@ -112,7 +114,7 @@ pub(super) struct ResolvedValidationArgs<'a> {
     pub(super) compiled_type: &'a CompiledType,
     /// Compiled `dfdl:prefixLengthType` descriptor when `lengthKind="prefixed"` (and not computed
     /// via `inputValueCalc`), or `None` otherwise.
-    pub(super) direct_prefix_desc: Option<dfdl_sir::common::PrefixLengthDescriptor>,
+    pub(super) direct_prefix_desc: Option<dfdl_hir::ir::PrefixLengthDescriptor>,
     /// Whether `dfdl:calendarPattern` was specified directly on the element/type rather than only
     /// inherited from a surrounding format scope.
     pub(super) elem_has_direct_pat: bool,
@@ -228,7 +230,10 @@ impl SchemaCompiler<'_> {
             let elem_scope = parent_scope.child(&meta.effective_elem_props);
 
             // Resolve `dfdl:prefixLengthType` before lowering the element type or validating lengths.
-            let direct_prefix_desc = self.resolve_prefix_length_descriptor(
+            let direct_prefix_desc = prefix_length::resolve_prefix_length_descriptor(
+            self.missing_property_policy,
+            self.resource_limits(),
+            
                 schema,
                 elem,
                 &meta.effective_elem_props,
@@ -266,7 +271,13 @@ impl SchemaCompiler<'_> {
             }
 
             // Validate static pre-resolution constraints (facets, occurs, framing, calcs, lengths).
-            self.validate_element_pre_resolution(
+            validation::pre_resolution::validate_element_pre_resolution(
+            validation::pre_resolution::PreResolutionConfig {
+                disallow_expression_result_coercion: self.disallow_expression_result_coercion,
+                source_name: self.source_name.as_deref(),
+                invalid_restriction_policy: self.invalid_restriction_policy,
+            },
+            
                 schema,
                 elem,
                 meta.is_ref,
@@ -298,7 +309,9 @@ impl SchemaCompiler<'_> {
             // Apply `dfdlx:repType` inheritance, attach prefix-length metadata, and validate
             // resolved binary/text representation rules.
             let mut elem_warnings: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
-            self.apply_rep_type_and_validate_resolved(
+            validation::apply_rep_type_and_validate_resolved(
+            self,
+            
                 schema,
                 elem,
                 ResolvedValidationArgs {
@@ -317,7 +330,9 @@ impl SchemaCompiler<'_> {
                 builder.add_warning(warn);
             }
             // Enforce GFD.240 §10 required-property presence when `StrictDfdl10` policy is active.
-            self.validate_strict_required_element_properties(
+            validation::required_props::validate_strict_required_element_properties(
+            self.missing_property_policy,
+            
                 elem,
                 &compiled_type,
                 &meta.effective_elem_props,

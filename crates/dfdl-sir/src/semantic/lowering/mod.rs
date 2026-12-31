@@ -93,6 +93,7 @@ use dfdl_types::types::{QName, UnqualifiedPathStepPolicy};
 
 mod pools;
 mod queries;
+mod validation_ops;
 mod term;
 mod verify;
 
@@ -756,6 +757,55 @@ impl SemanticSchema {
         }
     }
 
+    /// Consumes this [`SemanticSchema`] and returns its owned [`SemanticSchemaParts`].
+    ///
+    /// Mirrors [`SemanticSchema::from_parts`] 1:1 so downstream crates (such as
+    /// schema-rewriting or transformation passes) can derive a new validated schema from an immutable compiled baseline.
+    #[must_use]
+    pub fn into_parts(self) -> SemanticSchemaParts {
+        let (encoded_delims, encoded_unparse_delims, term_reachable_qnames, term_deferred_sdes) =
+            match self.cold_tables {
+                Some(ct) => (
+                    ct.encoded_delims,
+                    ct.encoded_unparse_delims,
+                    ct.term_reachable_qnames,
+                    ct.term_deferred_sdes,
+                ),
+                None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+            };
+        SemanticSchemaParts {
+            root_element_id: self.root_element_id,
+            terms: self.terms,
+            expr_inventory: self.expr_inventory,
+            unparsed_start_bits_req: self.unparsed_start_bits_req,
+            variable_defs: self.variable_defs,
+            has_runtime_variables: self.has_runtime_variables,
+            tunables: self.tunables,
+            warnings: self.warnings,
+            source_name: self.source_name,
+            encodings: self.encodings,
+            escape_schemes: self.escape_schemes,
+            nil_plans: self.nil_plans,
+            calendars: self.calendars,
+            text_formats: self.text_formats,
+            binary_formats: self.binary_formats,
+            static_delims: self.static_delims,
+            encoded_delims,
+            encoded_unparse_delims,
+            extended_framing: self.extended_framing,
+            property_introspection: self.property_introspection,
+            term_introspection_ids: self.term_introspection_ids,
+            statement_plans: self.statement_plans,
+            expr_plans: self.expr_plans,
+            suspension_plans: self.suspension_plans,
+            capabilities: self.capabilities,
+            namespace_envs: self.namespace_envs,
+            prop_ns_overrides: self.prop_ns_overrides,
+            term_reachable_qnames,
+            term_deferred_sdes,
+        }
+    }
+
     /// Returns this schema's non-zero identity token for `InfosetArena` `QName` table binding (`O1`).
     ///
     /// Returns `0` only for uninitialized `SemanticSchema::default()` shells.
@@ -1014,5 +1064,22 @@ mod semantic_schema_parts_tests {
             schema.into_warnings(),
             alloc::vec![String::from("w1"), String::from("w2")]
         );
+    }
+
+    /// Verifies `into_parts` -> `from_parts` roundtrips fields and pool tables identically.
+    #[test]
+    fn test_semantic_schema_into_parts_roundtrip() {
+        let orig = SemanticSchema::from_parts(SemanticSchemaParts {
+            warnings: alloc::vec![String::from("warn-a")],
+            source_name: Some(String::from("test.dfdl.xsd")),
+            ..SemanticSchemaParts::default()
+        });
+        let rebuilt = SemanticSchema::from_parts(orig.clone().into_parts());
+        assert_eq!(rebuilt.root_element_id(), orig.root_element_id());
+        assert_eq!(rebuilt.warnings(), orig.warnings());
+        assert_eq!(rebuilt.source_name(), orig.source_name());
+        assert_eq!(rebuilt.term_slot_count(), orig.term_slot_count());
+        assert_eq!(rebuilt.expr_inventory().len(), orig.expr_inventory().len());
+        assert_ne!(rebuilt.schema_uid(), orig.schema_uid());
     }
 }

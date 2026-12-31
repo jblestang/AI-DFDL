@@ -297,7 +297,8 @@ impl<'a> UnparserEngine<'a> {
                     }),
                     desc.is_signed,
                 )?;
-                self.write_nibble_packed_bytes(
+                crate::framing::nibble_packed::write_nibble_packed_bytes(
+                    self.writer,
                     &bytes,
                     NibbleRep::Packed,
                     Some(prefix_bits),
@@ -307,7 +308,8 @@ impl<'a> UnparserEngine<'a> {
             dfdl_sir::types::BinaryNumberRep::Bcd => {
                 // Unsigned BCD requires at least 4 bits (1 nibble) and zero-fills unused high nibbles.
                 let bytes = dfdl_core::util::encode_bcd(raw_val, None)?;
-                self.write_nibble_packed_bytes(
+                crate::framing::nibble_packed::write_nibble_packed_bytes(
+                    self.writer,
                     &bytes,
                     NibbleRep::Bcd,
                     Some(prefix_bits),
@@ -318,7 +320,8 @@ impl<'a> UnparserEngine<'a> {
                 // IBM 4690 packed decimal pads unused high bytes/nibbles with `0xFF` / `0x0F`.
                 let digits = alloc::format!("{}", raw_val);
                 let bytes = dfdl_core::util::encode_ibm4690_packed_digits(&digits, false);
-                self.write_nibble_packed_bytes(
+                crate::framing::nibble_packed::write_nibble_packed_bytes(
+                    self.writer,
                     &bytes,
                     NibbleRep::Ibm4690Packed,
                     Some(prefix_bits),

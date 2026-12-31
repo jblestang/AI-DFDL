@@ -93,7 +93,7 @@ use dfdl_core::expr::ast::ExprAst;
 pub use dfdl_core::expr::variables::VarSlot;
 use dfdl_infoset::value::{DfdlSimpleType, DfdlValue};
 
-use super::analysis::Requirement;
+use crate::types::Requirement;
 
 /// Semantic role of a resolved XPath target within a DFDL expression.
 ///

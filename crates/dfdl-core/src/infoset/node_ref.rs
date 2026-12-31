@@ -62,6 +62,8 @@ pub enum InfosetNodeRef<'a> {
     },
 }
 
+/// Arena-specific escape-hatch accessors retained for zero-copy fast paths in callers that
+/// already know the backing pool is an [`InfosetArena`].
 impl<'a> InfosetNodeRef<'a> {
     /// Returns the raw [`ArenaNode`] when backed by an arena and `id` is valid.
     #[inline]
@@ -92,7 +94,10 @@ impl<'a> InfosetNodeRef<'a> {
             Self::Arena { arena, id } => arena.node(id).map(|n| n.name_id),
         }
     }
+}
 
+/// Backend-agnostic accessors over both tree-backed and arena-backed infoset elements.
+impl<'a> InfosetNodeRef<'a> {
     /// Returns the element's qualified name, if valid.
     #[inline]
     #[must_use]

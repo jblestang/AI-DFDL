@@ -9,19 +9,25 @@ description = "Portable zero-allocation fixed-binary DFDL streaming validator en
 license = "MIT OR Apache-2.0"
 
 [features]
-default = []
-std = ["dfdl-core/std", "dfdl-sir/std", "dfdl-kernel/std", "dfdl-parser/std"]
+default = ["inspector"]
+inspector = ["dep:dfdl-parser"]
+std = ["dfdl-core/std", "dfdl-sir/std", "dfdl-kernel/std", "dfdl-parser?/std"]
 
 [dependencies]
-dfdl-core = { path = "../dfdl-core", default-features = false }
+dfdl-core = { path = "../dfdl-core", default-features = false, features = ["expr-parser"] }
 dfdl-kernel = { path = "../dfdl-kernel", default-features = false }
-dfdl-parser = { path = "../dfdl-parser", default-features = false }
+dfdl-parser = { path = "../dfdl-parser", default-features = false, optional = true }
 dfdl-sir = { path = "../dfdl-sir", default-features = false }
 
 [dev-dependencies]
 dfdl-core = { path = "../dfdl-core", features = ["test-helpers"] }
 dfdl-hir = { path = "../dfdl-hir", features = ["std"] }
+dfdl-parser = { path = "../dfdl-parser", default-features = false }
 dfdl-sir = { path = "../dfdl-sir", features = ["test-helpers"] }
+
+[[test]]
+name = "inspector_v2"
+required-features = ["inspector"]
 
 [lints]
 workspace = true

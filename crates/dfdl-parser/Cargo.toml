@@ -13,7 +13,7 @@ default = []
 std = ["dfdl-core/std", "dfdl-sir/std", "dfdl-kernel/std", "dfdl-expression/std"]
 
 [dependencies]
-dfdl-core = { path = "../dfdl-core", default-features = false }
+dfdl-core = { path = "../dfdl-core", default-features = false, features = ["expr-parser"] }
 dfdl-expression = { path = "../dfdl-expression", default-features = false }
 dfdl-kernel = { path = "../dfdl-kernel", default-features = false }
 dfdl-sir = { path = "../dfdl-sir", default-features = false }

@@ -102,7 +102,8 @@ pub fn decode_ibm390_f32(bits: u32) -> DFDLResult<f32> {
 /// finite IBM390 long magnitude (`< 16^63 = 2^252`) and minimum positive
 /// magnitude (`16^-64 * 2^-56 = 2^-312`) both lie strictly inside the normal
 /// range of IEEE 754 binary64 (`[2^-1022, ~2^1024)`), so neither overflow nor
-/// subnormal underflow can occur.
+/// subnormal underflow can occur. Unlike [`decode_ibm390_f32`], this function is
+/// infallible because IEEE 754 `f64` spans the full IBM HFP exponent range.
 ///
 /// # Arguments
 ///

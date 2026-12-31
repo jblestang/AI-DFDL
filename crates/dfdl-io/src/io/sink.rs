@@ -32,6 +32,19 @@ use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::util::{checked_add_usize, try_extend_from_slice, try_push};
 use dfdl_types::BitOffset;
 
+/// Validates that `pos` is byte-aligned and returns the corresponding 0-based byte offset.
+#[inline]
+fn require_aligned_byte_offset(pos: BitOffset) -> DFDLResult<usize> {
+    pos.to_byte_offset()
+        .ok_or_else(|| {
+            DFDLError::unparse(
+                dfdl_types::UnparseKind::OutputSinkError,
+                "Sink position must be byte-aligned",
+            )
+        })
+        .map(|b| b.0)
+}
+
 /// Implements `ByteSink` writing to a fixed-capacity mutable byte slice without allocating.
 ///
 /// Suitable for `no_std` or deterministic bounded-memory unparsing where output size is
@@ -134,15 +147,7 @@ impl<'a> ByteSink for FixedSliceByteSink<'a> {
     /// the backing slice length.
     fn set_position(&mut self, pos: BitOffset) -> DFDLResult<()> {
         // Reject sub-byte bit offsets since `FixedSliceByteSink` addresses whole bytes only.
-        let byte_pos = pos
-            .to_byte_offset()
-            .ok_or_else(|| {
-                DFDLError::unparse(
-                    dfdl_types::UnparseKind::OutputSinkError,
-                    "Sink position must be byte-aligned",
-                )
-            })?
-            .0;
+        let byte_pos = require_aligned_byte_offset(pos)?;
 
         // Allow seeking anywhere in `[0..=buf.len()]`, including exact end-of-buffer.
         if byte_pos <= self.buf.len() {
@@ -320,15 +325,7 @@ impl ByteSink for VecByteSink {
     /// number of bytes already written (cannot extend or zero-pad via `set_position`).
     fn set_position(&mut self, pos: BitOffset) -> DFDLResult<()> {
         // Enforce whole-byte alignment before converting to a vector truncation index.
-        let byte_pos = pos
-            .to_byte_offset()
-            .ok_or_else(|| {
-                DFDLError::unparse(
-                    dfdl_types::UnparseKind::ValueOutOfRange,
-                    "Sink position must be byte-aligned",
-                )
-            })?
-            .0;
+        let byte_pos = require_aligned_byte_offset(pos)?;
 
         // Only allow rolling back within existing data; extending past `len()` is forbidden.
         if byte_pos <= self.buf.len() {
@@ -386,8 +383,12 @@ mod tests {
         sink.set_position(BitOffset(24)).unwrap(); // rollback to 3 bytes
         assert_eq!(sink.as_slice(), &[1, 2, 3]);
 
-        // Non-aligned position returns error
-        assert!(sink.set_position(BitOffset(10)).is_err());
+        // Non-aligned position returns uniform OutputSinkError on both sinks.
+        let err_vec = sink.set_position(BitOffset(10)).unwrap_err();
+        assert_eq!(
+            err_vec.class(),
+            dfdl_types::ErrorClass::Unparse(dfdl_types::UnparseKind::OutputSinkError)
+        );
 
         // Position past length returns error (64 bits = 8 bytes > 3 bytes)
         assert!(sink.set_position(BitOffset(64)).is_err());
@@ -418,8 +419,12 @@ mod tests {
         assert!(sink.set_position(BitOffset(8)).is_ok());
         assert_eq!(sink.position(), BitOffset(8));
 
-        // Non-aligned position
-        assert!(sink.set_position(BitOffset(5)).is_err());
+        // Non-aligned position returns uniform OutputSinkError on both sinks.
+        let err_fixed = sink.set_position(BitOffset(5)).unwrap_err();
+        assert_eq!(
+            err_fixed.class(),
+            dfdl_types::ErrorClass::Unparse(dfdl_types::UnparseKind::OutputSinkError)
+        );
 
         // Out of bounds position
         assert!(sink.set_position(BitOffset(80)).is_err());

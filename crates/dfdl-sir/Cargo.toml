@@ -13,15 +13,13 @@ default = []
 std = [
     "dfdl-core/std",
     "dfdl-types/std",
-    "dfdl-io/std",
     "dfdl-infoset/std",
 ]
 test-helpers = ["std", "dfdl-core/test-helpers"]
 
 [dependencies]
-dfdl-core = { path = "../dfdl-core", default-features = false }
+dfdl-core = { path = "../dfdl-core", default-features = false, features = ["expr-parser"] }
 dfdl-infoset = { path = "../dfdl-infoset", default-features = false }
-dfdl-io = { path = "../dfdl-io", default-features = false }
 dfdl-types = { path = "../dfdl-types", default-features = false }
 pest = { version = "2.7", default-features = false }
 pest_derive = { version = "2.7", default-features = false }

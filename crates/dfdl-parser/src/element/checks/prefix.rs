@@ -373,11 +373,13 @@ impl<'a> ParserEngine<'a> {
             adjust_prefix_includes_length(
                 len,
                 desc,
-                term.framing.utf16_width,
-                parent_units,
-                parent_encoding,
-                total_consumed_bits,
-                total_consumed_chars,
+                &PrefixAdjustCtx {
+                    utf16_width: term.framing.utf16_width,
+                    parent_units,
+                    parent_encoding,
+                    total_consumed_bits,
+                    total_consumed_chars,
+                },
             )?
         } else {
             len
@@ -1032,25 +1034,27 @@ impl<'a> ParserEngine<'a> {
 ///
 /// `len - prefix_units` representing the remaining payload length in `parent_units`.
 ///
-/// # Errors
-///
-/// - `DFDLErrorKind::SchemaDefinition` if `total_consumed_bits` is not divisible by 8 (for
-///   `Bytes`) or by the character width (for fixed-width `Characters`).
-/// - `DFDLErrorKind::Parse` if `len < prefix_units` (GFD.240 §12.3.4 Table 20: negative
-///   runtime prefix length is a Processing Error so enclosing PoUs can backtrack).
-///
-/// # Normative References
-///
-/// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154)
+/// Parent unit/encoding and consumed-length context for [`adjust_prefix_includes_length`].
+struct PrefixAdjustCtx<'a> {
+    utf16_width: Utf16Width,
+    parent_units: LengthUnits,
+    parent_encoding: &'a dfdl_core::encoding::EncodingKind,
+    total_consumed_bits: usize,
+    total_consumed_chars: Option<usize>,
+}
+
 fn adjust_prefix_includes_length(
     len: usize,
     desc: &PrefixLengthDescriptor,
-    utf16_width: Utf16Width,
-    parent_units: LengthUnits,
-    parent_encoding: &dfdl_core::encoding::EncodingKind,
-    total_consumed_bits: usize,
-    total_consumed_chars: Option<usize>,
+    ctx: &PrefixAdjustCtx<'_>,
 ) -> DFDLResult<usize> {
+    let PrefixAdjustCtx {
+        utf16_width,
+        parent_units,
+        parent_encoding,
+        total_consumed_bits,
+        total_consumed_chars,
+    } = *ctx;
     // Convert total prefix consumption into `parent_units` so it can be subtracted from `len`.
     let prefix_units = match parent_units {
         // Bit-measured parents subtract the exact consumed bit count directly.

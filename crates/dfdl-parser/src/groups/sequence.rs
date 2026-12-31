@@ -162,6 +162,22 @@ struct SeqNonElemOutcome {
     total_element_count: usize,
 }
 
+/// Delimiter context passed to [`ParserEngine::apply_sequence_trailing_separator_policy`].
+struct TrailingSepCtx<'a> {
+    separator_policy: SeparatorSuppressionPolicy,
+    sep: &'a str,
+    sep_pos: SeparatorPosition,
+    eval_term: Option<&'a str>,
+    outer_delims_len: usize,
+}
+
+/// Target member descriptor passed to [`ParserEngine::parse_non_element_sequence_member`].
+struct SeqMemberTarget<'a> {
+    term: &'a SemanticTerm,
+    seq_initiated_content: bool,
+    member_id: NodeId,
+}
+
 impl<'a> ParserEngine<'a> {
     /// Parses a `SemanticTermKind::Sequence` term including framing, layers, delimiters, members, and trailing skips.
     ///
@@ -317,11 +333,13 @@ impl<'a> ParserEngine<'a> {
         // so group-end lookahead sees both the sequence's separator and terminator.
         if let Some(ref sep) = eval_sep {
             self.apply_sequence_trailing_separator_policy(
-                seq.separator_policy,
-                sep,
-                sep_pos,
-                eval_term.as_deref(),
-                outer_delims_len,
+                &TrailingSepCtx {
+                    separator_policy: seq.separator_policy,
+                    sep,
+                    sep_pos,
+                    eval_term: eval_term.as_deref(),
+                    outer_delims_len,
+                },
                 &mut inner_seq_res,
             );
         }
@@ -623,13 +641,16 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §14.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570186)
     fn apply_sequence_trailing_separator_policy(
         &mut self,
-        separator_policy: SeparatorSuppressionPolicy,
-        sep: &str,
-        sep_pos: SeparatorPosition,
-        eval_term: Option<&str>,
-        outer_delims_len: usize,
+        ctx: &TrailingSepCtx<'_>,
         inner_seq_res: &mut DFDLResult<Option<usize>>,
     ) {
+        let TrailingSepCtx {
+            separator_policy,
+            sep,
+            sep_pos,
+            eval_term,
+            outer_delims_len,
+        } = *ctx;
         // When unterminated and non-postfix, an identical outer delimiter belongs to the enclosing
         // sibling/parent rather than being a suppressed trailing separator of this inner sequence
         // (e.g., an inner `(a, b)` infix group inside an outer `,`-separated sequence).
@@ -977,9 +998,11 @@ impl<'a> ParserEngine<'a> {
                         total_element_count,
                     };
                     let r = self.parse_non_element_sequence_member(
-                        term,
-                        seq_initiated_content,
-                        member_id,
+                        &SeqMemberTarget {
+                            term,
+                            seq_initiated_content,
+                            member_id,
+                        },
                         builder,
                         &SeqNonElemSepCtx {
                             sep_opt,
@@ -1130,13 +1153,16 @@ impl<'a> ParserEngine<'a> {
     /// - [DFDL 1.0 §14.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570186)
     fn parse_non_element_sequence_member(
         &mut self,
-        term: &SemanticTerm,
-        seq_initiated_content: bool,
-        member_id: NodeId,
+        target: &SeqMemberTarget<'_>,
         builder: &mut dyn ParseInfosetSink,
         sep_ctx: &SeqNonElemSepCtx<'_>,
         outcome: &mut SeqNonElemOutcome,
     ) -> DFDLResult<()> {
+        let SeqMemberTarget {
+            term,
+            seq_initiated_content,
+            member_id,
+        } = *target;
         let member_consumed_zero_bits = &mut outcome.member_consumed_zero_bits;
         let group_sep_matched = &mut outcome.group_sep_matched;
         let total_element_count = &mut outcome.total_element_count;

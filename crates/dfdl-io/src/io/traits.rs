@@ -118,11 +118,50 @@ pub struct Checkpoint {
     ///
     /// Preserved across rollbacks so unaligned output streams restore previously
     /// written prefix bits within the current partial byte.
-    pub writer_bit_buf: u8,
+    pub(crate) writer_bit_buf: u8,
     /// Number of buffered bits (`0..8`) currently valid in `writer_bit_buf` at checkpoint time.
     ///
     /// Always strictly less than 8; when 8 bits accumulate they are flushed to the underlying sink.
-    pub writer_bits_in_buf: u8,
+    pub(crate) writer_bits_in_buf: u8,
+}
+
+impl Checkpoint {
+    /// Creates a checkpoint snapshot for a [`BitReader`](crate::io::BitReader).
+    ///
+    /// Sets writer-only sub-byte accumulator fields to `0`.
+    #[inline]
+    #[must_use]
+    pub const fn for_reader(bit_position: BitOffset, bit_order: BitOrder) -> Self {
+        Self {
+            bit_position,
+            bit_order,
+            writer_bit_buf: 0,
+            writer_bits_in_buf: 0,
+        }
+    }
+
+    /// Creates a checkpoint snapshot for a [`BitWriter`](crate::io::BitWriter),
+    /// clamping `writer_bits_in_buf` to the invariant range `0..=7`.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn for_writer(
+        bit_position: BitOffset,
+        bit_order: BitOrder,
+        writer_bit_buf: u8,
+        writer_bits_in_buf: u8,
+    ) -> Self {
+        let clamped = if writer_bits_in_buf > 7 {
+            7
+        } else {
+            writer_bits_in_buf
+        };
+        Self {
+            bit_position,
+            bit_order,
+            writer_bit_buf,
+            writer_bits_in_buf: clamped,
+        }
+    }
 }
 
 /// Abstract trait for sequential and seekable byte-oriented data sources.

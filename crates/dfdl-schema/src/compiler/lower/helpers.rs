@@ -42,7 +42,6 @@ use alloc::string::String;
 use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
-use dfdl_core::types::QName;
 use dfdl_hir::properties::PropertyStore;
 
 /// Rejects duplicate `dfdl:setVariable` or `dfdl:newVariableInstance` declarations sharing a
@@ -213,33 +212,6 @@ pub(crate) fn parse_default_value_with_namespaces(
         // Unclosed `{` cannot form a valid literal or expression.
         dfdl_core::expr::PropertySyntax::UnterminatedExpression(_) => None,
     }
-}
-
-/// Returns whether the given `dfdlx:layerTransform` name refers to a registered DFDL layer.
-///
-/// Strips any optional XML namespace prefix via `QName::parse` and checks the `local_name`
-/// against `dfdl_core::kernel::layer::is_known_layer`. Supported layers include official
-/// Daffodil standard extension layers (byte swapping, line folding, base64, AIS payload
-/// armoring, IPv4 checksum, check digit, boundary mark, gzip) and test suite layers (bomb out
-/// layer, simple test layers, all types layer).
-///
-/// # Arguments
-/// * `layer_name` - Raw layer transform identifier (prefixed `QName` such as `"tns:gzip"` or
-///   unprefixed local name such as `"base64_MIME"`).
-///
-/// # Returns
-/// `true` if the parsed local name is registered in the global `dfdl-core` layer registry;
-/// `false` otherwise.
-///
-/// # Normative References
-/// - [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069) (QName syntax)
-/// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/) (Daffodil layer extension framework)
-#[must_use]
-pub fn is_known_layer(layer_name: &str) -> bool {
-    // Strip any namespace prefix so lookup matches the registered layer's local name.
-    let parsed = QName::parse(layer_name);
-    let clean = parsed.local_name.as_str();
-    dfdl_core::kernel::layer::is_known_layer(clean)
 }
 
 /// Derives the `parent_props` `PropertyStore` passed down to child components under DFDL

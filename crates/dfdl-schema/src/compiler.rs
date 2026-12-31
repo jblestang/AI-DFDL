@@ -56,15 +56,17 @@ use dfdl_xml::limits::XmlReaderLimits;
 use dfdl_xml::XmlReader;
 
 /// Parsers for `<xs:annotation>` / `<xs:appinfo>` DFDL declarations and property bindings.
-pub mod annotations;
+pub(crate) mod annotations;
 /// Parsers and facet validators for `<xs:element>`, `<xs:simpleType>`, and `<xs:complexType>`.
-pub mod elements;
+pub(crate) mod elements;
+/// Pre-scan rejection of proprietary `dfdlx:*` / `daf:*` extensions (`AUD-04`).
+pub(crate) mod extensions;
 /// Parsers for `<xs:sequence>`, `<xs:choice>`, and named `<xs:group>` definitions/references.
-pub mod groups;
+pub(crate) mod groups;
 /// HIR lowering pass converting `XsdSchema` AST nodes into `CompiledSchema` IR terms.
-pub mod lower;
+pub(crate) mod lower;
 /// Streaming `<xs:schema>` document parser handling `xs:include` and `xs:import` resolution.
-pub mod schema_doc;
+pub(crate) mod schema_doc;
 
 /// Unit tests exercising schema compilation, tunables, format scoping, and error diagnostics.
 #[cfg(test)]
@@ -262,7 +264,47 @@ impl Default for SchemaCompiler<'_> {
     }
 }
 
+/// Default maximum raw schema XML input size in bytes (10 MiB), kept in sync with
+/// `dfdl_core::limits::ResourceLimits::default().max_schema_bytes` via unit test.
+const DEFAULT_MAX_SCHEMA_BYTES: usize = 10_485_760;
+
 impl<'a> SchemaCompiler<'a> {
+    /// Shared `const` initializer used by all `SchemaCompiler` constructors so the
+    /// default tunable table lives in a single place.
+    #[inline]
+    #[must_use]
+    const fn new_with_policy(
+        limits: XmlReaderLimits,
+        missing_property_policy: MissingPropertyPolicy,
+    ) -> Self {
+        Self {
+            limits,
+            disallow_signed_integer_length_1bit: false,
+            max_occurs_bounds: None,
+            require_encoding_error_policy: false,
+            require_text_bidi: false,
+            require_floating: false,
+            warn_encoding_error_policy: false,
+            warn_text_bidi: false,
+            warn_floating: false,
+            suppressed_warnings: Vec::new(),
+            escalate_warnings: false,
+            unqualified_path_step_policy: UnqualifiedPathStepPolicy::NoNamespace,
+            unqualified_path_step_policy_explicit: false,
+            max_hex_binary_length_in_bytes: None,
+            invalid_restriction_policy: InvalidRestrictionPolicy::Validate,
+            missing_property_policy,
+            disallow_expression_result_coercion: false,
+            truncate_datetime_to_millis: false,
+            disallow_delimiter_encoding_check: false,
+            max_skip_length_in_bytes: dfdl_core::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
+            max_schema_bytes: DEFAULT_MAX_SCHEMA_BYTES,
+            disallow_extensions: false,
+            source_name: None,
+            layer_registry: None,
+        }
+    }
+
     /// Constructs a new `SchemaCompiler` with default XML reader limits and DFDL tunables.
     ///
     /// Note that `max_skip_length_in_bytes` initializes to `DEFAULT_MAX_SKIP_LENGTH_IN_BYTES`
@@ -275,32 +317,13 @@ impl<'a> SchemaCompiler<'a> {
     #[inline]
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            limits: XmlReaderLimits::default(),
-            disallow_signed_integer_length_1bit: false,
-            max_occurs_bounds: None,
-            require_encoding_error_policy: false,
-            require_text_bidi: false,
-            require_floating: false,
-            warn_encoding_error_policy: false,
-            warn_text_bidi: false,
-            warn_floating: false,
-            suppressed_warnings: Vec::new(),
-            escalate_warnings: false,
-            unqualified_path_step_policy: Default::default(),
-            unqualified_path_step_policy_explicit: false,
-            max_hex_binary_length_in_bytes: None,
-            invalid_restriction_policy: InvalidRestrictionPolicy::Validate,
-            missing_property_policy: MissingPropertyPolicy::StrictDfdl10,
-            disallow_expression_result_coercion: false,
-            truncate_datetime_to_millis: false,
-            disallow_delimiter_encoding_check: false,
-            max_skip_length_in_bytes: dfdl_core::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
-            max_schema_bytes: dfdl_core::limits::ResourceLimits::default().max_schema_bytes,
-            disallow_extensions: false,
-            source_name: None,
-            layer_registry: None,
-        }
+        let mut compiler = Self::new_with_policy(
+            XmlReaderLimits::default(),
+            MissingPropertyPolicy::StrictDfdl10,
+        );
+        compiler.unqualified_path_step_policy = Default::default();
+        compiler.max_schema_bytes = dfdl_core::limits::ResourceLimits::default().max_schema_bytes;
+        compiler
     }
 
     /// Constructs a `SchemaCompiler` configured in legacy Daffodil compatibility mode
@@ -329,32 +352,7 @@ impl<'a> SchemaCompiler<'a> {
     #[inline]
     #[must_use]
     pub const fn with_limits(limits: XmlReaderLimits) -> Self {
-        Self {
-            limits,
-            disallow_signed_integer_length_1bit: false,
-            max_occurs_bounds: None,
-            require_encoding_error_policy: false,
-            require_text_bidi: false,
-            require_floating: false,
-            warn_encoding_error_policy: false,
-            warn_text_bidi: false,
-            warn_floating: false,
-            suppressed_warnings: Vec::new(),
-            escalate_warnings: false,
-            unqualified_path_step_policy: UnqualifiedPathStepPolicy::NoNamespace,
-            unqualified_path_step_policy_explicit: false,
-            max_hex_binary_length_in_bytes: None,
-            invalid_restriction_policy: InvalidRestrictionPolicy::Validate,
-            missing_property_policy: MissingPropertyPolicy::StrictDfdl10,
-            disallow_expression_result_coercion: false,
-            truncate_datetime_to_millis: false,
-            disallow_delimiter_encoding_check: false,
-            max_skip_length_in_bytes: dfdl_core::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
-            max_schema_bytes: 10_485_760,
-            disallow_extensions: false,
-            source_name: None,
-            layer_registry: None,
-        }
+        Self::new_with_policy(limits, MissingPropertyPolicy::StrictDfdl10)
     }
 
     /// Const-constructible `SchemaCompiler` with custom XML limits in legacy
@@ -362,32 +360,7 @@ impl<'a> SchemaCompiler<'a> {
     #[inline]
     #[must_use]
     pub const fn compat_with_limits(limits: XmlReaderLimits) -> Self {
-        Self {
-            limits,
-            disallow_signed_integer_length_1bit: false,
-            max_occurs_bounds: None,
-            require_encoding_error_policy: false,
-            require_text_bidi: false,
-            require_floating: false,
-            warn_encoding_error_policy: false,
-            warn_text_bidi: false,
-            warn_floating: false,
-            suppressed_warnings: Vec::new(),
-            escalate_warnings: false,
-            unqualified_path_step_policy: UnqualifiedPathStepPolicy::NoNamespace,
-            unqualified_path_step_policy_explicit: false,
-            max_hex_binary_length_in_bytes: None,
-            invalid_restriction_policy: InvalidRestrictionPolicy::Validate,
-            missing_property_policy: MissingPropertyPolicy::Compat,
-            disallow_expression_result_coercion: false,
-            truncate_datetime_to_millis: false,
-            disallow_delimiter_encoding_check: false,
-            max_skip_length_in_bytes: dfdl_core::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
-            max_schema_bytes: 10_485_760,
-            disallow_extensions: false,
-            source_name: None,
-            layer_registry: None,
-        }
+        Self::new_with_policy(limits, MissingPropertyPolicy::Compat)
     }
 
     /// Rejects proprietary `dfdlx:*` / `daf:*` attributes and elements when `disallow` is `true` (`AUD-F16`).
@@ -1064,32 +1037,13 @@ impl<'a> SchemaCompiler<'a> {
         let mut semantic = match dfdl_hir::SemanticLowerer::lower_ref_with_path_validation(&hir) {
             Ok(s) => s,
             Err((e, warns)) => {
-                // On semantic lowering failure, suppress configured IDs and drop warnings already included in `e`.
-                let err_str = alloc::format!("{}", e);
-                let filtered = warns
-                    .into_iter()
-                    .filter(|w| {
-                        !self.is_warning_suppressed(w)
-                            && w.as_str() != err_str
-                            && !err_str.contains(w.as_str())
-                    })
-                    .collect();
+                let filtered = self.filter_error_warnings(warns, &e);
                 return (Err(e), filtered);
             }
         };
         // Stage 3: Validate unordered-sequence IVC rules after path validation so path errors take precedence.
-        if let Err(e) = Self::validate_unordered_sequence_ivc(&hir) {
-            let err_str = alloc::format!("{}", e);
-            let filtered = semantic
-                .warnings()
-                .iter()
-                .filter(|w| {
-                    !self.is_warning_suppressed(w)
-                        && w.as_str() != err_str
-                        && !err_str.contains(w.as_str())
-                })
-                .cloned()
-                .collect();
+        if let Err(e) = lower::validate_unordered_sequence_ivc(&hir) {
+            let filtered = self.filter_error_warnings(semantic.warnings().iter().cloned(), &e);
             return (Err(e), filtered);
         }
         // Release HIR memory eagerly before returning or filtering warnings on SemanticSchema.
@@ -1231,139 +1185,21 @@ impl<'a> SchemaCompiler<'a> {
         (Ok(compiled), warnings)
     }
 
-    /// Rejects proprietary `dfdlx:*` / `daf:*` extension elements, attributes, `<dfdl:property
-    /// name="dfdlx:...">`, and unprefixed Daffodil extension attributes when `disallow_extensions`
-    /// is enabled (`AUD-04`). Shared across root compilation and `<xs:include>` / `<xs:import>`.
-    pub(crate) fn check_disallowed_extensions_xml(&self, schema_xml: &str) -> DFDLResult<()> {
-        if !self.disallow_extensions {
-            return Ok(());
-        }
-        let is_ext_ns = |ns: Option<&str>, pfx: Option<&str>| -> bool {
-            matches!(pfx, Some("dfdlx" | "daf"))
-                || matches!(
-                    ns,
-                    Some(
-                        "http://www.ogf.org/dfdl/dfdl-1.0/extensions"
-                            | "urn:ogf:dfdl:2013:imp:daffodil.apache.org:2018:ext"
-                            | "urn:ogf:dfdl:2013:imp:daffodil.apache.org:2018:int"
-                    )
-                )
-        };
-        let is_unprefixed_ext_attr = |elem_local: &str, attr_local: &str| -> bool {
-            if elem_local == "defineVariable" && attr_local == "direction" {
-                return true;
-            }
-            if matches!(
-                dfdl_hir::properties::PropertyKey::parse(attr_local).map(|k| k.namespace()),
-                Some(dfdl_hir::properties::PropertyNamespace::Extension)
-            ) {
-                return true;
-            }
-            matches!(
-                attr_local,
-                "repType"
-                    | "repValues"
-                    | "repValueRanges"
-                    | "parseUnparsePolicy"
-                    | "runtimeProperties"
-                    | "choiceBranchKeyRanges"
-                    | "inputTypeCalc"
-                    | "outputTypeCalc"
-                    | "objectKind"
-                    | "alignmentKind"
-                    | "choiceDispatchKeyKind"
-                    | "choiceBranchKeyKind"
-                    | "layerTransform"
-                    | "layerLength"
-                    | "layerLengthKind"
-                    | "layerLengthUnits"
-                    | "layerBoundaryMark"
-                    | "layerEncoding"
-            )
-        };
-        let mut ext_reader = XmlReader::with_limits(schema_xml, self.limits);
-        while let Ok(Some(ev)) = ext_reader.next_event() {
-            if let dfdl_xml::XmlEvent::StartElement {
-                name, attributes, ..
-            } = ev
-            {
-                if is_ext_ns(name.namespace.as_deref(), name.prefix.as_deref()) {
-                    let msg = alloc::format!(
-                        "Schema Definition Error: Extension element '{}' is disallowed when disallow_extensions is enabled",
-                        name.local_name
-                    );
-                    return Err(DFDLError::sde(
-                        dfdl_core::SdeKind::DisallowedExtension,
-                        &msg,
-                    ));
-                }
-                // Reject built-in extension/layer `<xs:import>` when `disallow_extensions` is enabled (`AUD-H05`).
-                if name.local_name == "import" {
-                    let imp_ns = attributes
-                        .iter()
-                        .find(|a| a.name.prefix.is_none() && a.name.local_name == "namespace")
-                        .map(|a| a.value.as_ref());
-                    let imp_loc = attributes
-                        .iter()
-                        .find(|a| a.name.prefix.is_none() && a.name.local_name == "schemaLocation")
-                        .map(|a| a.value.as_ref())
-                        .unwrap_or("");
-                    if imp_ns.is_some_and(|n| {
-                        n.starts_with("urn:org.apache.daffodil.layers.") || is_ext_ns(Some(n), None)
-                    }) || imp_loc.starts_with("/org/apache/daffodil/layers/xsd/")
-                    {
-                        return Err(DFDLError::sde(dfdl_core::SdeKind::DisallowedExtension,
-                            "Schema Definition Error: Extension/layer xs:import is disallowed when disallow_extensions is enabled",
-                        ));
-                    }
-                }
-                for attr in &attributes {
-                    if is_ext_ns(attr.name.namespace.as_deref(), attr.name.prefix) {
-                        let msg = alloc::format!(
-                            "Schema Definition Error: Extension attribute '{}' is disallowed when disallow_extensions is enabled",
-                            attr.name.local_name
-                        );
-                        return Err(DFDLError::sde(
-                            dfdl_core::SdeKind::DisallowedExtension,
-                            &msg,
-                        ));
-                    }
-                    // Reject `<dfdl:property name="dfdlx:...">` / custom-prefixed extension URIs (`AUD-H05`).
-                    if name.local_name == "property"
-                        && attr.name.prefix.is_none()
-                        && attr.name.local_name == "name"
-                    {
-                        if let Some((pfx, _)) = attr.value.split_once(':') {
-                            let resolved = ext_reader.resolve_prefix(pfx);
-                            if is_ext_ns(resolved, Some(pfx)) {
-                                let msg = alloc::format!(
-                                    "Schema Definition Error: Extension property '{}' is disallowed when disallow_extensions is enabled",
-                                    attr.value
-                                );
-                                return Err(DFDLError::sde(
-                                    dfdl_core::SdeKind::DisallowedExtension,
-                                    &msg,
-                                ));
-                            }
-                        }
-                    }
-                    // Reject unprefixed Daffodil extension attributes (e.g. `direction="parseOnly"`).
-                    if attr.name.prefix.is_none()
-                        && is_unprefixed_ext_attr(name.local_name.as_str(), attr.name.local_name)
-                    {
-                        let msg = alloc::format!(
-                            "Schema Definition Error: Extension attribute '{}' on '{}' is disallowed when disallow_extensions is enabled",
-                            attr.name.local_name, name.local_name
-                        );
-                        return Err(DFDLError::sde(
-                            dfdl_core::SdeKind::DisallowedExtension,
-                            &msg,
-                        ));
-                    }
-                }
-            }
-        }
-        Ok(())
+    /// Strips suppressed warnings and warnings whose text is already embedded in `err`.
+    pub(crate) fn filter_error_warnings(
+        &self,
+        warnings: impl IntoIterator<Item = alloc::string::String>,
+        err: &DFDLError,
+    ) -> Vec<alloc::string::String> {
+        let err_str = alloc::format!("{}", err);
+        warnings
+            .into_iter()
+            .filter(|w| {
+                !self.is_warning_suppressed(w)
+                    && w.as_str() != err_str
+                    && !err_str.contains(w.as_str())
+            })
+            .collect()
     }
 
     /// Parses an XSD schema document, resolves `dfdl:defineFormat` references, and lowers the
@@ -1422,7 +1258,7 @@ impl<'a> SchemaCompiler<'a> {
         }
         // Optionally reject proprietary `dfdlx:*` / `daf:*` extensions for pure GFD.240 audits (`AUD-04`).
         if self.disallow_extensions {
-            if let Err(err) = self.check_disallowed_extensions_xml(schema_xml) {
+            if let Err(err) = extensions::check_disallowed_extensions_xml(schema_xml, self.limits) {
                 return (Err(err), Vec::new());
             }
         }
@@ -1470,18 +1306,6 @@ impl<'a> SchemaCompiler<'a> {
                 return (Err(final_err), Vec::new());
             }
         };
-        // Helper to remove suppressed warnings and warnings already reflected inside the returned error message.
-        let filter_err_warnings = |warnings: Vec<alloc::string::String>, err: &DFDLError| {
-            let err_str = alloc::format!("{}", err);
-            warnings
-                .into_iter()
-                .filter(|w| {
-                    !self.is_warning_suppressed(w)
-                        && w.as_str() != err_str
-                        && !err_str.contains(w.as_str())
-                })
-                .collect()
-        };
         // Predicate checking whether an included/imported document key owns any named or top-level XSD component.
         let doc_has_components = |key: &str| -> bool {
             xsd_schema
@@ -1511,7 +1335,7 @@ impl<'a> SchemaCompiler<'a> {
         };
         // Resolve `dfdl:ref` chains on each document's local `dfdl:format` defaults before HIR lowering.
         for (doc_key, doc_fmt) in &mut xsd_schema.doc_formats {
-            if let Err(e) = self.resolve_ref_formats(doc_fmt, &xsd_schema.defined_formats) {
+            if let Err(e) = crate::compiler::annotations::resolve_ref_formats(doc_fmt, &xsd_schema.defined_formats) {
                 // Always report circular format definitions; otherwise fail only if the document is the root or defines components.
                 let is_cycle = e.code == Some(dfdl_core::DFDLErrorCode::CircularDefineFormat);
                 let is_active_doc = match doc_key.as_deref() {
@@ -1521,16 +1345,16 @@ impl<'a> SchemaCompiler<'a> {
                     None => xsd_schema.root_doc_key.is_none(),
                 };
                 if is_cycle || is_active_doc {
-                    let warns = filter_err_warnings(xsd_schema.warnings, &e);
+                    let warns = self.filter_error_warnings(xsd_schema.warnings, &e);
                     return (Err(e), warns);
                 }
             }
         }
         // Resolve `dfdl:ref` chains on the root schema's global `dfdl:format` defaults.
         if let Err(e) =
-            self.resolve_ref_formats(&mut xsd_schema.global_format, &xsd_schema.defined_formats)
+            crate::compiler::annotations::resolve_ref_formats(&mut xsd_schema.global_format, &xsd_schema.defined_formats)
         {
-            let warns = filter_err_warnings(xsd_schema.warnings, &e);
+            let warns = self.filter_error_warnings(xsd_schema.warnings, &e);
             return (Err(e), warns);
         }
         // Lower the validated XsdSchema AST to raw HIR CompiledSchema starting from `target_root`.

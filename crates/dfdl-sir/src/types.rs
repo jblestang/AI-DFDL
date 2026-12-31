@@ -248,6 +248,54 @@ impl<T> DfdlProp<T> {
     }
 }
 
+/// Three-valued conservative lattice describing whether a static semantic requirement is needed.
+///
+/// Only `Requirement::NotRequired` authorizes omitting runtime tracking or optimizations;
+/// `Requirement::Unknown` must preserve conservative execution or reject specialized lowering.
+///
+/// # Lattice Ordering
+///
+/// Ordered monotonically as `NotRequired < Unknown < Required` under `Requirement::join`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Requirement {
+    /// Statically proven unnecessary across every reachable schema context.
+    NotRequired,
+    /// Statically proven required by at least one reachable schema construct.
+    Required,
+    /// Analysis encountered unresolved paths, unparsed expressions, multi-context ambiguity,
+    /// or resource bounds and cannot prove absence.
+    #[default]
+    Unknown,
+}
+
+impl Requirement {
+    /// Returns `true` when the runtime must conservatively enable the tracked behavior
+    /// (`Required` or `Unknown`).
+    #[inline]
+    #[must_use]
+    pub const fn is_needed(self) -> bool {
+        !matches!(self, Self::NotRequired)
+    }
+
+    /// Returns `true` only when the requirement is statically proven absent (`NotRequired`).
+    #[inline]
+    #[must_use]
+    pub const fn is_proven_not_required(self) -> bool {
+        matches!(self, Self::NotRequired)
+    }
+
+    /// Monotone join in the lattice `NotRequired < Unknown < Required`.
+    #[inline]
+    #[must_use]
+    pub const fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Required, _) | (_, Self::Required) => Self::Required,
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::NotRequired, Self::NotRequired) => Self::NotRequired,
+        }
+    }
+}
+
 impl<T: Default> Default for DfdlProp<T> {
     /// Returns `DfdlProp::Constant(T::default())`.
     #[inline]

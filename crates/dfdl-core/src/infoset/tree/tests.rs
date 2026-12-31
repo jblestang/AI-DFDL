@@ -59,6 +59,7 @@
     clippy::arithmetic_side_effects
 )]
 use super::*;
+#[cfg(feature = "expr-parser")]
 use crate::error::DFDLErrorKind;
 use crate::infoset::events::{InfosetEvent, InfosetEventSink, InfosetSource};
 use crate::infoset::state::ElementState;
@@ -175,6 +176,7 @@ fn test_infoset_tree_building_and_event_roundtrip() {
 /// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051)
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
 #[test]
+#[cfg(feature = "expr-parser")]
 fn test_active_doc_stack_hierarchy_resolution() {
     use crate::infoset::events::InfosetEventSink;
     // Arrange: define nested hierarchy QNames `root -> table -> _x`.
@@ -267,6 +269,7 @@ fn test_active_doc_stack_hierarchy_resolution() {
 /// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192)
 /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
 #[test]
+#[cfg(feature = "expr-parser")]
 fn test_infoset_tree_extended_coverage() {
     use crate::types::UnqualifiedPathStepPolicy;
 

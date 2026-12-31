@@ -1,5 +1,65 @@
 //! Cursor-relative IPS v2 protocol-inspector plan compiler (`ValidatorPlan::compile_protocol_inspector`).
 //!
+//! # Architecture Role
+//!
+//! Extends the static fixed-binary `ValidatorPlan` compiler with a cursor-relative bytecode
+//! backend designed for streaming protocol inspection (IDS/IPS) without allocating an infoset
+//! tree. Schemas that fit the supported subset execute directly on `PortableValidator` via
+//! `engine::cursor::exec_cursor_ops`; all remaining valid DFDL 1.0 schemas fall back cleanly
+//! through [`crate::inspector::ProtocolInspector`] when the `inspector` feature is enabled.
+//!
+//! # Supported IPS v2 Constructs
+//!
+//! - **Static and dynamic framing**: byte/bit alignment (`AlignCursor`), `leadingSkip` /
+//!   `trailingSkip`, and static `dfdl:initiator` byte prefixes (`CheckStaticBytes`).
+//! - **Dynamic explicit lengths**: `SlotExpr`-computed `dfdl:length` for opaque `xs:hexBinary`
+//!   and fixed/dynamic US-ASCII strings (`DynamicSkip`, `DynamicBoundedFrame`).
+//! - **Packed BCD calendars**: strict `dfdl-kernel` BCD validation (`CheckBcdCalendar`).
+//! - **Counted and pattern-discriminated arrays**: `occursCountKind="expression"` with
+//!   retained `ValueSlotId` counts (`DynamicArrayLoop`), and dot-pattern discriminators
+//!   (`ParsedPatternArrayLoop`).
+//! - **Choice dispatch**: slot-backed or lookahead-bit `choiceDispatchKey` branching
+//!   (`CursorTaggedChoice`) with transactional slot/issue rollback on failure.
+//! - **Assertions & XSD facets**: pure slot-arithmetic `dfdl:assert` predicates
+//!   (`CheckSlotExpr`), plus severity-configurable or fatal XSD ranges, enumerations, and regexes.
+//!
+//! # Key Invariants
+//!
+//! - **Strict frame confinement**: every dynamic child frame enforces `[cursor .. frame_end]`
+//!   bounds so malformed inner lengths can never read past an enclosing message boundary.
+//! - **Fail-closed unsupported lowering**: any dynamic property, non-ASCII string constraint,
+//!   or expression outside the `SlotExpr` mini-VM returns a structured `CapabilityDiagnostic`
+//!   so callers can route deterministically to `ParserEngine`.
+//! - **Zero steady-state heap allocation**: all slot indices, regex automata, BCD layouts, and
+//!   initiator byte sequences are precompiled once at plan-build time.
+//! - **Conservative slot retention**: `collect_live_inspector_slots` retains scalar values only
+//!   when referenced by downstream `length`, `occursCount`, `choiceDispatchKey`, or `assert`
+//!   expressions.
+//!
+//! # Compilation Pipeline
+//!
+//! ```text
+//! SemanticSchema
+//!   ├── collect_live_inspector_slots()  ──► dense ValueSlotId map for referenced fields
+//!   ├── lower_inspector_term()          ──► recursive framing + sequence/choice/element lowering
+//!   │     ├── check_common_framing()    ──► initiator, terminator, escape-scheme & dot-pattern check
+//!   │     ├── emit_framing_prefix()     ──► AlignCursor, SkipRelativeBits, CheckStaticBytes
+//!   │     ├── compile_term_asserts()    ──► SlotExpr assertions + fatal-facet detection
+//!   │     ├── lower_inspector_simple()  ──► BCD / dynamic skip / scalar / dynamic bounded frame
+//!   │     ├── lower_inspector_choice()  ──► CursorTaggedChoice with slot or lookahead key
+//!   │     └── emit_occurrence_wrapper() ──► fixed loop, DynamicArrayLoop, or ParsedPatternArrayLoop
+//!   └── ValidatorPlan::from_cursor_parts()
+//! ```
+//!
+//! # Normative References
+//!
+//! - [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077) (Processing Errors)
+//! - [DFDL 1.0 §7.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570080) (Validation Errors)
+//! - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) (Element Length Properties)
+//! - [DFDL 1.0 §15.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570196) (Choice Dispatch Key)
+//! - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Arrays and Optional Elements)
+//! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Constraining Facets)
+//!
 //! Extends [`ValidatorPlan`] beyond strictly static layouts to handle real-world binary protocols
 //! without infoset allocation:
 //! - Static literal initiator / magic-byte checks (`MatchConstBytes`).
@@ -710,11 +770,13 @@ fn lower_inspector_term(
             let (asserts, fatal_facets) = compile_term_asserts(ctx, term)?;
             lower_inspector_simple(
                 &mut occ_ops,
-                term,
-                *simple_type,
-                codec,
-                validation,
-                fatal_facets,
+                &SimpleLowerSpec {
+                    term,
+                    simple_type: *simple_type,
+                    codec,
+                    validation,
+                    fatal_facets,
+                },
             )?;
             occ_ops.out_ops.extend(asserts);
             ctx.skipped_count = occ_ops.skipped_count;
@@ -812,16 +874,33 @@ fn emit_occurrence_wrapper(
     }
 }
 
+/// Bundled metadata for lowering a single simple scalar occurrence in IPS v2 plans.
+struct SimpleLowerSpec<'a> {
+    /// Target simple element term.
+    term: &'a SemanticTerm,
+    /// Declared XSD simple type.
+    simple_type: dfdl_core::infoset::DfdlSimpleType,
+    /// Lowered physical codec plan.
+    codec: &'a PhysicalCodecPlan,
+    /// Compiled XSD facet/fixed validation plan.
+    validation: &'a dfdl_sir::semantic::CompiledValidationPlan,
+    /// Whether XSD facet mismatches are treated as fatal assertions.
+    fatal_facets: bool,
+}
+
 /// Lowers one simple scalar occurrence into `CheckBcdCalendar`, `DynamicSkip`,
 /// `SkipRelativeBits`, or `CheckRelativeScalar`.
 fn lower_inspector_simple(
     ctx: &mut InspectorCtx<'_>,
-    term: &SemanticTerm,
-    simple_type: dfdl_core::infoset::DfdlSimpleType,
-    codec: &PhysicalCodecPlan,
-    validation: &dfdl_sir::semantic::CompiledValidationPlan,
-    fatal_facets: bool,
+    spec: &SimpleLowerSpec<'_>,
 ) -> Result<(), CapabilityDiagnostic> {
+    let SimpleLowerSpec {
+        term,
+        simple_type,
+        codec,
+        validation,
+        fatal_facets,
+    } = *spec;
     let framing = &term.framing;
 
     // 1. Strict packed BCD calendar validation via `dfdl-kernel`.

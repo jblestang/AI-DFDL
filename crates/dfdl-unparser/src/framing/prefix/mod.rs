@@ -20,6 +20,37 @@ struct PrefixBoundsCtx<'a> {
     prefix_bits: usize,
 }
 
+/// Parent framing context passed to [`UnparserEngine::write_prefix_length_desc`].
+struct PrefixParentCtx<'a> {
+    include_prefix_len: bool,
+    parent_units: dfdl_sir::types::LengthUnits,
+    parent_enc: &'a dfdl_core::encoding::EncodingKind,
+}
+
+/// Target descriptor/encoding context passed to prefix wire-length measurement helpers.
+struct PrefixFormatTarget<'a> {
+    desc: &'a dfdl_sir::semantic::PrefixLengthDescriptor,
+    schema: &'a SemanticSchema,
+    term: &'a SemanticTerm,
+    eff_enc: &'a dfdl_core::encoding::EncodingKind,
+}
+
+/// Target descriptor/width context passed to [`UnparserEngine::emit_nested_prefix_length`].
+struct PrefixMeasureTarget<'a> {
+    desc: &'a dfdl_sir::semantic::PrefixLengthDescriptor,
+    term: &'a SemanticTerm,
+    eff_enc: &'a dfdl_core::encoding::EncodingKind,
+    prefix_bits: usize,
+}
+
+/// Bundled inputs passed to [`UnparserEngine::resolve_prefix_raw_value_and_wire_len`].
+struct PrefixResolveTarget<'a> {
+    val_len: usize,
+    desc: &'a dfdl_sir::semantic::PrefixLengthDescriptor,
+    term: &'a SemanticTerm,
+    ctx: &'a PrefixBoundsCtx<'a>,
+}
+
 impl<'a> UnparserEngine<'a> {
     /// Writes the length prefix for a `dfdl:lengthKind="prefixed"` `SemanticTerm`.
     ///
@@ -61,9 +92,11 @@ impl<'a> UnparserEngine<'a> {
             val_len,
             desc,
             term,
-            include_prefix_len,
-            term.framing.length_units,
-            &parent_enc,
+            &PrefixParentCtx {
+                include_prefix_len,
+                parent_units: term.framing.length_units,
+                parent_enc: &parent_enc,
+            },
         )
     }
 
@@ -257,12 +290,15 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154) — `dfdl:prefixIncludesPrefixLength`
     fn measure_prefix_text_wire_len(
         raw_val: u64,
-        desc: &dfdl_sir::semantic::PrefixLengthDescriptor,
-        schema: &SemanticSchema,
-        term: &SemanticTerm,
-        eff_enc: &dfdl_core::encoding::EncodingKind,
+        target: &PrefixFormatTarget<'_>,
         prefix_bits: usize,
     ) -> DFDLResult<(usize, usize)> {
+        let PrefixFormatTarget {
+            desc,
+            schema,
+            term,
+            eff_enc,
+        } = *target;
         let s = Self::format_prefix_text(raw_val, desc, schema, term);
         let is_pad_none = desc.text_pad_kind == Some(dfdl_sir::types::TextPadKind::None);
         let pad_c = desc.pad_char.unwrap_or(' ');
@@ -383,10 +419,13 @@ impl<'a> UnparserEngine<'a> {
         val_len: usize,
         desc: &dfdl_sir::semantic::PrefixLengthDescriptor,
         term: &SemanticTerm,
-        include_prefix_len: bool,
-        parent_units: dfdl_sir::types::LengthUnits,
-        parent_enc: &dfdl_core::encoding::EncodingKind,
+        parent: &PrefixParentCtx<'_>,
     ) -> DFDLResult<()> {
+        let PrefixParentCtx {
+            include_prefix_len,
+            parent_units,
+            parent_enc,
+        } = *parent;
         let is_text = desc.is_text();
         // Prefix simpleType properties (`encoding`, `byteOrder`) override the parent element when present.
         let eff_enc = *desc
@@ -409,8 +448,15 @@ impl<'a> UnparserEngine<'a> {
             },
         )?;
         // Emit any nested prefix-of-prefix before applying alignment or writing this prefix.
-        let nested_text =
-            self.emit_nested_prefix_length(raw_val, desc, term, &eff_enc, prefix_bits)?;
+        let nested_text = self.emit_nested_prefix_length(
+            raw_val,
+            &PrefixMeasureTarget {
+                desc,
+                term,
+                eff_enc: &eff_enc,
+                prefix_bits,
+            },
+        )?;
 
         // Honor `prefixLengthType`'s own `alignment_bits`, `alignment_kind`, and `fill_byte`.
         let eff_align_kind = desc.effective_alignment_kind(term.framing.alignment_kind);
@@ -555,20 +601,31 @@ impl<'a> UnparserEngine<'a> {
         ctx: &PrefixBoundsCtx<'_>,
     ) -> DFDLResult<u64> {
         let mut memo = alloc::collections::BTreeMap::new();
-        self.resolve_prefix_raw_value_and_wire_len(val_len, desc, term, ctx, &mut memo)
-            .map(|(raw_val, _, _)| raw_val)
+        self.resolve_prefix_raw_value_and_wire_len(
+            &PrefixResolveTarget {
+                val_len,
+                desc,
+                term,
+                ctx,
+            },
+            &mut memo,
+        )
+        .map(|(raw_val, _, _)| raw_val)
     }
 
     /// Computes only `desc`'s own encoded wire `(bits, chars)` for a nested outer prefix value
     /// (excluding any inner `desc.nested` prefix header).
     fn measure_nested_own_wire_len(
         raw_val: u64,
-        desc: &dfdl_sir::semantic::PrefixLengthDescriptor,
-        schema: &SemanticSchema,
-        term: &SemanticTerm,
-        eff_enc: &dfdl_core::encoding::EncodingKind,
+        target: &PrefixFormatTarget<'_>,
         prefix_bits: usize,
     ) -> DFDLResult<(usize, Option<usize>)> {
+        let PrefixFormatTarget {
+            desc,
+            schema,
+            term,
+            eff_enc,
+        } = *target;
         if !desc.is_text() {
             return Ok((prefix_bits, None));
         }
@@ -602,12 +659,15 @@ impl<'a> UnparserEngine<'a> {
     /// are text-represented with encoding equal to `ctx.parent_enc` (by transitivity of `==`).
     fn resolve_prefix_raw_value_and_wire_len(
         &self,
-        val_len: usize,
-        desc: &dfdl_sir::semantic::PrefixLengthDescriptor,
-        term: &SemanticTerm,
-        ctx: &PrefixBoundsCtx<'_>,
+        target: &PrefixResolveTarget<'_>,
         memo: &mut alloc::collections::BTreeMap<(usize, usize), (usize, Option<usize>)>,
     ) -> DFDLResult<(u64, usize, Option<usize>)> {
+        let PrefixResolveTarget {
+            val_len,
+            desc,
+            term,
+            ctx,
+        } = *target;
         let PrefixBoundsCtx {
             include_prefix_len,
             parent_units,
@@ -687,15 +747,17 @@ impl<'a> UnparserEngine<'a> {
             let inner_enc = inner_desc.encoding.as_ref().unwrap_or(eff_enc);
             let inner_prefix_bits = inner_desc.prefix_bits_for_encoding(inner_enc);
             let (_, inner_bits, inner_chars) = self.resolve_prefix_raw_value_and_wire_len(
-                inner_val,
-                inner_desc,
-                term,
-                &PrefixBoundsCtx {
-                    include_prefix_len: desc.prefix_includes_prefix_length,
-                    parent_units: desc.length_units,
-                    parent_enc: eff_enc,
-                    eff_enc: inner_enc,
-                    prefix_bits: inner_prefix_bits,
+                &PrefixResolveTarget {
+                    val_len: inner_val,
+                    desc: inner_desc,
+                    term,
+                    ctx: &PrefixBoundsCtx {
+                        include_prefix_len: desc.prefix_includes_prefix_length,
+                        parent_units: desc.length_units,
+                        parent_enc: eff_enc,
+                        eff_enc: inner_enc,
+                        prefix_bits: inner_prefix_bits,
+                    },
                 },
                 memo,
             )?;
@@ -725,10 +787,12 @@ impl<'a> UnparserEngine<'a> {
                     for _ in 0..8 {
                         let (own_bits, own_chars) = Self::measure_nested_own_wire_len(
                             total_val as u64,
-                            desc,
-                            self.core.schema,
-                            term,
-                            eff_enc,
+                            &PrefixFormatTarget {
+                                desc,
+                                schema: self.core.schema,
+                                term,
+                                eff_enc,
+                            },
                             prefix_bits,
                         )?;
                         let (inner_bits, inner_chars) =
@@ -764,10 +828,12 @@ impl<'a> UnparserEngine<'a> {
                 let raw = val_len as u64;
                 let (own_bits, own_chars) = Self::measure_nested_own_wire_len(
                     raw,
-                    desc,
-                    self.core.schema,
-                    term,
-                    eff_enc,
+                    &PrefixFormatTarget {
+                        desc,
+                        schema: self.core.schema,
+                        term,
+                        eff_enc,
+                    },
                     prefix_bits,
                 )?;
                 let (inner_bits, inner_chars) = measure_inner(inner_desc, own_bits, own_chars)?;
@@ -789,10 +855,12 @@ impl<'a> UnparserEngine<'a> {
                 for _ in 0..6 {
                     let (actual_bits, actual_chars) = Self::measure_prefix_text_wire_len(
                         total_val as u64,
-                        desc,
-                        self.core.schema,
-                        term,
-                        eff_enc,
+                        &PrefixFormatTarget {
+                            desc,
+                            schema: self.core.schema,
+                            term,
+                            eff_enc,
+                        },
                         prefix_bits,
                     )?;
                     let matched_chars = same_enc_as_parent.then_some(actual_chars);
@@ -829,10 +897,12 @@ impl<'a> UnparserEngine<'a> {
             if is_text {
                 let (actual_bits, actual_chars) = Self::measure_prefix_text_wire_len(
                     raw,
-                    desc,
-                    self.core.schema,
-                    term,
-                    eff_enc,
+                    &PrefixFormatTarget {
+                        desc,
+                        schema: self.core.schema,
+                        term,
+                        eff_enc,
+                    },
                     prefix_bits,
                 )?;
                 (raw, actual_bits, same_enc_as_parent.then_some(actual_chars))
@@ -903,11 +973,14 @@ impl<'a> UnparserEngine<'a> {
     fn emit_nested_prefix_length(
         &mut self,
         raw_val: u64,
-        desc: &dfdl_sir::semantic::PrefixLengthDescriptor,
-        term: &SemanticTerm,
-        eff_enc: &dfdl_core::encoding::EncodingKind,
-        prefix_bits: usize,
+        target: &PrefixMeasureTarget<'_>,
     ) -> DFDLResult<Option<String>> {
+        let PrefixMeasureTarget {
+            desc,
+            term,
+            eff_enc,
+            prefix_bits,
+        } = *target;
         let is_text = desc.is_text();
         let mut nested_text: Option<String> = None;
         if let Some(ref nested_desc) = desc.nested {
@@ -970,9 +1043,11 @@ impl<'a> UnparserEngine<'a> {
                     inner_len,
                     nested_desc,
                     term,
-                    desc.prefix_includes_prefix_length,
-                    desc.length_units,
-                    eff_enc,
+                    &PrefixParentCtx {
+                        include_prefix_len: desc.prefix_includes_prefix_length,
+                        parent_units: desc.length_units,
+                        parent_enc: eff_enc,
+                    },
                 )?;
                 // Return formatted outer text so `write_prefix_length_desc` writes the exact measured string.
                 nested_text = Some(prefix_text);
@@ -1007,9 +1082,11 @@ impl<'a> UnparserEngine<'a> {
                     inner_len,
                     nested_desc,
                     term,
-                    desc.prefix_includes_prefix_length,
-                    desc.length_units,
-                    eff_enc,
+                    &PrefixParentCtx {
+                        include_prefix_len: desc.prefix_includes_prefix_length,
+                        parent_units: desc.length_units,
+                        parent_enc: eff_enc,
+                    },
                 )?;
             }
         }

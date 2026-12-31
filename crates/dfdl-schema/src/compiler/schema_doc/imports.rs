@@ -254,7 +254,12 @@ impl SchemaCompiler<'_> {
                         return Ok(());
                     }
                     // Reject proprietary extensions inside included/imported DFDL schemas too (`AUD-04`).
-                    self.check_disallowed_extensions_xml(&imported_xml)?;
+                    if self.disallow_extensions {
+                        crate::compiler::extensions::check_disallowed_extensions_xml(
+                            &imported_xml,
+                            self.limits,
+                        )?;
+                    }
                     // Enforce `ResourceLimits::max_schema_bytes` cumulatively across included/imported
                     // schema documents (`AUD-03`).
                     let next_total = total_schema_bytes.saturating_add(imported_xml.len());
@@ -510,7 +515,7 @@ impl SchemaCompiler<'_> {
 /// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058)
 /// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (§4.2.3)
 #[must_use]
-pub fn resolve_schema_location(base_loc: Option<&str>, target_loc: &str) -> String {
+pub(crate) fn resolve_schema_location(base_loc: Option<&str>, target_loc: &str) -> String {
     // Absolute paths and explicit URI schemes (`http://`, `file://`, `urn:`, etc.) bypass
     // base-relative resolution.
     if target_loc.starts_with('/') || target_loc.contains("://") || target_loc.starts_with("urn:") {

@@ -37,6 +37,8 @@ extern crate alloc;
 mod binary;
 // Complex element content unparsing (extracted from `lib.rs`, `AUD-F05`).
 mod complex;
+// Element unparsing lifecycle methods extracted from `lib.rs`.
+mod lifecycle;
 // Nilled-element unparsers and bounded raw-byte emission helpers.
 mod nil;
 // Text simple-type unparsers, padding, radix conversion, and encoding checks.
@@ -47,8 +49,6 @@ mod text;
 // Unparse-time facet, fixed-value, and rounding validation routines.
 mod validation;
 
-// Re-export binary range helper for sibling unparser modules and tests.
-pub(crate) use binary::binary_value_fits_exact_bits;
 // Re-export text encoding and padding helpers for framing/prefix modules.
 pub(crate) use text::{check_unmappable_text, encode_pad_bytes_for_unparse, pad_char_for_value};
 // Re-export public element content measurement routines.
@@ -71,6 +71,14 @@ use dfdl_core::error::{DFDLError, DFDLResult};
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_sir::semantic::{ExprOrigin, PhysicalCodecPlan, SemanticTerm};
 use dfdl_sir::types::{LengthKind, Representation};
+
+/// Bundled scalar write parameters passed to `unparse_simple_value_with_resolved_plan_and_exact`.
+struct ResolvedSimpleWrite<'a> {
+    plan_opt: Option<&'a PhysicalCodecPlan>,
+    exact_bits: Option<usize>,
+    val: &'a DfdlValue,
+    simple_type: Option<dfdl_core::infoset::DfdlSimpleType>,
+}
 
 impl<'a> UnparserEngine<'a> {
     /// Serializes a simple scalar element using its authoritative precomputed SIR
@@ -125,11 +133,13 @@ impl<'a> UnparserEngine<'a> {
             .term_analysis(term.id)
             .and_then(dfdl_sir::semantic::TermAnalysis::constant_content_and_value_bits);
         self.unparse_simple_value_with_resolved_plan_and_exact(
-            plan_opt,
-            exact_bits,
-            val,
+            ResolvedSimpleWrite {
+                plan_opt,
+                exact_bits,
+                val,
+                simple_type,
+            },
             term,
-            simple_type,
         )
     }
 
@@ -164,11 +174,13 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<()> {
         // Delegate with `exact_bits = None` because caller-supplied wire plans bypass term-level bit-width caching.
         self.unparse_simple_value_with_resolved_plan_and_exact(
-            plan_opt,
-            None,
-            val,
+            ResolvedSimpleWrite {
+                plan_opt,
+                exact_bits: None,
+                val,
+                simple_type,
+            },
             term,
-            simple_type,
         )
     }
 
@@ -198,12 +210,15 @@ impl<'a> UnparserEngine<'a> {
     /// - [DFDL 1.0 §13.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570159) — `dfdl:representation`
     fn unparse_simple_value_with_resolved_plan_and_exact(
         &mut self,
-        plan_opt: Option<&PhysicalCodecPlan>,
-        exact_bits: Option<usize>,
-        val: &DfdlValue,
+        write: ResolvedSimpleWrite<'_>,
         term: &SemanticTerm,
-        simple_type: Option<dfdl_core::infoset::DfdlSimpleType>,
     ) -> DFDLResult<()> {
+        let ResolvedSimpleWrite {
+            plan_opt,
+            exact_bits,
+            val,
+            simple_type,
+        } = write;
         if self.eff_length_kind(term) == LengthKind::Prefixed {
             // Only trust `plan_opt`'s representation when `simple_type` is known; untyped calls inspect `val`/`term`.
             let is_eff_text = plan_opt.filter(|_| simple_type.is_some()).map_or_else(

@@ -145,6 +145,15 @@ pub fn match_delim_prefix_str_with_encoding(
     best
 }
 
+/// Immutable matching options shared across recursive token-matching calls.
+#[derive(Clone, Copy)]
+struct DelimMatchCtx<'a> {
+    orig_len: usize,
+    ignore_case: bool,
+    require_full: bool,
+    encoding: Option<&'a dfdl_core::encoding::EncodingKind>,
+}
+
 /// Matches `tokens` at the start of `s`, returning the consumed UTF-8 byte length.
 fn match_delim_tokens_prefix_str(
     tokens: &[DelimToken],
@@ -153,21 +162,77 @@ fn match_delim_tokens_prefix_str(
     require_full: bool,
     encoding: Option<&dfdl_core::encoding::EncodingKind>,
 ) -> Option<usize> {
-    match_delim_tokens_prefix_inner(tokens, s, s.len(), ignore_case, require_full, encoding)
+    let ctx = DelimMatchCtx {
+        orig_len: s.len(),
+        ignore_case,
+        require_full,
+        encoding,
+    };
+    match_delim_tokens_prefix_inner(tokens, s, ctx)
 }
 
-/// Recursively matches `tokens` against the current tail `s`, tracking `orig_len`.
+/// Matches a leading `%#rXX;` raw-byte token run against `s`.
+fn match_raw_byte_token(
+    raw_b: u8,
+    tokens: &[DelimToken],
+    s: &str,
+    ctx: DelimMatchCtx<'_>,
+) -> Option<usize> {
+    if let Some(enc) = ctx.encoding {
+        let mut raw_bytes = alloc::vec![raw_b];
+        let mut run_len = 1usize;
+        while let Some(DelimToken::RawByte(next_b)) = tokens.get(run_len) {
+            raw_bytes.push(*next_b);
+            run_len = run_len.saturating_add(1);
+        }
+        let after_raw = tokens.get(run_len..).unwrap_or(&[]);
+        let mut acc = alloc::vec::Vec::new();
+        for (char_idx, ch) in s.char_indices() {
+            let mut utf8_buf = [0u8; 4];
+            let ch_str = ch.encode_utf8(&mut utf8_buf);
+            if dfdl_core::encoding::find_unmappable_char(ch_str, enc).is_some() {
+                return None;
+            }
+            acc.extend_from_slice(&dfdl_core::encoding::encode_text_string(ch_str, enc));
+            if acc.len() >= raw_bytes.len() {
+                let char_end = char_idx.saturating_add(ch.len_utf8());
+                if acc.as_slice() == raw_bytes.as_slice() {
+                    return match_delim_tokens_prefix_inner(
+                        after_raw,
+                        s.get(char_end..).unwrap_or(""),
+                        ctx,
+                    );
+                } else if after_raw.is_empty() && acc.starts_with(&raw_bytes) {
+                    return if !ctx.require_full || char_end == s.len() {
+                        Some(ctx.orig_len.saturating_sub(s.len().saturating_sub(char_end)))
+                    } else {
+                        None
+                    };
+                } else {
+                    return None;
+                }
+            }
+        }
+        None
+    } else {
+        let rest_tokens = tokens.get(1..).unwrap_or(&[]);
+        let mut chars = s.chars();
+        let sc = chars.next()?;
+        (sc as u32 == u32::from(raw_b))
+            .then_some(chars.as_str())
+            .and_then(|tail| match_delim_tokens_prefix_inner(rest_tokens, tail, ctx))
+    }
+}
+
+/// Recursively matches `tokens` against the current tail `s` using `ctx`.
 fn match_delim_tokens_prefix_inner(
     tokens: &[DelimToken],
     s: &str,
-    orig_len: usize,
-    ignore_case: bool,
-    require_full: bool,
-    encoding: Option<&dfdl_core::encoding::EncodingKind>,
+    ctx: DelimMatchCtx<'_>,
 ) -> Option<usize> {
     let Some(first) = tokens.first() else {
-        return if !require_full || s.is_empty() {
-            Some(orig_len.saturating_sub(s.len()))
+        return if !ctx.require_full || s.is_empty() {
+            Some(ctx.orig_len.saturating_sub(s.len()))
         } else {
             None
         };
@@ -180,250 +245,76 @@ fn match_delim_tokens_prefix_inner(
                 return None;
             };
             if lit_str.is_empty() {
-                return match_delim_tokens_prefix_inner(
-                    rest_tokens,
-                    s,
-                    orig_len,
-                    ignore_case,
-                    require_full,
-                    encoding,
-                );
+                return match_delim_tokens_prefix_inner(rest_tokens, s, ctx);
             }
-            let tail = if !ignore_case {
+            let tail = if !ctx.ignore_case {
                 s.strip_prefix(lit_str)?
             } else {
                 strip_prefix_ignore_case(s, lit_str)?
             };
-            match_delim_tokens_prefix_inner(
-                rest_tokens,
-                tail,
-                orig_len,
-                ignore_case,
-                require_full,
-                encoding,
-            )
+            match_delim_tokens_prefix_inner(rest_tokens, tail, ctx)
         }
-        DelimToken::RawByte(raw_b) => {
-            if let Some(enc) = encoding {
-                let mut raw_bytes = alloc::vec![*raw_b];
-                let mut run_len = 1usize;
-                while let Some(DelimToken::RawByte(next_b)) = tokens.get(run_len) {
-                    raw_bytes.push(*next_b);
-                    run_len = run_len.saturating_add(1);
-                }
-                let after_raw = tokens.get(run_len..).unwrap_or(&[]);
-                let mut acc = alloc::vec::Vec::new();
-                for (char_idx, ch) in s.char_indices() {
-                    let mut utf8_buf = [0u8; 4];
-                    let ch_str = ch.encode_utf8(&mut utf8_buf);
-                    if dfdl_core::encoding::find_unmappable_char(ch_str, enc).is_some() {
-                        return None;
-                    }
-                    acc.extend_from_slice(&dfdl_core::encoding::encode_text_string(ch_str, enc));
-                    if acc.len() >= raw_bytes.len() {
-                        let char_end = char_idx.saturating_add(ch.len_utf8());
-                        if acc.as_slice() == raw_bytes.as_slice() {
-                            return match_delim_tokens_prefix_inner(
-                                after_raw,
-                                s.get(char_end..).unwrap_or(""),
-                                orig_len,
-                                ignore_case,
-                                require_full,
-                                encoding,
-                            );
-                        } else if after_raw.is_empty() && acc.starts_with(&raw_bytes) {
-                            return if !require_full || char_end == s.len() {
-                                Some(orig_len.saturating_sub(s.len().saturating_sub(char_end)))
-                            } else {
-                                None
-                            };
-                        } else {
-                            return None;
-                        }
-                    }
-                }
-                None
-            } else {
-                let mut chars = s.chars();
-                let sc = chars.next()?;
-                (sc as u32 == u32::from(*raw_b))
-                    .then_some(chars.as_str())
-                    .and_then(|tail| {
-                        match_delim_tokens_prefix_inner(
-                            rest_tokens,
-                            tail,
-                            orig_len,
-                            ignore_case,
-                            require_full,
-                            encoding,
-                        )
-                    })
-            }
-        }
+        DelimToken::RawByte(raw_b) => match_raw_byte_token(*raw_b, tokens, s, ctx),
         DelimToken::CharRef(cp) => {
             let ch = char::from_u32(*cp)?;
             let mut chars = s.chars();
             let sc = chars.next()?;
-            let matches = if ignore_case {
+            let matches = if ctx.ignore_case {
                 sc.to_lowercase().eq(ch.to_lowercase())
             } else {
                 sc == ch
             };
-            matches.then_some(chars.as_str()).and_then(|tail| {
-                match_delim_tokens_prefix_inner(
-                    rest_tokens,
-                    tail,
-                    orig_len,
-                    ignore_case,
-                    require_full,
-                    encoding,
-                )
-            })
+            matches
+                .then_some(chars.as_str())
+                .and_then(|tail| match_delim_tokens_prefix_inner(rest_tokens, tail, ctx))
         }
-        DelimToken::ES => match_delim_tokens_prefix_inner(
-            rest_tokens,
-            s,
-            orig_len,
-            ignore_case,
-            require_full,
-            encoding,
-        ),
-        DelimToken::SP => s.strip_prefix(' ').and_then(|tail| {
-            match_delim_tokens_prefix_inner(
-                rest_tokens,
-                tail,
-                orig_len,
-                ignore_case,
-                require_full,
-                encoding,
-            )
-        }),
-        DelimToken::HT => s.strip_prefix('\t').and_then(|tail| {
-            match_delim_tokens_prefix_inner(
-                rest_tokens,
-                tail,
-                orig_len,
-                ignore_case,
-                require_full,
-                encoding,
-            )
-        }),
-        DelimToken::LF => s.strip_prefix('\n').and_then(|tail| {
-            match_delim_tokens_prefix_inner(
-                rest_tokens,
-                tail,
-                orig_len,
-                ignore_case,
-                require_full,
-                encoding,
-            )
-        }),
-        DelimToken::CR => s.strip_prefix('\r').and_then(|tail| {
-            match_delim_tokens_prefix_inner(
-                rest_tokens,
-                tail,
-                orig_len,
-                ignore_case,
-                require_full,
-                encoding,
-            )
-        }),
-        DelimToken::NEL => s.strip_prefix('\u{0085}').and_then(|tail| {
-            match_delim_tokens_prefix_inner(
-                rest_tokens,
-                tail,
-                orig_len,
-                ignore_case,
-                require_full,
-                encoding,
-            )
-        }),
-        DelimToken::LS => s.strip_prefix('\u{2028}').and_then(|tail| {
-            match_delim_tokens_prefix_inner(
-                rest_tokens,
-                tail,
-                orig_len,
-                ignore_case,
-                require_full,
-                encoding,
-            )
-        }),
-        DelimToken::FF => s.strip_prefix('\x0C').and_then(|tail| {
-            match_delim_tokens_prefix_inner(
-                rest_tokens,
-                tail,
-                orig_len,
-                ignore_case,
-                require_full,
-                encoding,
-            )
-        }),
-        DelimToken::VT => s.strip_prefix('\x0B').and_then(|tail| {
-            match_delim_tokens_prefix_inner(
-                rest_tokens,
-                tail,
-                orig_len,
-                ignore_case,
-                require_full,
-                encoding,
-            )
-        }),
-        DelimToken::NUL => s.strip_prefix('\0').and_then(|tail| {
-            match_delim_tokens_prefix_inner(
-                rest_tokens,
-                tail,
-                orig_len,
-                ignore_case,
-                require_full,
-                encoding,
-            )
-        }),
+        DelimToken::ES => match_delim_tokens_prefix_inner(rest_tokens, s, ctx),
+        DelimToken::SP => s
+            .strip_prefix(' ')
+            .and_then(|t| match_delim_tokens_prefix_inner(rest_tokens, t, ctx)),
+        DelimToken::HT => s
+            .strip_prefix('\t')
+            .and_then(|t| match_delim_tokens_prefix_inner(rest_tokens, t, ctx)),
+        DelimToken::LF => s
+            .strip_prefix('\n')
+            .and_then(|t| match_delim_tokens_prefix_inner(rest_tokens, t, ctx)),
+        DelimToken::CR => s
+            .strip_prefix('\r')
+            .and_then(|t| match_delim_tokens_prefix_inner(rest_tokens, t, ctx)),
+        DelimToken::NEL => s
+            .strip_prefix('\u{0085}')
+            .and_then(|t| match_delim_tokens_prefix_inner(rest_tokens, t, ctx)),
+        DelimToken::LS => s
+            .strip_prefix('\u{2028}')
+            .and_then(|t| match_delim_tokens_prefix_inner(rest_tokens, t, ctx)),
+        DelimToken::FF => s
+            .strip_prefix('\x0C')
+            .and_then(|t| match_delim_tokens_prefix_inner(rest_tokens, t, ctx)),
+        DelimToken::VT => s
+            .strip_prefix('\x0B')
+            .and_then(|t| match_delim_tokens_prefix_inner(rest_tokens, t, ctx)),
+        DelimToken::NUL => s
+            .strip_prefix('\0')
+            .and_then(|t| match_delim_tokens_prefix_inner(rest_tokens, t, ctx)),
         DelimToken::NL => {
             // Try `\r\n` first, backtracking to `\r` if `rest_tokens` fails (e.g. `%NL;%LF;` on `\r\n`).
             if let Some(tail) = s.strip_prefix("\r\n") {
-                if let Some(res) = match_delim_tokens_prefix_inner(
-                    rest_tokens,
-                    tail,
-                    orig_len,
-                    ignore_case,
-                    require_full,
-                    encoding,
-                ) {
+                if let Some(res) = match_delim_tokens_prefix_inner(rest_tokens, tail, ctx) {
                     return Some(res);
                 }
             }
-            if let Some(tail) = s
-                .strip_prefix('\n')
+            s.strip_prefix('\n')
                 .or_else(|| s.strip_prefix('\r'))
                 .or_else(|| s.strip_prefix('\u{0085}'))
                 .or_else(|| s.strip_prefix('\u{2028}'))
-            {
-                return match_delim_tokens_prefix_inner(
-                    rest_tokens,
-                    tail,
-                    orig_len,
-                    ignore_case,
-                    require_full,
-                    encoding,
-                );
-            }
-            None
+                .and_then(|tail| match_delim_tokens_prefix_inner(rest_tokens, tail, ctx))
         }
         DelimToken::WSP => {
             let mut chars = s.chars();
             let c = chars.next()?;
-            if is_dfdl_whitespace(c) {
-                match_delim_tokens_prefix_inner(
-                    rest_tokens,
-                    chars.as_str(),
-                    orig_len,
-                    ignore_case,
-                    require_full,
-                    encoding,
-                )
-            } else {
-                None
-            }
+            is_dfdl_whitespace(c)
+                .then_some(chars.as_str())
+                .and_then(|tail| match_delim_tokens_prefix_inner(rest_tokens, tail, ctx))
         }
         DelimToken::WSPPlus => {
             let wsp_count = s.chars().take_while(|&c| is_dfdl_whitespace(c)).count();
@@ -433,14 +324,7 @@ fn match_delim_tokens_prefix_inner(
             for k in (1..=wsp_count).rev() {
                 let split_idx: usize = s.chars().take(k).map(|c| c.len_utf8()).sum();
                 let tail = s.get(split_idx..).unwrap_or("");
-                if let Some(res) = match_delim_tokens_prefix_inner(
-                    rest_tokens,
-                    tail,
-                    orig_len,
-                    ignore_case,
-                    require_full,
-                    encoding,
-                ) {
+                if let Some(res) = match_delim_tokens_prefix_inner(rest_tokens, tail, ctx) {
                     return Some(res);
                 }
             }
@@ -451,14 +335,7 @@ fn match_delim_tokens_prefix_inner(
             for k in (0..=wsp_count).rev() {
                 let split_idx: usize = s.chars().take(k).map(|c| c.len_utf8()).sum();
                 let tail = s.get(split_idx..).unwrap_or("");
-                if let Some(res) = match_delim_tokens_prefix_inner(
-                    rest_tokens,
-                    tail,
-                    orig_len,
-                    ignore_case,
-                    require_full,
-                    encoding,
-                ) {
+                if let Some(res) = match_delim_tokens_prefix_inner(rest_tokens, tail, ctx) {
                     return Some(res);
                 }
             }

@@ -7,6 +7,7 @@ pub use dfdl_infoset::tree::*;
 #[doc(hidden)]
 pub mod query;
 
+pub(crate) use query::path_step_from_qname;
 pub use query::{InfosetArenaQueryExt, InfosetBuilderQueryExt, InfosetDocumentQueryExt};
 
 #[cfg(test)]

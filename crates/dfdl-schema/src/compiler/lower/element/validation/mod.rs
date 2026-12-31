@@ -26,13 +26,13 @@
 //! - [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158) (Simple type physical representations)
 
 // Pre-resolution checks for facets, occurrences, framing, nillables, and calculated expressions.
-mod pre_resolution;
+pub(super) mod pre_resolution;
 // Post-resolution `prefixLengthType`, `dfdlx:repType`, facet contradiction, and alignment checks.
 pub(in crate::compiler::lower) mod rep_type_and_facets;
 // Post-resolution binary, text, boolean, calendar, and alignment/pattern representation checks.
 mod repr_checks;
 // Strict DFDL 1.0 §10 missing-property validation for elements, sequences, and choices.
-mod required_props;
+pub(in crate::compiler::lower) mod required_props;
 
 use dfdl_core::error::DFDLResult;
 use dfdl_hir::ir::ResolvedProperties;
@@ -62,47 +62,47 @@ pub(super) fn clean_elem_type_name(elem: &XsdElement) -> &str {
         .unwrap_or("")
 }
 
-impl SchemaCompiler<'_> {
-    /// Applies `prefixLengthType` / `dfdlx:repType` inheritance and validates post-resolution format constraints.
-    ///
-    /// Runs the two post-resolution validation stages in sequence after `ResolvedProperties` has
-    /// been built for `elem`: first applying `prefixLengthType` / `dfdlx:repType` inheritance and
-    /// facet/alignment checks, then verifying binary and text representation invariants.
-    ///
-    /// # Arguments
-    ///
-    /// * `schema` - Parsed XSD schema AST used to resolve `repType` and global definitions.
-    /// * `elem` - Element AST node being lowered.
-    /// * `args` - Bundled `ResolvedValidationArgs` carrying scoping, compiled type, and prefix-length metadata.
-    /// * `resolved_props` - Mutable resolved IR properties; `repType` / `prefixLengthType` and binary checks may enrich or normalize fields in place.
-    /// * `warnings` - Accumulator for non-fatal Schema Definition Warnings emitted during validation.
-    ///
-    /// # Returns
-    ///
-    /// Returns `Ok(())` when all post-resolution checks succeed.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `DFDLError` (typically `DFDLErrorKind::SchemaDefinition`) if `repType`/facet
-    /// validation or binary/text representation checks fail.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100)
-    /// - [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132)
-    /// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
-    /// - [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158)
-    pub(super) fn apply_rep_type_and_validate_resolved(
-        &self,
-        schema: &XsdSchema,
-        elem: &XsdElement,
-        args: super::ResolvedValidationArgs<'_>,
-        resolved_props: &mut ResolvedProperties,
-        warnings: &mut alloc::vec::Vec<alloc::string::String>,
-    ) -> DFDLResult<()> {
-        // Stage 1: Attach `prefixLengthType`, inherit `dfdlx:repType` properties, and check facets/alignment.
-        self.validate_rep_type_and_facets_resolved(schema, elem, &args, resolved_props, warnings)?;
-        // Stage 2: Validate physical binary, text, boolean, calendar, and pattern properties.
-        self.validate_binary_and_text_resolved(schema, elem, &args, resolved_props, warnings)
-    }
+/// Applies `prefixLengthType` / `dfdlx:repType` inheritance and validates post-resolution format constraints.
+///
+/// Runs the two post-resolution validation stages in sequence after `ResolvedProperties` has
+/// been built for `elem`: first applying `prefixLengthType` / `dfdlx:repType` inheritance and
+/// facet/alignment checks, then verifying binary and text representation invariants.
+///
+/// # Arguments
+///
+/// * `schema` - Parsed XSD schema AST used to resolve `repType` and global definitions.
+/// * `elem` - Element AST node being lowered.
+/// * `args` - Bundled `ResolvedValidationArgs` carrying scoping, compiled type, and prefix-length metadata.
+/// * `resolved_props` - Mutable resolved IR properties; `repType` / `prefixLengthType` and binary checks may enrich or normalize fields in place.
+/// * `warnings` - Accumulator for non-fatal Schema Definition Warnings emitted during validation.
+///
+/// # Returns
+///
+/// Returns `Ok(())` when all post-resolution checks succeed.
+///
+/// # Errors
+///
+/// Returns a `DFDLError` (typically `DFDLErrorKind::SchemaDefinition`) if `repType`/facet
+/// validation or binary/text representation checks fail.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100)
+/// - [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132)
+/// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
+/// - [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158)
+pub(super) fn apply_rep_type_and_validate_resolved(
+    compiler: &SchemaCompiler<'_>,
+    schema: &XsdSchema,
+    elem: &XsdElement,
+    args: super::ResolvedValidationArgs<'_>,
+    resolved_props: &mut ResolvedProperties,
+    warnings: &mut alloc::vec::Vec<alloc::string::String>,
+) -> DFDLResult<()> {
+    // Stage 1: Attach `prefixLengthType`, inherit `dfdlx:repType` properties, and check facets/alignment.
+    compiler.validate_rep_type_and_facets_resolved(schema, elem, &args, resolved_props, warnings)?;
+    // Stage 2: Validate physical binary, text, boolean, calendar, and pattern properties.
+    repr_checks::validate_binary_and_text_resolved(
+        compiler.disallow_signed_integer_length_1bit,
+        schema, elem, &args, resolved_props, warnings)
 }

@@ -1733,7 +1733,8 @@ fn test_nested_prefixed_depth_validation() {
 fn test_is_known_layer_validation() {
     // Initialize built-in DFDL layer registry before checking known names.
     dfdl_layers::init();
-    use super::lower::is_known_layer;
+    let compiler = SchemaCompiler::new();
+    let is_known_layer = |name: &str| compiler.is_known_layer(name);
 
     // Group 1: standard Daffodil byte-order and framing extension layers.
     assert!(is_known_layer("fourByteSwap"));
@@ -1760,6 +1761,10 @@ fn test_is_known_layer_validation() {
     assert!(!is_known_layer("stlBadNotInMETAINFServices"));
     assert!(!is_known_layer("nonExistentCustomLayer"));
     assert!(!is_known_layer(""));
+    assert_eq!(
+        super::DEFAULT_MAX_SCHEMA_BYTES,
+        dfdl_core::limits::ResourceLimits::default().max_schema_bytes
+    );
 }
 
 /// Verifies multi-level chameleon `<xs:include>` chains (`base.xsd` <- `mid.xsd` <- `schema_a`

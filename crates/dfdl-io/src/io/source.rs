@@ -241,6 +241,23 @@ impl<S: ByteSource> BoundedSource<S> {
             max_bytes,
         })
     }
+    /// Computes elapsed whole bytes from `self.start_pos`, verifying alignment and bounds.
+    fn checked_elapsed(&self) -> DFDLResult<usize> {
+        let current_pos = self
+            .inner
+            .position()
+            .to_byte_offset()
+            .ok_or_else(|| {
+                DFDLError::parse(
+                    dfdl_types::ParseKind::InputSourceError,
+                    "Position not byte aligned in BoundedSource",
+                )
+            })?
+            .0;
+        current_pos
+            .checked_sub(self.start_pos)
+            .ok_or_else(|| DFDLError::internal_invariant("BoundedSource position underflow"))
+    }
 }
 
 impl<S: ByteSource> ByteSource for BoundedSource<S> {
@@ -253,24 +270,7 @@ impl<S: ByteSource> ByteSource for BoundedSource<S> {
     /// - `DFDLErrorKind::Parse` if `inner` is unaligned, `elapsed >= max_bytes`, or `inner` hits EOF.
     /// - `DFDLErrorKind::InternalInvariant` if `inner.position()` moved before `self.start_pos`.
     fn read_byte(&mut self) -> DFDLResult<u8> {
-        // Ensure the underlying source remains byte-aligned before checking elapsed bytes.
-        let current_pos = self
-            .inner
-            .position()
-            .to_byte_offset()
-            .ok_or_else(|| {
-                DFDLError::parse(
-                    dfdl_types::ParseKind::InputSourceError,
-                    "Position not byte aligned in BoundedSource",
-                )
-            })?
-            .0;
-
-        // Detect external/invariant violation if `inner` is positioned before `start_pos`.
-        let elapsed = current_pos
-            .checked_sub(self.start_pos)
-            .ok_or_else(|| DFDLError::internal_invariant("BoundedSource position underflow"))?;
-
+        let elapsed = self.checked_elapsed()?;
         // Refuse to read once `max_bytes` have already been consumed from `start_pos`.
         if elapsed >= self.max_bytes {
             return Err(DFDLError::parse(
@@ -292,24 +292,7 @@ impl<S: ByteSource> ByteSource for BoundedSource<S> {
     /// - `DFDLErrorKind::InternalInvariant` if `current_pos < start_pos`.
     /// - `DFDLErrorKind::ImplementationLimit` if `elapsed + buf.len()` overflows `usize`.
     fn read_bytes(&mut self, buf: &mut [u8]) -> DFDLResult<()> {
-        // Verify current cursor alignment in `inner`.
-        let current_pos = self
-            .inner
-            .position()
-            .to_byte_offset()
-            .ok_or_else(|| {
-                DFDLError::parse(
-                    dfdl_types::ParseKind::ValueOutOfRange,
-                    "Position not byte aligned in BoundedSource",
-                )
-            })?
-            .0;
-
-        // Compute how many bytes into the bounded region have already been consumed.
-        let elapsed = current_pos
-            .checked_sub(self.start_pos)
-            .ok_or_else(|| DFDLError::internal_invariant("BoundedSource position underflow"))?;
-
+        let elapsed = self.checked_elapsed()?;
         // Guard against `usize` wraparound when adding `buf.len()`.
         let new_elapsed = elapsed.checked_add(buf.len()).ok_or_else(|| {
             DFDLError::limit(
@@ -321,7 +304,7 @@ impl<S: ByteSource> ByteSource for BoundedSource<S> {
         // Enforce strict upper bound so partial overrun reads never touch `inner`.
         if new_elapsed > self.max_bytes {
             return Err(DFDLError::parse(
-                dfdl_types::ParseKind::ValueOutOfRange,
+                dfdl_types::ParseKind::InsufficientData,
                 "Bounded region limit exceeded reading bytes",
             ));
         }
@@ -351,7 +334,7 @@ impl<S: ByteSource> ByteSource for BoundedSource<S> {
             .to_byte_offset()
             .ok_or_else(|| {
                 DFDLError::parse(
-                    dfdl_types::ParseKind::ValueOutOfRange,
+                    dfdl_types::ParseKind::InputSourceError,
                     "Position must be byte-aligned",
                 )
             })?
@@ -590,9 +573,24 @@ mod tests {
         assert_eq!(b_ok.remaining_bytes(), 5);
         assert!(b_ok.set_position(BitOffset(8)).is_ok());
 
-        // Exceeding max_bytes limit
+        // Exceeding max_bytes limit reports InsufficientData consistently for both read_byte and read_bytes.
         b_ok.start_pos = 0;
         b_ok.inner.pos = BitOffset(0);
-        assert!(b_ok.read_bytes(&mut [0u8; 10]).is_err());
+        let err_bytes = b_ok.read_bytes(&mut [0u8; 10]).unwrap_err();
+        assert_eq!(
+            err_bytes.class(),
+            dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::InsufficientData)
+        );
+        b_ok.inner.pos = BitOffset(40);
+        let err_byte = b_ok.read_byte().unwrap_err();
+        assert_eq!(
+            err_byte.class(),
+            dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::InsufficientData)
+        );
+        let err_seek = b_ok.set_position(BitOffset(3)).unwrap_err();
+        assert_eq!(
+            err_seek.class(),
+            dfdl_types::ErrorClass::Parse(dfdl_types::ParseKind::InputSourceError)
+        );
     }
 }

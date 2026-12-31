@@ -1383,7 +1383,7 @@ pub(crate) fn measure_element_content_bits_ex(req: &MeasurementRequest<'_>) -> D
                     .local_effects
                     .contains(dfdl_sir::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC);
                 // Out-of-range scalars fall through to full unparse measurement so validation errors fire.
-                if crate::element::binary_value_fits_exact_bits(
+                if crate::binary_bounds::binary_value_fits_exact_bits(
                     &coerced,
                     st,
                     exact_bits,

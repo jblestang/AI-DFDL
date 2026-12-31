@@ -105,7 +105,6 @@ use dfdl_core::io::traits::ByteOrder;
 use dfdl_sir::semantic::{ExprOrigin, SemanticTerm};
 use dfdl_sir::types::{BinaryFloatRep, BinaryNumberRep, LengthKind, LengthUnits};
 
-pub(crate) use scalars::binary_value_fits_exact_bits;
 use scalars::*;
 
 /// Constraints passed to `UnparserEngine::validate_binary_value_constraints`.

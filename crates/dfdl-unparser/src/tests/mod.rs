@@ -48,13 +48,17 @@
 pub(super) use super::element::*;
 pub(super) use super::framing::*;
 pub(super) use super::*;
-pub(super) use dfdl_core::infoset::tree::InfosetNode;
+pub(super) use dfdl_core::infoset::state::ElementState;
+pub(super) use dfdl_core::infoset::tree::{InfosetElement, InfosetNode};
 pub(super) use dfdl_core::infoset::{DfdlValue, InfosetNodeRef};
 pub(super) use dfdl_core::io::bitstream::BitWriter;
 pub(super) use dfdl_core::io::sink::VecByteSink;
 pub(super) use dfdl_core::io::traits::{BitOrder, ByteOrder};
 pub(super) use dfdl_hir::builder::SchemaBuilder;
-pub(super) use dfdl_hir::ir::{LengthKind, Representation, ResolvedProperties, TermKind};
+pub(super) use dfdl_hir::ir::{
+    EscapeKind, GenerateEscapeBlock, LengthKind, LengthUnits, NodeId, Representation,
+    ResolvedProperties, TermKind, TextPadKind,
+};
 
 /// Unparses `val` as binary with the given byte order and returns the emitted bytes.
 ///

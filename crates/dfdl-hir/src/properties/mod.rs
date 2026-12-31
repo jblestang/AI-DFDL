@@ -31,6 +31,13 @@ pub use store::{PropertyMergePolicy, PropertyStore};
 ///
 /// Mirrors the exact local-vs-inherited lookup contract used by `resolution/*.rs` so that
 /// component-local properties on a parent store never mask a missing property on the child.
+///
+/// # Note on `PropertyKey::is_inheritable()`
+///
+/// `dfdl_core::properties::PropertyKey::is_inheritable()` marks `Alignment`, `AlignmentUnits`,
+/// and `FillByte` as non-inheritable (`inh: false`) per DFDL §6.3 table metadata, whereas this
+/// helper intentionally keeps the exact 16-key `local_only` set matched by `resolution/*.rs`
+/// so defined-property checks stay strictly aligned with runtime resolution behavior.
 #[must_use]
 pub fn defined_properties_from_stores(
     store: &PropertyStore,

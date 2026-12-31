@@ -22,6 +22,9 @@ pub mod lowering;
 pub mod properties;
 
 pub use builder::SchemaBuilder;
+/// Re-exported SIR scalar/enum schema types so `dfdl-schema` compiler passes depend on
+/// `dfdl-hir` rather than importing `dfdl-sir` directly.
+pub use dfdl_sir::types;
 pub use dfdl_sir::types::{DfdlProp, DfdlPropExpr};
 pub use ir::{
     CompiledChoice, CompiledElement, CompiledSchema, CompiledSequence, CompiledTerm, CompiledType,

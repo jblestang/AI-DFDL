@@ -50,7 +50,7 @@ extern crate alloc;
 use alloc::string::{String, ToString};
 
 use crate::ir::{LengthKind, ParseUnparsePolicy};
-use dfdl_io::io::traits::ByteOrder;
+use dfdl_core::io::traits::ByteOrder;
 use dfdl_types::error::DFDLErrorKind;
 
 use super::entities::*;

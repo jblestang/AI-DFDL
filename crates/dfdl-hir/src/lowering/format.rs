@@ -44,12 +44,14 @@ pub fn text_format_plan_from_props(props: &ResolvedProperties) -> Option<TextFor
     let text_boolean_false_rep = props.text_boolean_false_rep_str().map(Box::from);
     let static_extras = build_static_text_format_extras(
         props,
-        &props.text_pad_char,
-        extras.and_then(|e| e.text_number_pad_character.as_deref()),
-        boolean.and_then(|b| b.text_boolean_pad_character.as_deref()),
-        text_standard_zero_rep.as_deref(),
-        text_boolean_true_rep.as_deref(),
-        text_boolean_false_rep.as_deref(),
+        RawTextFormatTokens {
+            string_pad_raw: &props.text_pad_char,
+            number_pad_raw: extras.and_then(|e| e.text_number_pad_character.as_deref()),
+            boolean_pad_raw: boolean.and_then(|b| b.text_boolean_pad_character.as_deref()),
+            zero_rep_raw: text_standard_zero_rep.as_deref(),
+            bool_true_raw: text_boolean_true_rep.as_deref(),
+            bool_false_raw: text_boolean_false_rep.as_deref(),
+        },
     );
     // Construct the candidate plan, boxing heap-allocated pattern and literal fields.
     let plan = TextFormatPlan {
@@ -400,17 +402,30 @@ pub(crate) fn preencode_pad_char(
         .map(|bytes| CompiledPadEncoding::Bytes(bytes.into_boxed_slice()))
 }
 
+/// Bundled raw text-format literal tokens fed into [`build_static_text_format_extras`].
+struct RawTextFormatTokens<'a> {
+    string_pad_raw: &'a str,
+    number_pad_raw: Option<&'a str>,
+    boolean_pad_raw: Option<&'a str>,
+    zero_rep_raw: Option<&'a str>,
+    bool_true_raw: Option<&'a str>,
+    bool_false_raw: Option<&'a str>,
+}
+
 /// Precomputes static decoded pad chars, zero-rep token lists, boolean-rep token lists (`P4`),
 /// and pre-encoded pad bytes for static encodings (`Lot S3`).
 fn build_static_text_format_extras(
     props: &ResolvedProperties,
-    string_pad_raw: &str,
-    number_pad_raw: Option<&str>,
-    boolean_pad_raw: Option<&str>,
-    zero_rep_raw: Option<&str>,
-    bool_true_raw: Option<&str>,
-    bool_false_raw: Option<&str>,
+    tokens: RawTextFormatTokens<'_>,
 ) -> Option<Box<StaticTextFormatExtras>> {
+    let RawTextFormatTokens {
+        string_pad_raw,
+        number_pad_raw,
+        boolean_pad_raw,
+        zero_rep_raw,
+        bool_true_raw,
+        bool_false_raw,
+    } = tokens;
     let is_expr = |s: &str| {
         let t = s.trim_start();
         t.starts_with('{') && !t.starts_with("{{")
@@ -597,12 +612,6 @@ fn build_static_text_format_extras(
     } else {
         Some(Box::new(extras))
     }
-}
-
-/// Lowers rare runtime framing properties from `props` without element type context.
-#[must_use]
-pub fn extended_framing_plan_from_props(props: &ResolvedProperties) -> Option<ExtendedFramingPlan> {
-    extended_framing_plan_from_props_typed(props, None, false)
 }
 
 /// Lowers cold `dfdl:property()` introspection fields from `term`, omitting fields already

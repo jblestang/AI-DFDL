@@ -22,8 +22,6 @@ use crate::semantic::framing::{
 use crate::types::NodeId;
 use dfdl_core::encoding::EncodingKind;
 use dfdl_core::expr::PropertyKeyName;
-use dfdl_infoset::DfdlSimpleType;
-use dfdl_types::error::DFDLError;
 
 impl SemanticSchema {
     /// Checks whether term `id` carries a lazily deferred static SDE for the active direction (`P5`).
@@ -667,89 +665,6 @@ impl SemanticSchema {
         self.term_namespaces(term_id)
     }
 
-    /// Evaluates lowered facets (or `stringAsXml`) against `val` and pushes formatted validation
-    /// errors into `out`. Returns the number of diagnostics dropped if `out` could not grow.
-    ///
-    /// Formats `elem_name` using `term`'s interned namespace environment so error diagnostics
-    /// display prefixed schema names matching user authoring.
-    ///
-    /// # Arguments
-    ///
-    /// - `term`: Lowered element `SemanticTerm`.
-    /// - `val`: Logical `DfdlValue` to validate against declared facets.
-    /// - `elem_name`: Element `QName` used in formatted diagnostic messages.
-    /// - `byte_pos`: Optional 0-based byte offset in the input/output stream for error context.
-    /// - `out`: Destination diagnostic buffer receiving `DFDLErrorKind::Validation` entries.
-    ///
-    /// # Returns
-    ///
-    /// Count of validation errors dropped if `out` reached capacity.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (XSD Simple Type Facets)
-    pub fn push_facet_validation_errors(
-        &self,
-        term: &SemanticTerm,
-        val: &dfdl_infoset::DfdlValue,
-        elem_name: &dfdl_types::types::QName,
-        byte_pos: Option<usize>,
-        out: &mut Vec<DFDLError>,
-    ) -> dfdl_types::error::DFDLResult<usize> {
-        // Resolve namespace-qualified element display name before running facet checks.
-        let qname = self.format_element_qname(term, elem_name);
-        // Propagate `stringAsXml` check when validating XML-in-string simple values.
-        let string_as_xml = term.validation().is_some_and(|v| v.string_as_xml);
-        crate::semantic::validation::push_facet_validation_errors_with(
-            &qname,
-            string_as_xml,
-            term.facets(),
-            val,
-            byte_pos,
-            out,
-        )
-    }
-
-    /// Validates `val` against lowered `xs:element/@fixed` and pushes a `Validation` error
-    /// into `out` on mismatch. Returns `false` if the diagnostic could not be appended.
-    ///
-    /// # Arguments
-    ///
-    /// - `term`: Lowered element `SemanticTerm`.
-    /// - `val`: Logical `DfdlValue` to compare against `@fixed`.
-    /// - `st`: Element `DfdlSimpleType` governing equality semantics.
-    /// - `elem_name`: Element `QName` used in diagnostic formatting.
-    /// - `byte_pos`: Optional 0-based byte offset in the data stream.
-    /// - `out`: Destination diagnostic buffer.
-    ///
-    /// # Returns
-    ///
-    /// `true` if validation succeeded or the error was appended; `false` if `out` could not grow.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057) (XSD Simple Type Constraints)
-    pub fn push_fixed_value_validation_error(
-        &self,
-        term: &SemanticTerm,
-        val: &dfdl_infoset::DfdlValue,
-        st: DfdlSimpleType,
-        elem_name: &dfdl_types::types::QName,
-        byte_pos: Option<usize>,
-        out: &mut Vec<DFDLError>,
-    ) -> bool {
-        // Format element QName for consistent validation error reporting across backends.
-        let qname = self.format_element_qname(term, elem_name);
-        crate::semantic::validation::push_fixed_value_validation_error_with(
-            &qname,
-            term.fixed_value(),
-            val,
-            st,
-            byte_pos,
-            out,
-        )
-    }
-
     /// Finds a semantic element term by traversing an [`InfosetPath`](dfdl_core::types::InfosetPath)
     /// from schema root.
     ///
@@ -953,7 +868,7 @@ impl SemanticSchema {
         branch_id: NodeId,
         target: &dfdl_types::types::QName,
     ) -> bool {
-        crate::semantic::choice::branch_matches_qname_for_test(&self.terms, branch_id, target)
+        super::validation_ops::branch_matches_qname_for_test(&self.terms, branch_id, target)
     }
 
     /// Test-only helper mutating a [`SemanticTerm`] slot in place for negative invariant verification.

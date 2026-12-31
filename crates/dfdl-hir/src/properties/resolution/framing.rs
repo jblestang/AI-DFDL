@@ -65,7 +65,7 @@ use crate::ir::{
     Representation, Utf16Width,
 };
 use dfdl_core::encoding::traits::Encoding;
-use dfdl_io::io::traits::{BitOrder, ByteOrder};
+use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_types::error::{DFDLError, DFDLResult};
 use dfdl_types::limits::ResourceLimits;
 

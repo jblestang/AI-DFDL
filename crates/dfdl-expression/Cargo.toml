@@ -20,7 +20,7 @@ std = [
 ]
 
 [dependencies]
-dfdl-core = { path = "../dfdl-core", default-features = false }
+dfdl-core = { path = "../dfdl-core", default-features = false, features = ["expr-parser"] }
 dfdl-infoset = { path = "../dfdl-infoset", default-features = false }
 dfdl-io = { path = "../dfdl-io", default-features = false }
 dfdl-kernel = { path = "../dfdl-kernel", default-features = false }

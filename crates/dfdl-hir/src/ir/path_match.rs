@@ -39,7 +39,7 @@ pub use dfdl_sir::semantic::path_match::step_matches_qname;
 // Dense schema node identifier shared across HIR and SIR graphs.
 use dfdl_sir::common::NodeId;
 // HIR term graph types traversed by `find_term` and `collect_direct_child_element_ids`.
-use super::schema::{CompiledTerm, CompiledType, TermKind};
+use super::types::{CompiledTerm, CompiledType, TermKind};
 // Parsed XPath step AST (`PathStep`, `StepTarget`) and Daffodil unqualified-step policy.
 use dfdl_core::expr::path::PathStep;
 use dfdl_types::UnqualifiedPathStepPolicy;

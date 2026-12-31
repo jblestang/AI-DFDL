@@ -71,7 +71,7 @@
 
 mod delimiters;
 mod escapes;
-mod nibble_packed;
+pub(crate) mod nibble_packed;
 mod prefix;
 
 pub(crate) use dfdl_kernel::shared::nibble::NibbleRep;

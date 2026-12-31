@@ -326,9 +326,9 @@ pub struct CalendarPlan {
     /// DFDL `dfdl:textCalendarPadCharacter`, if defined.
     pub text_calendar_pad_character: Option<String>,
     /// Pre-parsed `dfdl:textCalendarPadCharacter` (`R10`), when defined.
-    pub calendar_pad_spec: Option<super::format::CompiledPadSpec>,
+    pub calendar_pad_spec: Option<super::pad::CompiledPadSpec>,
     /// Pre-encoded `dfdl:textCalendarPadCharacter` for static encoding (`Lot S3`).
-    pub compiled_calendar_pad: Option<alloc::boxed::Box<super::format::CompiledPadEncoding>>,
+    pub compiled_calendar_pad: Option<alloc::boxed::Box<super::pad::CompiledPadEncoding>>,
     /// Reference epoch for binary seconds/milliseconds (`dfdl:binaryCalendarEpoch`).
     pub binary_epoch: Option<String>,
     /// Pre-parsed `binary_epoch` (or default Unix epoch for `binarySeconds`/`binaryMilliseconds`) (`P4`).

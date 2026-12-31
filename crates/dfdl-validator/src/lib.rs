@@ -46,6 +46,7 @@ pub mod engine;
 /// Zero-allocation stack bytecode mini-VM for IPS v2 dynamic bounds and predicates.
 pub mod expr;
 /// Unified 100%-DFDL protocol-inspection facade combining IPS v2 compiled plans with `ParserEngine` fallbacks.
+#[cfg(feature = "inspector")]
 pub mod inspector;
 /// Cursor-relative IPS v2 protocol-inspector plan compiler (`ValidatorPlan::compile_protocol_inspector`).
 mod inspector_plan;
@@ -71,6 +72,7 @@ pub use engine::{
 // Re-export mini-VM expression IR for IPS v2 plans.
 pub use expr::{SlotExpr, SlotExprOp, MAX_EXPR_STACK};
 // Re-export unified 100%-DFDL IPS facade.
+#[cfg(feature = "inspector")]
 pub use inspector::{InspectorBackend, ProtocolInspector};
 // Re-export plan compilation IR types at the `validator` module root.
 pub use plan::{

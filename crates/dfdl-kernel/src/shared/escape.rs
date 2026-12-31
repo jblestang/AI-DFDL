@@ -231,334 +231,294 @@ impl CompiledEscapeSchemeExt for CompiledEscapeScheme {
         delimiters: &[(&str, bool)],
         encoding: Option<&dfdl_core::encoding::EncodingKind>,
     ) -> DFDLResult<String> {
-        let EscapeTextOverrides {
-            eval_ec,
-            eval_eec,
-            eval_bs,
-            eval_be,
-        } = *overrides;
-        use alloc::string::ToString;
         match self.escape_kind {
             EscapeKind::EscapeCharacter => {
-                // Resolve effective `escapeCharacter`; an absent or empty value performs no escaping.
-                let escape_char = match eval_ec.or(self.escape_character.as_deref()) {
-                    Some(s) if !s.is_empty() => s,
-                    _ => return Ok(text.to_string()),
-                };
-                // Resolve optional `escapeEscapeCharacter`, treating empty string as absent.
-                let escape_escape = eval_eec
-                    .or(self.escape_escape_character.as_deref())
-                    .filter(|s| !s.is_empty());
-                let extra_escaped = &self.extra_escaped_characters;
-
-                // Pre-allocate 2x capacity as an upper-bound heuristic when characters are escaped.
-                let mut result = String::with_capacity(text.len().saturating_mul(2));
-                let mut rest = text;
-
-                while !rest.is_empty() {
-                    // Case 1: Current position starts with `escape_char`.
-                    if rest.starts_with(escape_char) {
-                        let should_escape_ec = match self.escape_character_policy {
-                            // Under `all`, every literal `escapeCharacter` must be escaped.
-                            EscapeCharacterPolicy::All => true,
-                            // Under `delimiters`, only escape a run of `ec` if it immediately
-                            // precedes an active delimiter or an `extraEscapedCharacters` char.
-                            EscapeCharacterPolicy::Delimiters => {
-                                let mut probe = rest;
-                                while let Some(after_ec) = probe.strip_prefix(escape_char) {
-                                    probe = after_ec;
-                                }
-                                starts_with_delim_or_extra(
-                                    probe,
-                                    delimiters,
-                                    extra_escaped,
-                                    encoding,
-                                )?
-                            }
-                        };
-                        if should_escape_ec {
-                            // Escaping `ec` requires `escapeEscapeCharacter` to be defined.
-                            let Some(esc_prefix) = escape_escape else {
-                                return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::EscapeSchemeError,
-                                    "Unparse Error: Cannot escape dfdl:escapeCharacter when dfdl:escapeEscapeCharacter is not defined",
-                                ));
-                            };
-                            result.push_str(esc_prefix);
-                        }
-                        result.push_str(escape_char);
-                        let advance = escape_char.len();
-                        rest = rest.get(advance..).unwrap_or("");
-                        continue;
-                    }
-
-                    // DFDL §13.2.1 (P0-3): When escapeEscapeCharacter != escapeCharacter, a run of
-                    // literal `eec` immediately followed by an emitted `ec` (delimiter,
-                    // extraEscapedCharacters, or unescaped literal `ec` under Delimiters policy)
-                    // would otherwise parse as `eec + ec`. Escape each `eec` in that run as `ec + eec`.
-                    if let Some(esc_esc) = escape_escape {
-                        if esc_esc != escape_char && rest.starts_with(esc_esc) {
-                            // Count the maximal contiguous run of literal `eec` occurrences.
-                            let mut probe = rest;
-                            let mut eec_count = 0usize;
-                            while let Some(after_eec) = probe.strip_prefix(esc_esc) {
-                                eec_count = eec_count.saturating_add(1);
-                                probe = after_eec;
-                            }
-                            // Check whether whatever immediately follows the `eec` run will emit
-                            // a leading `ec` (either an escaped delim/extra char, or an unescaped
-                            // literal `ec` under `Delimiters` policy whose own tail is plain data).
-                            let next_emits_ec = starts_with_delim_or_extra(
-                                probe,
-                                delimiters,
-                                extra_escaped,
-                                encoding,
-                            )? || (self.escape_character_policy
-                                == EscapeCharacterPolicy::Delimiters
-                                && probe.starts_with(escape_char)
-                                && {
-                                    let mut p2 = probe;
-                                    while let Some(after_ec) = p2.strip_prefix(escape_char) {
-                                        p2 = after_ec;
-                                    }
-                                    !starts_with_delim_or_extra(
-                                        p2,
-                                        delimiters,
-                                        extra_escaped,
-                                        encoding,
-                                    )?
-                                });
-                            if next_emits_ec {
-                                // Emit `ec + eec` for every `eec` in the run so parsing recovers
-                                // each literal `eec` instead of consuming the trailing `eec` as an
-                                // escape prefix for the following `ec`.
-                                for _ in 0..eec_count {
-                                    result.push_str(escape_char);
-                                    result.push_str(esc_esc);
-                                }
-                                rest = probe;
-                                continue;
-                            }
-                        }
-                    }
-
-                    // Decode the next Unicode scalar value for single-character checks.
-                    let first_ch = match rest.chars().next() {
-                        Some(c) => c,
-                        None => break,
-                    };
-                    // Case 2: Character is listed in `extraEscapedCharacters` -> prefix with `ec`.
-                    if extra_escaped.contains(&first_ch) {
-                        result.push_str(escape_char);
-                        result.push(first_ch);
-                        let advance = first_ch.len_utf8();
-                        rest = rest.get(advance..).unwrap_or("");
-                        continue;
-                    }
-
-                    // Case 3: Longest active delimiter match at the current position.
-                    let mut best_len = 0usize;
-                    for &(d, ic) in delimiters {
-                        if let Some(m_len) = match_unparse_delim_at(d, ic, rest, encoding)? {
-                            if m_len > best_len {
-                                best_len = m_len;
-                            }
-                        }
-                    }
-                    if best_len > 0 {
-                        if self.escape_character_policy == EscapeCharacterPolicy::Delimiters {
-                            // Under `delimiters`, escape the leading character of the matched delimiter,
-                            // then still escape any trailing characters belonging to `extraEscapedCharacters`
-                            // or matching `escapeCharacter` (`AUD-020`).
-                            let matched_delim = rest.get(..best_len).unwrap_or("");
-                            result.push_str(escape_char);
-                            result.push(first_ch);
-                            let tail = matched_delim.get(first_ch.len_utf8()..).unwrap_or("");
-                            let mut t_rest = tail;
-                            while let Some(tc) = t_rest.chars().next() {
-                                if t_rest.starts_with(escape_char) {
-                                    // Escaping a literal `escapeCharacter` inside a delimiter tail
-                                    // requires `escapeEscapeCharacter` (`AUD-05`).
-                                    let Some(esc_prefix) = escape_escape else {
-                                        return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::DelimiterConflict,
-                                            "Unparse Error: Cannot escape dfdl:escapeCharacter when dfdl:escapeEscapeCharacter is not defined",
-                                        ));
-                                    };
-                                    result.push_str(esc_prefix);
-                                    result.push_str(escape_char);
-                                    t_rest = t_rest.get(escape_char.len()..).unwrap_or("");
-                                    continue;
-                                }
-                                if extra_escaped.contains(&tc) {
-                                    result.push_str(escape_char);
-                                }
-                                result.push(tc);
-                                t_rest = t_rest.get(tc.len_utf8()..).unwrap_or("");
-                            }
-                            // Advance by `best_len` (not `first_ch.len_utf8()`): under `delimiters`
-                            // policy, the parser (`dfdl-parser/src/text/escape.rs`) only strips `ec`
-                            // when immediately followed by a complete active delimiter and consumes
-                            // the full delimiter width. Advancing by one char would emit `ec` before
-                            // an overlapping tail (e.g. `"/:/::"` for `":::"`), leaking a literal `ec`
-                            // because `":/"` is not an active delimiter (`AUD-H14`).
-                            rest = rest.get(best_len..).unwrap_or("");
-                            continue;
-                        }
-                        // Under `all`, escape the leading character and advance by one char so any
-                        // subsequent characters of the delimiter are evaluated individually.
-                        result.push_str(escape_char);
-                        result.push(first_ch);
-                        let advance = first_ch.len_utf8();
-                        rest = rest.get(advance..).unwrap_or("");
-                        continue;
-                    }
-
-                    // Case 4: Plain character requiring no escaping.
-                    result.push(first_ch);
-                    let advance = first_ch.len_utf8();
-                    rest = rest.get(advance..).unwrap_or("");
-                }
-                Ok(result)
+                escape_character_mode(self, text, overrides, delimiters, encoding)
             }
             EscapeKind::EscapeBlock => {
-                // Both `escapeBlockStart` and `escapeBlockEnd` must be non-empty to wrap data.
-                let block_start = match eval_bs.or(self.escape_block_start.as_deref()) {
-                    Some(s) if !s.is_empty() => s,
-                    _ => return Ok(text.to_string()),
-                };
-                let block_end = match eval_be.or(self.escape_block_end.as_deref()) {
-                    Some(s) if !s.is_empty() => s,
-                    _ => return Ok(text.to_string()),
-                };
-                // Resolve optional `escapeEscapeCharacter`, treating empty string as absent.
-                let escape_escape = eval_eec
-                    .or(self.escape_escape_character.as_deref())
-                    .filter(|s| !s.is_empty());
-                let extra_escaped = &self.extra_escaped_characters;
-
-                // Determine whether an escape block must be generated for this value.
-                let needs_block = match self.generate_escape_block {
-                    GenerateEscapeBlock::Always => true,
-                    GenerateEscapeBlock::WhenNeeded => {
-                        let mut contains_delim = false;
-                        for &(d, ic) in delimiters {
-                            if text_contains_unparse_delim(text, d, ic, encoding)? {
-                                contains_delim = true;
-                                break;
-                            }
-                        }
-                        let starts_with_start = text.starts_with(block_start);
-                        // TDML-governed (escapeSchemeUnparse.tdml unparseDelimitedEscapedString12/13/14):
-                        // wrap when data contains escapeBlockEnd even outside escapeBlockStart.
-                        let contains_end = escape_escape.is_some() && text.contains(block_end);
-                        let contains_extra = text.chars().any(|c| extra_escaped.contains(&c));
-                        contains_delim || starts_with_start || contains_end || contains_extra
-                    }
-                };
-
-                // Fast exit when `whenNeeded` detects no ambiguity with delimiters or block markers.
-                if !needs_block {
-                    return Ok(text.to_string());
-                }
-
-                // Reserve space for the payload, block delimiters, and small escaping overhead.
-                let mut result = String::with_capacity(
-                    text.len()
-                        .saturating_add(block_start.len())
-                        .saturating_add(block_end.len())
-                        .saturating_add(8),
-                );
-                result.push_str(block_start);
-
-                let mut rest = text;
-                while !rest.is_empty() {
-                    // Internal occurrence of `escapeBlockEnd` must be prefixed by `eec`.
-                    if rest.starts_with(block_end) {
-                        let Some(esc_prefix) = escape_escape else {
-                            return Err(DFDLError::unparse_static(dfdl_types::UnparseKind::EscapeSchemeError,
-                                "Unparse Error: Cannot escape dfdl:escapeBlockEnd when dfdl:escapeEscapeCharacter is not defined",
-                            ));
-                        };
-                        result.push_str(esc_prefix);
-                        result.push_str(block_end);
-                        let advance = block_end.len();
-                        rest = rest.get(advance..).unwrap_or("");
-                        continue;
-                    }
-                    if let Some(esc_prefix) = escape_escape {
-                        // When `block_end` does not begin with `eec`, resolve `eec` runs via parity
-                        // so the parser can distinguish escaped `eec`s from an escaped `block_end`.
-                        if !block_end.starts_with(esc_prefix) && rest.starts_with(esc_prefix) {
-                            let mut eec_count: usize = 0;
-                            let mut after_run = rest;
-                            while let Some(next) = after_run.strip_prefix(esc_prefix) {
-                                eec_count = eec_count.saturating_add(1);
-                                after_run = next;
-                            }
-                            if after_run.is_empty() {
-                                // Trailing eec run immediately before closing block_end: emit 2*k eecs (even).
-                                for _ in 0..eec_count.saturating_mul(2) {
-                                    result.push_str(esc_prefix);
-                                }
-                                break;
-                            }
-                            if let Some(after_be) = after_run.strip_prefix(block_end) {
-                                // eec run before internal block_end: emit 2*k+1 eecs + block_end (odd)
-                                // so parity disambiguates from closing block_end before active delimiters/pad.
-                                for _ in 0..eec_count.saturating_mul(2).saturating_add(1) {
-                                    result.push_str(esc_prefix);
-                                }
-                                result.push_str(block_end);
-                                rest = after_be;
-                                continue;
-                            }
-                            // Interior `eec` run not followed by `block_end` or EOF emits verbatim.
-                            for _ in 0..eec_count {
-                                result.push_str(esc_prefix);
-                            }
-                            rest = after_run;
-                            continue;
-                        }
-                        // Escape trailing `eec` runs even when `block_end` starts with `esc_prefix`
-                        // (e.g. `eec="\\"`, `block_end="\\\""`) so parsing recovers all `k` literals
-                        // without consuming the closing `block_end` (`AUD-05`).
-                        if block_end != esc_prefix && rest.starts_with(esc_prefix) {
-                            let mut eec_count: usize = 0;
-                            let mut after_run = rest;
-                            while let Some(next) = after_run.strip_prefix(esc_prefix) {
-                                eec_count = eec_count.saturating_add(1);
-                                after_run = next;
-                            }
-                            if after_run.is_empty() {
-                                // Trailing eec run immediately before closing block_end: emit 2*k eecs.
-                                for _ in 0..eec_count.saturating_mul(2) {
-                                    result.push_str(esc_prefix);
-                                }
-                                break;
-                            }
-                        }
-                        if rest == esc_prefix {
-                            // Escape a trailing escapeEscapeCharacter immediately before closing block_end.
-                            result.push_str(esc_prefix);
-                            result.push_str(esc_prefix);
-                            break;
-                        }
-                    }
-
-                    // Copy non-special characters verbatim into the block body.
-                    let first_ch = match rest.chars().next() {
-                        Some(c) => c,
-                        None => break,
-                    };
-                    result.push(first_ch);
-                    let advance = first_ch.len_utf8();
-                    rest = rest.get(advance..).unwrap_or("");
-                }
-                // Append the closing `escapeBlockEnd` delimiter.
-                result.push_str(block_end);
-                Ok(result)
+                escape_block_mode(self, text, overrides, delimiters, encoding)
             }
         }
     }
+}
+
+/// Escapes `text` under `EscapeKind::EscapeCharacter` (`all` or `delimiters` policy).
+fn escape_character_mode(
+    scheme: &CompiledEscapeScheme,
+    text: &str,
+    overrides: &EscapeTextOverrides<'_>,
+    delimiters: &[(&str, bool)],
+    encoding: Option<&dfdl_core::encoding::EncodingKind>,
+) -> DFDLResult<String> {
+    use alloc::string::ToString;
+    // Resolve effective `escapeCharacter`; an absent or empty value performs no escaping.
+    let escape_char = match overrides.eval_ec.or(scheme.escape_character.as_deref()) {
+        Some(s) if !s.is_empty() => s,
+        _ => return Ok(text.to_string()),
+    };
+    // Resolve optional `escapeEscapeCharacter`, treating empty string as absent.
+    let escape_escape = overrides
+        .eval_eec
+        .or(scheme.escape_escape_character.as_deref())
+        .filter(|s| !s.is_empty());
+    let extra_escaped = &scheme.extra_escaped_characters;
+
+    // Pre-allocate 2x capacity as an upper-bound heuristic when characters are escaped.
+    let mut result = String::with_capacity(text.len().saturating_mul(2));
+    let mut rest = text;
+
+    while !rest.is_empty() {
+        // Case 1: Current position starts with `escape_char`.
+        if rest.starts_with(escape_char) {
+            let should_escape_ec = match scheme.escape_character_policy {
+                // Under `all`, every literal `escapeCharacter` must be escaped.
+                EscapeCharacterPolicy::All => true,
+                // Under `delimiters`, only escape a run of `ec` if it immediately
+                // precedes an active delimiter or an `extraEscapedCharacters` char.
+                EscapeCharacterPolicy::Delimiters => {
+                    let mut probe = rest;
+                    while let Some(after_ec) = probe.strip_prefix(escape_char) {
+                        probe = after_ec;
+                    }
+                    starts_with_delim_or_extra(probe, delimiters, extra_escaped, encoding)?
+                }
+            };
+            if should_escape_ec {
+                // Escaping `ec` requires `escapeEscapeCharacter` to be defined.
+                let Some(esc_prefix) = escape_escape else {
+                    return Err(DFDLError::unparse_static(
+                        dfdl_types::UnparseKind::EscapeSchemeError,
+                        "Unparse Error: Cannot escape dfdl:escapeCharacter when dfdl:escapeEscapeCharacter is not defined",
+                    ));
+                };
+                result.push_str(esc_prefix);
+            }
+            result.push_str(escape_char);
+            let advance = escape_char.len();
+            rest = rest.get(advance..).unwrap_or("");
+            continue;
+        }
+
+        // DFDL §13.2.1 (P0-3): When escapeEscapeCharacter != escapeCharacter, a run of
+        // literal `eec` immediately followed by an emitted `ec` would otherwise parse as `eec + ec`.
+        if let Some(esc_esc) = escape_escape {
+            if esc_esc != escape_char && rest.starts_with(esc_esc) {
+                let mut probe = rest;
+                let mut eec_count = 0usize;
+                while let Some(after_eec) = probe.strip_prefix(esc_esc) {
+                    eec_count = eec_count.saturating_add(1);
+                    probe = after_eec;
+                }
+                let next_emits_ec = starts_with_delim_or_extra(
+                    probe,
+                    delimiters,
+                    extra_escaped,
+                    encoding,
+                )? || (scheme.escape_character_policy
+                    == EscapeCharacterPolicy::Delimiters
+                    && probe.starts_with(escape_char)
+                    && {
+                        let mut p2 = probe;
+                        while let Some(after_ec) = p2.strip_prefix(escape_char) {
+                            p2 = after_ec;
+                        }
+                        !starts_with_delim_or_extra(p2, delimiters, extra_escaped, encoding)?
+                    });
+                if next_emits_ec {
+                    for _ in 0..eec_count {
+                        result.push_str(escape_char);
+                        result.push_str(esc_esc);
+                    }
+                    rest = probe;
+                    continue;
+                }
+            }
+        }
+
+        // Decode the next Unicode scalar value for single-character checks.
+        let Some(first_ch) = rest.chars().next() else {
+            break;
+        };
+        // Case 2: Character is listed in `extraEscapedCharacters` -> prefix with `ec`.
+        if extra_escaped.contains(&first_ch) {
+            result.push_str(escape_char);
+            result.push(first_ch);
+            rest = rest.get(first_ch.len_utf8()..).unwrap_or("");
+            continue;
+        }
+
+        // Case 3: Longest active delimiter match at the current position.
+        let mut best_len = 0usize;
+        for &(d, ic) in delimiters {
+            if let Some(m_len) = match_unparse_delim_at(d, ic, rest, encoding)? {
+                if m_len > best_len {
+                    best_len = m_len;
+                }
+            }
+        }
+        if best_len > 0 {
+            if scheme.escape_character_policy == EscapeCharacterPolicy::Delimiters {
+                let matched_delim = rest.get(..best_len).unwrap_or("");
+                result.push_str(escape_char);
+                result.push(first_ch);
+                let mut t_rest = matched_delim.get(first_ch.len_utf8()..).unwrap_or("");
+                while let Some(tc) = t_rest.chars().next() {
+                    if t_rest.starts_with(escape_char) {
+                        let Some(esc_prefix) = escape_escape else {
+                            return Err(DFDLError::unparse_static(
+                                dfdl_types::UnparseKind::DelimiterConflict,
+                                "Unparse Error: Cannot escape dfdl:escapeCharacter when dfdl:escapeEscapeCharacter is not defined",
+                            ));
+                        };
+                        result.push_str(esc_prefix);
+                        result.push_str(escape_char);
+                        t_rest = t_rest.get(escape_char.len()..).unwrap_or("");
+                        continue;
+                    }
+                    if extra_escaped.contains(&tc) {
+                        result.push_str(escape_char);
+                    }
+                    result.push(tc);
+                    t_rest = t_rest.get(tc.len_utf8()..).unwrap_or("");
+                }
+                rest = rest.get(best_len..).unwrap_or("");
+                continue;
+            }
+            result.push_str(escape_char);
+            result.push(first_ch);
+            rest = rest.get(first_ch.len_utf8()..).unwrap_or("");
+            continue;
+        }
+
+        // Case 4: Plain character requiring no escaping.
+        result.push(first_ch);
+        rest = rest.get(first_ch.len_utf8()..).unwrap_or("");
+    }
+    Ok(result)
+}
+
+/// Escapes `text` under `EscapeKind::EscapeBlock` (`always` or `whenNeeded`).
+fn escape_block_mode(
+    scheme: &CompiledEscapeScheme,
+    text: &str,
+    overrides: &EscapeTextOverrides<'_>,
+    delimiters: &[(&str, bool)],
+    encoding: Option<&dfdl_core::encoding::EncodingKind>,
+) -> DFDLResult<String> {
+    use alloc::string::ToString;
+    // Both `escapeBlockStart` and `escapeBlockEnd` must be non-empty to wrap data.
+    let block_start = match overrides.eval_bs.or(scheme.escape_block_start.as_deref()) {
+        Some(s) if !s.is_empty() => s,
+        _ => return Ok(text.to_string()),
+    };
+    let block_end = match overrides.eval_be.or(scheme.escape_block_end.as_deref()) {
+        Some(s) if !s.is_empty() => s,
+        _ => return Ok(text.to_string()),
+    };
+    let escape_escape = overrides
+        .eval_eec
+        .or(scheme.escape_escape_character.as_deref())
+        .filter(|s| !s.is_empty());
+    let extra_escaped = &scheme.extra_escaped_characters;
+
+    let needs_block = match scheme.generate_escape_block {
+        GenerateEscapeBlock::Always => true,
+        GenerateEscapeBlock::WhenNeeded => {
+            let mut contains_delim = false;
+            for &(d, ic) in delimiters {
+                if text_contains_unparse_delim(text, d, ic, encoding)? {
+                    contains_delim = true;
+                    break;
+                }
+            }
+            let starts_with_start = text.starts_with(block_start);
+            let contains_end = escape_escape.is_some() && text.contains(block_end);
+            let contains_extra = text.chars().any(|c| extra_escaped.contains(&c));
+            contains_delim || starts_with_start || contains_end || contains_extra
+        }
+    };
+    if !needs_block {
+        return Ok(text.to_string());
+    }
+
+    let mut result = String::with_capacity(
+        text.len()
+            .saturating_add(block_start.len())
+            .saturating_add(block_end.len())
+            .saturating_add(8),
+    );
+    result.push_str(block_start);
+
+    let mut rest = text;
+    while !rest.is_empty() {
+        if rest.starts_with(block_end) {
+            let Some(esc_prefix) = escape_escape else {
+                return Err(DFDLError::unparse_static(
+                    dfdl_types::UnparseKind::EscapeSchemeError,
+                    "Unparse Error: Cannot escape dfdl:escapeBlockEnd when dfdl:escapeEscapeCharacter is not defined",
+                ));
+            };
+            result.push_str(esc_prefix);
+            result.push_str(block_end);
+            rest = rest.get(block_end.len()..).unwrap_or("");
+            continue;
+        }
+        if let Some(esc_prefix) = escape_escape {
+            if !block_end.starts_with(esc_prefix) && rest.starts_with(esc_prefix) {
+                let mut eec_count: usize = 0;
+                let mut after_run = rest;
+                while let Some(next) = after_run.strip_prefix(esc_prefix) {
+                    eec_count = eec_count.saturating_add(1);
+                    after_run = next;
+                }
+                if after_run.is_empty() {
+                    for _ in 0..eec_count.saturating_mul(2) {
+                        result.push_str(esc_prefix);
+                    }
+                    break;
+                }
+                if let Some(after_be) = after_run.strip_prefix(block_end) {
+                    for _ in 0..eec_count.saturating_mul(2).saturating_add(1) {
+                        result.push_str(esc_prefix);
+                    }
+                    result.push_str(block_end);
+                    rest = after_be;
+                    continue;
+                }
+                for _ in 0..eec_count {
+                    result.push_str(esc_prefix);
+                }
+                rest = after_run;
+                continue;
+            }
+            if block_end != esc_prefix && rest.starts_with(esc_prefix) {
+                let mut eec_count: usize = 0;
+                let mut after_run = rest;
+                while let Some(next) = after_run.strip_prefix(esc_prefix) {
+                    eec_count = eec_count.saturating_add(1);
+                    after_run = next;
+                }
+                if after_run.is_empty() {
+                    for _ in 0..eec_count.saturating_mul(2) {
+                        result.push_str(esc_prefix);
+                    }
+                    break;
+                }
+            }
+            if rest == esc_prefix {
+                result.push_str(esc_prefix);
+                result.push_str(esc_prefix);
+                break;
+            }
+        }
+        let Some(first_ch) = rest.chars().next() else {
+            break;
+        };
+        result.push(first_ch);
+        rest = rest.get(first_ch.len_utf8()..).unwrap_or("");
+    }
+    result.push_str(block_end);
+    Ok(result)
 }
 
 /// Returns `true` if `s` starts with an `extra_escaped` character or matches a positive-length

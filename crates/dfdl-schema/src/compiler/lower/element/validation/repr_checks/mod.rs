@@ -31,56 +31,55 @@ use alloc::vec::Vec;
 use dfdl_core::error::DFDLResult;
 use dfdl_hir::ir::ResolvedProperties;
 
-use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::{XsdElement, XsdSchema};
 
-impl SchemaCompiler<'_> {
-    /// Runs all post-resolution physical representation checks on a lowered element.
-    ///
-    /// Executes five sequential validation passes covering binary numbers, text numbers,
-    /// booleans and framing, calendar types, and text alignment/number-pattern syntax.
-    ///
-    /// # Arguments
-    ///
-    /// * `_schema` - Parsed XSD schema AST (unused here; kept for uniform lowering pass signatures).
-    /// * `elem` - Element AST node whose `local_name` and direct attributes anchor diagnostics.
-    /// * `args` - Bundled `ResolvedValidationArgs` carrying `elem_scope`, `compiled_type`, and resolution context.
-    /// * `resolved_props` - Resolved IR properties for the element; binary checks may refine fields in place.
-    /// * `warnings` - Accumulator for non-fatal compiler warnings produced during validation.
-    ///
-    /// # Returns
-    ///
-    /// Returns `Ok(())` when every representation check succeeds.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `DFDLError` (typically `DFDLErrorKind::SchemaDefinition`) from the first
-    /// failing sub-pass, short-circuiting subsequent checks.
-    ///
-    /// # Normative References
-    ///
-    /// - [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100)
-    /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
-    /// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
-    /// - [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158)
-    pub(super) fn validate_binary_and_text_resolved(
-        &self,
-        _schema: &XsdSchema,
-        elem: &XsdElement,
-        args: &super::super::ResolvedValidationArgs<'_>,
-        resolved_props: &mut ResolvedProperties,
-        warnings: &mut Vec<alloc::string::String>,
-    ) -> DFDLResult<()> {
-        // 1. Validate binary numeric bit-lengths, signedness, float lengths, and packed decimal rules.
-        self.validate_binary_numbers_resolved(elem, args, resolved_props, warnings)?;
-        // 2. Validate text number constraints (zoned encoding/patterns, separators, exponents, inf/NaN, rounding).
-        self.validate_text_numbers_resolved(elem, args, resolved_props)?;
-        // 3. Validate binary boolean representations, byte order, encoding, and framing rules.
-        self.validate_boolean_and_framing_resolved(elem, args, resolved_props)?;
-        // 4. Validate binary and text calendar (date/time/dateTime) patterns, time zones, and BCD/packed rules.
-        self.validate_calendar_resolved(elem, args, resolved_props)?;
-        // 5. Validate mandatory text bit-alignment and textNumberPattern pad specifier multiplicity.
-        Self::validate_text_alignment_and_pattern_resolved(args, resolved_props)?;
-        Ok(())
-    }
+/// Runs all post-resolution physical representation checks on a lowered element.
+///
+/// Executes five sequential validation passes covering binary numbers, text numbers,
+/// booleans and framing, calendar types, and text alignment/number-pattern syntax.
+///
+/// # Arguments
+///
+/// * `_schema` - Parsed XSD schema AST (unused here; kept for uniform lowering pass signatures).
+/// * `elem` - Element AST node whose `local_name` and direct attributes anchor diagnostics.
+/// * `args` - Bundled `ResolvedValidationArgs` carrying `elem_scope`, `compiled_type`, and resolution context.
+/// * `resolved_props` - Resolved IR properties for the element; binary checks may refine fields in place.
+/// * `warnings` - Accumulator for non-fatal compiler warnings produced during validation.
+///
+/// # Returns
+///
+/// Returns `Ok(())` when every representation check succeeds.
+///
+/// # Errors
+///
+/// Returns a `DFDLError` (typically `DFDLErrorKind::SchemaDefinition`) from the first
+/// failing sub-pass, short-circuiting subsequent checks.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100)
+/// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133)
+/// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
+/// - [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158)
+pub(super) fn validate_binary_and_text_resolved(
+    disallow_signed_integer_length_1bit: bool,
+    _schema: &XsdSchema,
+    elem: &XsdElement,
+    args: &super::super::ResolvedValidationArgs<'_>,
+    resolved_props: &mut ResolvedProperties,
+    warnings: &mut Vec<alloc::string::String>,
+) -> DFDLResult<()> {
+    // 1. Validate binary numeric bit-lengths, signedness, float lengths, and packed decimal rules.
+    binary_checks::validate_binary_numbers_resolved(
+        disallow_signed_integer_length_1bit,
+        elem, args, resolved_props, warnings)?;
+    // 2. Validate text number constraints (zoned encoding/patterns, separators, exponents, inf/NaN, rounding).
+    text_checks::validate_text_numbers_resolved(elem, args, resolved_props)?;
+    // 3. Validate binary boolean representations, byte order, encoding, and framing rules.
+    alignment_checks::validate_boolean_and_framing_resolved(elem, args, resolved_props)?;
+    // 4. Validate binary and text calendar (date/time/dateTime) patterns, time zones, and BCD/packed rules.
+    calendar_checks::validate_calendar_resolved(elem, args, resolved_props)?;
+    // 5. Validate mandatory text bit-alignment and textNumberPattern pad specifier multiplicity.
+    alignment_checks::validate_text_alignment_and_pattern_resolved(args, resolved_props)?;
+    Ok(())
 }
