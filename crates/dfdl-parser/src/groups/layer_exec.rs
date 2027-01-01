@@ -214,23 +214,73 @@ impl<'a> ParserEngine<'a> {
             ));
         };
 
-        // Compute the maximum whole bytes visible to `Layer::parse_wrap`: clamp source remaining
-        // bytes by any active `bit_limit` (rounded down via integer `/ 8`) and `max_input_bytes`.
-        let source_rem = self.reader.remaining_bytes();
-        let mut rem_bytes = if let Some(limit) = self.reader.bit_limit() {
-            let rem_bits = limit.saturating_sub(self.reader.position().0);
-            source_rem.min(rem_bits / 8)
-        } else {
-            source_rem
-        };
+        // Snapshot outer limit and 0-based bit position before inspecting the stream.
+        let bit_limit = self.reader.bit_limit();
+        let current_position = self.reader.position().0;
         // Materialize a per-run variable map before calling `layer.max_input_bytes`
         // so `SemanticSchema` stays strictly immutable and `Sync` (`AUD-H01`).
-        let active_vmap = self.variable_map_mut();
-        if let Some(max_b) = layer.max_input_bytes(active_vmap) {
-            rem_bytes = rem_bytes.min(max_b);
+        let max_input = {
+            let active_vmap = self.variable_map_mut();
+            layer.max_input_bytes(active_vmap)
+        };
+        // Determine whether this layer has a statically known upper bound (parent `bit_limit`
+        // or layer-reported `max_input_bytes`). Bounded layers pull all needed bytes upfront;
+        // unbounded layers on a streaming source pull incrementally until `parse_wrap` succeeds.
+        let bounded_want = match (bit_limit, max_input) {
+            (Some(limit), Some(mb)) => Some(mb.min(limit.saturating_sub(current_position) / 8)),
+            (Some(limit), None) => Some(limit.saturating_sub(current_position) / 8),
+            (None, Some(mb)) => Some(mb),
+            (None, None) => None,
+        };
+        let is_unbounded_streaming = self.reader.is_streaming() && bounded_want.is_none();
+        let max_layer_bytes = self.core.limits.max_schema_bytes;
+
+        if let Some(want) = bounded_want {
+            if want > max_layer_bytes {
+                return Err(DFDLError::limit(
+                    dfdl_core::LimitKind::OutOfMemory,
+                    &alloc::format!(
+                        "Implementation Limit: Layer buffer {} bytes exceeds limit ({} bytes)",
+                        want,
+                        max_layer_bytes
+                    ),
+                ));
+            }
+            if self.reader.is_streaming() {
+                let _ = self.reader.ensure_bytes(want);
+                if self.reader.is_limit_exceeded() {
+                    return Err(DFDLError::limit_static(
+                        dfdl_core::LimitKind::OutOfMemory,
+                        "Implementation Limit: Streaming byte source buffer limit exceeded",
+                    ));
+                }
+            }
+        }
+
+        // Compute the maximum whole bytes initially visible to `Layer::parse_wrap`.
+        let mut rem_bytes = {
+            let source_rem = self.reader.remaining_bytes();
+            let mut r = if let Some(limit) = bit_limit {
+                let rem_bits = limit.saturating_sub(current_position);
+                source_rem.min(rem_bits / 8)
+            } else {
+                source_rem
+            };
+            if let Some(max_b) = max_input {
+                r = r.min(max_b);
+            }
+            r
+        };
+        if is_unbounded_streaming && rem_bytes == 0 {
+            rem_bytes = self.reader.ensure_bytes(1);
+            if self.reader.is_limit_exceeded() {
+                return Err(DFDLError::limit_static(
+                    dfdl_core::LimitKind::OutOfMemory,
+                    "Implementation Limit: Streaming byte source buffer limit exceeded",
+                ));
+            }
         }
         // Enforce caller-configured schema/layer buffer limit to prevent unbounded allocations (`AUD-F09`).
-        let max_layer_bytes = self.core.limits.max_schema_bytes;
         if rem_bytes > max_layer_bytes {
             return Err(DFDLError::limit(
                 dfdl_core::LimitKind::OutOfMemory,
@@ -242,9 +292,6 @@ impl<'a> ParserEngine<'a> {
             ));
         }
 
-        // Snapshot outer limit and 0-based bit position before `parse_wrap` runs.
-        let bit_limit = self.reader.bit_limit();
-        let current_position = self.reader.position().0;
         // Enrich `TwoByteSwapOddLength` errors with the first required leaf element's name.
         let wrap_layer_err = |err: DFDLError| -> DFDLError {
             if err.code == Some(dfdl_core::error::DFDLErrorCode::TwoByteSwapOddLength) {
@@ -261,6 +308,8 @@ impl<'a> ParserEngine<'a> {
             err
         };
         // Invoke `Layer::parse_wrap` without advancing the parent `BitReader` position yet.
+        // For unbounded layers on open streams (e.g., `boundaryMark`, `gzip`), pull additional
+        // bytes only when `parse_wrap` fails with `InsufficientData` or `DelimiterMismatch`.
         let (layer_input, raw_len) = {
             let (vmap_opt, schema, reader) = (
                 &mut self.core.active_variable_map,
@@ -270,50 +319,74 @@ impl<'a> ParserEngine<'a> {
             // Lazily materialize a mutable copy of the schema's variable map so the layer hook
             // can write output/length variables visible to the inner sequence.
             let vmap = vmap_opt.get_or_insert_with(|| schema.instantiate_variable_map());
-            let mut ctx = dfdl_core::kernel::layer::LayerParseContext {
-                variable_map: vmap,
-                bit_limit,
-                current_position,
-            };
-            if rem_bytes == 0 {
-                // Skip buffer peek/read when zero bytes are available or requested (`Some(0)`).
-                (
-                    layer.parse_wrap(&[], &mut ctx).map_err(&wrap_layer_err)?,
-                    0usize,
-                )
-            } else if let Some(peeked) = reader
-                .peek_bytes(rem_bytes)
-                .filter(|s| s.len() == rem_bytes)
-            {
-                // Zero-copy path: borrow aligned contiguous slice directly from BitReader
-                (
-                    layer
-                        .parse_wrap(peeked, &mut ctx)
-                        .map_err(&wrap_layer_err)?,
-                    rem_bytes,
-                )
-            } else {
-                // Fallback for unaligned or non-contiguous streams: read into a pre-reserved buffer
-                // and roll back the reader checkpoint so layer positioning starts at `current_position`.
-                // Pre-reserve exact capacity and return `ImplementationLimit` on OOM instead of aborting.
-                let mut raw_bytes = Vec::new();
-                if raw_bytes.try_reserve_exact(rem_bytes).is_err() {
-                    return Err(DFDLError::limit_static(
+            let mut cur_rem = rem_bytes;
+            loop {
+                if cur_rem > max_layer_bytes {
+                    return Err(DFDLError::limit(
                         dfdl_core::LimitKind::OutOfMemory,
-                        "Implementation Limit: Memory allocation failed buffering layer input",
+                        &alloc::format!(
+                            "Implementation Limit: Layer buffer {} bytes exceeds limit ({} bytes)",
+                            cur_rem,
+                            max_layer_bytes
+                        ),
                     ));
                 }
-                raw_bytes.resize(rem_bytes, 0);
-                // Read raw bytes then roll back immediately so `self.reader` stays at `current_position`.
-                let cp = reader.checkpoint();
-                reader.read_bytes(&mut raw_bytes)?;
-                reader.rollback(cp)?;
-                (
-                    layer
-                        .parse_wrap(&raw_bytes, &mut ctx)
-                        .map_err(&wrap_layer_err)?,
-                    raw_bytes.len(),
-                )
+                let mut ctx = dfdl_core::kernel::layer::LayerParseContext {
+                    variable_map: vmap,
+                    bit_limit,
+                    current_position,
+                };
+                let attempt = if cur_rem == 0 {
+                    // Skip buffer peek/read when zero bytes are available or requested (`Some(0)`).
+                    layer.parse_wrap(&[], &mut ctx)
+                } else if let Some(peeked) =
+                    reader.peek_bytes(cur_rem).filter(|s| s.len() == cur_rem)
+                {
+                    // Zero-copy path: borrow aligned contiguous slice directly from BitReader.
+                    layer.parse_wrap(peeked, &mut ctx)
+                } else {
+                    // Fallback for unaligned or non-contiguous streams: read into a pre-reserved buffer
+                    // and roll back the reader checkpoint so layer positioning starts at `current_position`.
+                    let mut raw_bytes = Vec::new();
+                    if raw_bytes.try_reserve_exact(cur_rem).is_err() {
+                        return Err(DFDLError::limit_static(
+                            dfdl_core::LimitKind::OutOfMemory,
+                            "Implementation Limit: Memory allocation failed buffering layer input",
+                        ));
+                    }
+                    raw_bytes.resize(cur_rem, 0);
+                    let cp = reader.checkpoint();
+                    reader.read_bytes(&mut raw_bytes)?;
+                    reader.rollback(cp)?;
+                    layer.parse_wrap(&raw_bytes, &mut ctx)
+                };
+                match attempt {
+                    Ok(input) => break (input, cur_rem),
+                    Err(err) => {
+                        let retryable = is_unbounded_streaming
+                            && matches!(
+                                err.class(),
+                                dfdl_core::error::ErrorClass::Parse(
+                                    dfdl_core::ParseKind::InsufficientData
+                                        | dfdl_core::ParseKind::DelimiterMismatch
+                                )
+                            );
+                        if retryable && !reader.is_limit_exceeded() {
+                            let next_rem = reader.ensure_bytes(cur_rem.saturating_add(1));
+                            if next_rem > cur_rem {
+                                cur_rem = next_rem;
+                                continue;
+                            }
+                            if reader.is_limit_exceeded() {
+                                return Err(DFDLError::limit_static(
+                                    dfdl_core::LimitKind::OutOfMemory,
+                                    "Implementation Limit: Streaming byte source buffer limit exceeded",
+                                ));
+                            }
+                        }
+                        return Err(wrap_layer_err(err));
+                    }
+                }
             }
         };
         // Invalidate cached variable length in case `parse_wrap` modified a DFDL variable.

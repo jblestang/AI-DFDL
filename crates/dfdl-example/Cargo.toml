@@ -33,5 +33,9 @@ path = "examples/stanag5602_simple.rs"
 name = "adexp_parse"
 path = "examples/adexp_parse.rs"
 
+[[example]]
+name = "tcp_multilayer_dispatch"
+path = "examples/tcp_multilayer_dispatch.rs"
+
 [lints]
 workspace = true

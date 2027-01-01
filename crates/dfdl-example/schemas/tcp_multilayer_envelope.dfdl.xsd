@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  2-Layer TCP Envelope Schema combining <xs:import schemaLocation="..."/> and
+  dfdl:choiceDispatchKey:
+    - protocolId = 0 -> MANAGEMENT (urn:dfdl:example:management)
+    - protocolId = 1 -> FAKETDL    (urn:com.owlcyberdefense.fakeTDL)
+
+  This outer schema intentionally has no targetNamespace so the root element
+  `TcpFrame` is unqualified (matching FakeTDL's own DFDL best practices).
+-->
+<xs:schema
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:fn="http://www.w3.org/2005/xpath-functions"
+    xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+    xmlns:mgmt="urn:dfdl:example:management"
+    xmlns:fakeTDL="urn:com.owlcyberdefense.fakeTDL">
+
+  <!-- Import Layer 2 schemas by logical URI (resolved via SchemaResolver at compile time) -->
+  <xs:import namespace="urn:dfdl:example:management" schemaLocation="tcp_management.dfdl.xsd"/>
+  <xs:import namespace="urn:com.owlcyberdefense.fakeTDL" schemaLocation="fakeTDLType.dfdl.xsd"/>
+
+  <xs:annotation>
+    <xs:appinfo source="http://www.ogf.org/dfdl/">
+      <dfdl:format ref="fakeTDL:baseFormat"/>
+    </xs:appinfo>
+  </xs:annotation>
+
+  <!-- Single TCP frame carrying a MANAGEMENT (0) or FAKETDL (1) Layer 2 payload -->
+  <xs:element name="TcpFrame">
+    <xs:complexType>
+      <xs:sequence>
+        <!-- Layer 1 framing header (9 bytes total) -->
+        <xs:element name="magic" type="xs:unsignedShort">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert>{ . eq 57089 }</dfdl:assert>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="protocolId" type="xs:unsignedByte"/>
+        <xs:element name="sequence" type="xs:unsignedInt"/>
+        <xs:element name="payloadLength" type="xs:unsignedShort"/>
+
+        <!-- Layer 2 payload bounded to payloadLength and dispatched on protocolId -->
+        <xs:element name="payload" dfdl:lengthKind="explicit" dfdl:length="{ ../payloadLength }">
+          <xs:complexType>
+            <xs:choice dfdl:choiceDispatchKey="{ xs:string(../protocolId) }">
+              <!-- key = 0: MANAGEMENT protocol -->
+              <xs:element name="management"
+                          type="mgmt:ManagementMessageType"
+                          dfdl:choiceBranchKey="0"/>
+              <!-- key = 1: FakeTDL (64-byte tactical data link message) -->
+              <xs:element name="faketdl"
+                          type="fakeTDL:fakeTDLType"
+                          dfdl:ref="fakeTDL:msg"
+                          dfdl:choiceBranchKey="1"/>
+            </xs:choice>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+</xs:schema>

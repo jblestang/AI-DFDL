@@ -576,7 +576,7 @@ impl<'a> ParserEngine<'a> {
             // each `cb`-bit character read.
             let sub_nil_term =
                 self.eval_nil_delimited_terminator(term, builder, expect_terminator)?;
-            while !self.reader.is_eof() {
+            while !self.reader.is_at_eof() {
                 // Check element's own terminator first so inner terminator wins over outer delimiters.
                 if let Some(ref term_str) = sub_nil_term {
                     if self.peek_literal_delimiter(term_str) {
@@ -654,7 +654,7 @@ impl<'a> ParserEngine<'a> {
         let unit_bits = unit_bytes.saturating_mul(8);
         let delim_nil_term =
             self.eval_nil_delimited_terminator(term, builder, expect_terminator)?;
-        while !self.reader.is_eof() {
+        while !self.reader.is_at_eof() {
             // Stop before consuming the element's own terminator (if expected) or any outer
             // enclosing delimiter (separator/parent terminator).
             if let Some(ref term_str) = delim_nil_term {
@@ -667,7 +667,7 @@ impl<'a> ParserEngine<'a> {
             }
             // If fewer bits than a full code unit remain before EOF, collect any remaining
             // whole bytes so trailing malformed bytes can still be reported or matched.
-            if self.reader.available_bits() < unit_bits {
+            if !self.reader.has_bits(unit_bits) {
                 let tail_bytes = self.reader.available_bits() / 8;
                 for _ in 0..tail_bytes {
                     if let Ok(b) = self.reader.read_bits(8) {
@@ -807,8 +807,7 @@ impl<'a> ParserEngine<'a> {
                             } else {
                                 u16::from_le_bytes(p)
                             };
-                            if (0xD800..=0xDBFF).contains(&u1) && self.reader.available_bits() >= 16
-                            {
+                            if (0xD800..=0xDBFF).contains(&u1) && self.reader.has_bits(16) {
                                 // Speculatively read the next 16-bit code unit to check for a low surrogate.
                                 let cp = self.reader.checkpoint();
                                 let b2 = self.reader.read_bits(8)? as u8;
@@ -847,7 +846,7 @@ impl<'a> ParserEngine<'a> {
             }
             LengthUnits::Bits => {
                 // Verify full bit availability upfront; skip trailing sub-byte slack bits.
-                if len > self.reader.available_bits() {
+                if !self.reader.has_bits(len) {
                     *nil_truncated = true;
                 } else {
                     let full_bytes = len / 8;
@@ -1335,7 +1334,7 @@ impl<'a> ParserEngine<'a> {
                         trimmed_str.is_empty()
                             && (!is_delimited
                                 || (expect_terminator && has_terminator)
-                                || self.reader.is_eof()
+                                || self.reader.is_at_eof()
                                 || self.peek_any_in_scope_delimiter())
                     } else {
                         trimmed_str.is_empty()

@@ -583,7 +583,7 @@ impl<'a> ParserEngine<'a> {
         let start_bit = self.reader.position().0;
         let max_bits = self.core.limits.max_backtrack_bytes.saturating_mul(8);
         let mut count: usize = 0;
-        while !self.reader.is_eof() {
+        while !self.reader.is_at_eof() {
             if self.reader.position().0.saturating_sub(start_bit) > max_bits {
                 let _ = self.reader.rollback(cp);
                 return Err(DFDLError::limit_static(dfdl_core::LimitKind::BacktrackBytes,

@@ -1249,7 +1249,7 @@ impl<'a> ParserEngine<'a> {
     /// Diagnostic preview string describing what was actually found in the bitstream.
     fn peek_found_delim_preview(&mut self) -> String {
         // Report EOF explicitly before attempting byte/bit lookahead.
-        if self.reader.is_eof() {
+        if self.reader.is_at_eof() {
             return String::from("end of input");
         }
         // Byte-aligned preview: show printable ASCII glyph directly or hex byte otherwise.

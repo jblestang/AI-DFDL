@@ -477,7 +477,7 @@ impl<'a> ParserEngine<'a> {
         let (text_peek, offsets, raw_bytes_owned, match_opt, exceeded_limit): PatternWindowResult =
             if let Some(cb) = sub_byte_bits {
                 let mut exceeded = false;
-                while !self.reader.is_eof() {
+                while !self.reader.is_at_eof() {
                     if sub_byte_text.len() >= MAX_PATTERN_LOOKAHEAD_BYTES {
                         exceeded = true;
                         break;
@@ -578,7 +578,7 @@ impl<'a> ParserEngine<'a> {
                         let mut tmp = Vec::new();
                         let mut eof = false;
                         for _ in 0..probe_len {
-                            if self.reader.is_eof() {
+                            if self.reader.is_at_eof() {
                                 eof = true;
                                 break;
                             }

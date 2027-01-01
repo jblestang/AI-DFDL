@@ -511,7 +511,7 @@ impl<'a> ParserEngine<'a> {
         // from member 0 on the first accepted match until an entire pass makes no progress.
         loop {
             // Sample EOF once per outer pass; any successful match breaks and re-samples EOF.
-            let at_eof = self.reader.is_eof();
+            let at_eof = self.reader.is_at_eof();
             let mut matched_any = false;
             for (idx, member) in seq.members.iter().enumerate() {
                 let member_id = member.member_id;
@@ -774,7 +774,7 @@ impl<'a> ParserEngine<'a> {
                 // when an in-scope terminator is immediately at the cursor because the enclosing
                 // container's terminator takes precedence over trailing-separator rejection.
                 if !sep.is_empty()
-                    && !self.reader.is_eof()
+                    && !self.reader.is_at_eof()
                     && !self.peek_any_in_scope_terminator()
                     && self.peek_literal_delimiter(sep)
                 {
@@ -851,7 +851,7 @@ impl<'a> ParserEngine<'a> {
         // Only probe duplicate scalar occurrences when we are not already at an enclosing
         // terminator and either no outer following sibling exists or required members remain missing
         // (when an outer sibling follows and all mins are met, remaining bytes belong to the sibling).
-        if !self.reader.is_eof()
+        if !self.reader.is_at_eof()
             && !at_enclosing_terminator
             && (!self.frame_flags.has_following_enclosing_sibling || !all_min_satisfied)
         {

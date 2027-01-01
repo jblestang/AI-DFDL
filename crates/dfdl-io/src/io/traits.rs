@@ -237,6 +237,40 @@ pub trait ByteSource {
         let _ = (byte_offset, max_bytes);
         None
     }
+
+    /// Ensures at least `min_bytes` unread bytes are buffered from the current position.
+    ///
+    /// For in-memory sources this is an O(1) query equivalent to `remaining_bytes()`.
+    /// For pull-streaming sources this pulls chunks on demand until `min_bytes` are buffered,
+    /// EOF/disconnection occurs, or a configured buffer limit is reached.
+    ///
+    /// # Returns
+    /// Number of unread bytes available from the current position after pulling.
+    fn ensure_available(&mut self, min_bytes: usize) -> usize {
+        let _ = min_bytes;
+        self.remaining_bytes()
+    }
+
+    /// Returns `true` for open pull streams whose total length is not known upfront.
+    ///
+    /// In-memory sources (`SliceByteSource`) return `false` so callers avoid redundant pulls.
+    fn is_streaming(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` if a streaming source stopped pulling because its buffer cap or OOM limit was hit.
+    ///
+    /// Callers surface this as `LimitKind::OutOfMemory` rather than `ParseKind::InsufficientData`.
+    fn is_limit_exceeded(&self) -> bool {
+        false
+    }
+
+    /// Releases buffered bytes strictly before `bit_pos` once no backtracking checkpoint needs them.
+    ///
+    /// In-memory sources treat this as a no-op; streaming sources shrink their sliding window.
+    fn discard_before(&mut self, bit_pos: BitOffset) {
+        let _ = bit_pos;
+    }
 }
 
 /// Blanket forwarding implementation of `ByteSource` for mutable references,
@@ -290,6 +324,30 @@ impl<T: ByteSource + ?Sized> ByteSource for &mut T {
     fn peek_slice_at(&self, byte_offset: usize, max_bytes: usize) -> Option<&[u8]> {
         // Preserve zero-copy random-access peeking through `&mut T`.
         (**self).peek_slice_at(byte_offset, max_bytes)
+    }
+
+    /// Forwards `ensure_available` to the referent `ByteSource`.
+    #[inline]
+    fn ensure_available(&mut self, min_bytes: usize) -> usize {
+        (**self).ensure_available(min_bytes)
+    }
+
+    /// Forwards `is_streaming` to the referent `ByteSource`.
+    #[inline]
+    fn is_streaming(&self) -> bool {
+        (**self).is_streaming()
+    }
+
+    /// Forwards `is_limit_exceeded` to the referent `ByteSource`.
+    #[inline]
+    fn is_limit_exceeded(&self) -> bool {
+        (**self).is_limit_exceeded()
+    }
+
+    /// Forwards `discard_before` to the referent `ByteSource`.
+    #[inline]
+    fn discard_before(&mut self, bit_pos: BitOffset) {
+        (**self).discard_before(bit_pos);
     }
 }
 

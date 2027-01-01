@@ -587,7 +587,7 @@ impl<'a> ParserEngine<'a> {
                     if state.is_simple_elem
                         && !state.parent_initiated_content
                         && state.evdp == EmptyValueDelimiterPolicy::None
-                        && (self.reader.is_eof()
+                        && (self.reader.is_at_eof()
                             || self.peek_any_in_scope_delimiter()
                             || is_zero_fixed_len(self)?)
                     {
@@ -606,7 +606,7 @@ impl<'a> ParserEngine<'a> {
                                         && self.can_omit_document_final_terminator_sir(term))
                             }
                             None => {
-                                self.reader.is_eof()
+                                self.reader.is_at_eof()
                                     || self.peek_any_in_scope_delimiter()
                                     || is_zero_fixed_len(self)?
                             }

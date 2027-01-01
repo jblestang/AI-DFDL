@@ -867,7 +867,7 @@ impl<'a> ParserEngine<'a> {
                     loop {
                         // A block that reaches EOF/sub-char remainder before `escapeBlockEnd` is a parse error.
                         // Sub-byte framing requires at least `cb` bits to form another character.
-                        if self.reader.available_bits() < cb {
+                        if !self.reader.has_bits(cb) {
                             return Err(DFDLError::parse_static(dfdl_core::ParseKind::EscapeSchemeError,
                                 "Parse Error: Unclosed escape block: end of data reached before escapeBlockEnd",
                             ));
@@ -918,7 +918,7 @@ impl<'a> ParserEngine<'a> {
                                             }
                                         }
                                         // Fewer than `cb` remaining bits counts as EOF at sub-byte granularity.
-                                        let closes = self.reader.available_bits() < cb
+                                        let closes = !self.reader.has_bits(cb)
                                             || self.is_at_any_active_delimiter(sep_str, term_str);
                                         let _ = self.reader.rollback(cp_close);
                                         // If trailing non-pad content follows, `be_str` cannot close the block;
@@ -964,7 +964,7 @@ impl<'a> ParserEngine<'a> {
                                                     consume_sub_pad(self)?;
                                                 }
                                             }
-                                            self.reader.available_bits() < cb
+                                            !self.reader.has_bits(cb)
                                                 || self
                                                     .is_at_any_active_delimiter(sep_str, term_str)
                                         } else {
@@ -1011,7 +1011,7 @@ impl<'a> ParserEngine<'a> {
                             }
                             // Only padding may appear between `escapeBlockEnd` and the enclosing delimiter/EOF;
                             // any remaining character is a DFDL §13.2.1 parse error.
-                            if self.reader.available_bits() >= cb
+                            if self.reader.has_bits(cb)
                                 && !self.is_at_any_active_delimiter(sep_str, term_str)
                             {
                                 return Err(DFDLError::parse_static(dfdl_core::ParseKind::DelimiterMismatch,
@@ -1045,7 +1045,7 @@ impl<'a> ParserEngine<'a> {
                 // Accumulate raw `cb`-bit codes first so raw-byte pad trimming (`%#rXX;`) runs before
                 // character decoding and before string-level `unescape_escape_character_text`.
                 let mut codes: Vec<u64> = Vec::new();
-                while self.reader.available_bits() >= cb {
+                while self.reader.has_bits(cb) {
                     // Preserve `eec + ec` (or standalone `eec` when `eec != ec`) without letting `ec` escape the delimiter.
                     // Both `eec` and `ec` codes are appended to `codes` so post-decode unescaping removes `eec`.
                     if let Some(ref eec_s) = eec {
@@ -1093,7 +1093,7 @@ impl<'a> ParserEngine<'a> {
                             {
                                 let delim_chars = delim_bits.checked_div(cb).unwrap_or(0);
                                 for _ in 0..delim_chars {
-                                    if self.reader.available_bits() < cb {
+                                    if !self.reader.has_bits(cb) {
                                         break;
                                     }
                                     consume_sub_codes(self, 1, &mut codes)?;
@@ -1137,7 +1137,7 @@ impl<'a> ParserEngine<'a> {
                         if let Some(delim_bits) = self.peek_active_delim_bits(sep_str, term_str) {
                             let delim_chars = delim_bits.checked_div(cb).unwrap_or(0);
                             for _ in 0..delim_chars {
-                                if self.reader.available_bits() < cb {
+                                if !self.reader.has_bits(cb) {
                                     break;
                                 }
                                 consume_sub_codes(self, 1, &mut codes)?;
@@ -1152,7 +1152,7 @@ impl<'a> ParserEngine<'a> {
                         }
                         // P1-27: ec escapes ONLY the single following character.
                         // Guard `available_bits() >= cb` so a dangling `ec` at EOF does not fail bit read.
-                        if self.reader.available_bits() >= cb {
+                        if self.reader.has_bits(cb) {
                             consume_sub_codes(self, 1, &mut codes)?;
                         }
                         continue;
@@ -1201,13 +1201,13 @@ impl<'a> ParserEngine<'a> {
         // scan raw sub-byte codes up to an active delimiter (or sub-character EOF remainder) and
         // decode with optional raw-byte pad trimming; character-level pad trimming remains for caller.
         let mut codes: Vec<u64> = Vec::new();
-        while !self.reader.is_eof() {
+        while !self.reader.is_at_eof() {
             // Stop before consuming an active separator or terminator.
             if self.is_at_any_active_delimiter(sep_str, term_str) {
                 break;
             }
             // Stop cleanly if fewer than `cb` trailing bits remain (no error outside an escape block).
-            if self.reader.available_bits() < cb {
+            if !self.reader.has_bits(cb) {
                 break;
             }
             consume_sub_codes(self, 1, &mut codes)?;

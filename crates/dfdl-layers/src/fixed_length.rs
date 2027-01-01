@@ -162,12 +162,16 @@ impl Layer for FixedLengthLayer {
         }
         // Ensure the physical stream provides the full fixed-length frame.
         if raw_bytes.len() < fixed_len {
+            let shortage_bits = fixed_len.saturating_sub(raw_bytes.len()).saturating_mul(8);
             let msg = alloc::format!(
                 "Parse Error: Insufficient data for fixedLength layer (expected {} byte(s), found {})",
                 fixed_len,
                 raw_bytes.len()
             );
-            return Err(DFDLError::parse(dfdl_core::ParseKind::LayerError, &msg));
+            return Err(
+                DFDLError::parse(dfdl_core::ParseKind::InsufficientData, &msg)
+                    .with_shortage_bits(shortage_bits),
+            );
         }
         // Convert byte count to bits safely before applying the reader bit limit.
         let bit_limit = fixed_len.checked_mul(8).ok_or_else(|| {

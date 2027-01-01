@@ -408,6 +408,36 @@ impl<S: ByteSource> ByteSource for BoundedSource<S> {
         let allowed = max_bytes.min(rem);
         self.inner.peek_slice_at(byte_offset, allowed)
     }
+
+    /// Ensures up to `min_bytes` are buffered without pulling past this window's `max_bytes`.
+    fn ensure_available(&mut self, min_bytes: usize) -> usize {
+        // Measure how many bytes remain inside the bounded region from the current position.
+        let current_pos = self
+            .inner
+            .position()
+            .to_byte_offset()
+            .map(|b| b.0)
+            .unwrap_or(self.start_pos);
+        let elapsed = current_pos.saturating_sub(self.start_pos);
+        let rem = self.max_bytes.saturating_sub(elapsed);
+        let want = min_bytes.min(rem);
+        self.inner.ensure_available(want).min(rem)
+    }
+
+    /// Delegates streaming detection to the wrapped `inner` source.
+    fn is_streaming(&self) -> bool {
+        self.inner.is_streaming()
+    }
+
+    /// Delegates buffer-limit exhaustion detection to the wrapped `inner` source.
+    fn is_limit_exceeded(&self) -> bool {
+        self.inner.is_limit_exceeded()
+    }
+
+    /// Intentional no-op: an enclosing parent may still hold a backtracking checkpoint.
+    fn discard_before(&mut self, bit_pos: BitOffset) {
+        let _ = bit_pos;
+    }
 }
 
 /// Unit tests for `SliceByteSource` and `BoundedSource` reads, bounds, seeking, and error paths.

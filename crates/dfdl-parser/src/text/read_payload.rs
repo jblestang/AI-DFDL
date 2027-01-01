@@ -222,7 +222,7 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<()> {
         if is_utf8 {
             self.read_utf8_char_bytes(bytes, None)?;
-        } else if utf16_var && self.reader.available_bits() >= 16 {
+        } else if utf16_var && self.reader.has_bits(16) {
             // Read the first 16-bit UTF-16 code unit in stream order.
             let b0 = self.reader.read_bits(8)? as u8;
             let b1 = self.reader.read_bits(8)? as u8;
@@ -236,7 +236,7 @@ impl<'a> ParserEngine<'a> {
             };
             // High surrogate (`0xD800..=0xDBFF`): speculatively inspect the following 16-bit unit.
             // If fewer than 16 bits remain, leave the lone high surrogate for downstream error policy handling.
-            if (0xD800..=0xDBFF).contains(&u1) && self.reader.available_bits() >= 16 {
+            if (0xD800..=0xDBFF).contains(&u1) && self.reader.has_bits(16) {
                 let cp_surr = self.reader.checkpoint();
                 let b2 = self.reader.read_bits(8)? as u8;
                 let b3 = self.reader.read_bits(8)? as u8;
@@ -725,19 +725,26 @@ impl<'a> ParserEngine<'a> {
                         "Parse Error: Sub-byte text length overflow",
                     ));
                 };
-                if needed_bits > self.reader.available_bits() {
+                if !self.reader.has_bits(needed_bits) {
+                    if self.reader.is_limit_exceeded() {
+                        return Err(DFDLError::limit_static(
+                            dfdl_core::LimitKind::OutOfMemory,
+                            "Implementation Limit: Streaming byte source buffer limit exceeded",
+                        ));
+                    }
                     return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                         &alloc::format!(
                             "Parse Error: Insufficient text data for explicit length scalar (needed {} bits, available {})",
                             needed_bits,
                             self.reader.available_bits()
                         ),
-                    ));
+                    )
+                    .with_shortage_bits(needed_bits));
                 }
                 let mut codes: Vec<u64> = Vec::with_capacity(num_chars.min(1024));
                 // Read exact count of `cb`-bit code units; fail fast if stream hits EOF early.
                 for _ in 0..num_chars {
-                    if self.reader.is_eof() {
+                    if self.reader.is_at_eof() {
                         return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                             &alloc::format!(
                                 "Parse Error: Insufficient text data for explicit length scalar (needed {})",
@@ -806,7 +813,7 @@ impl<'a> ParserEngine<'a> {
             } else {
                 // Delimited plain sub-byte scan: peek active delimiters before each `cb`-bit read.
                 let mut codes: Vec<u64> = Vec::new();
-                while !self.reader.is_eof() {
+                while !self.reader.is_at_eof() {
                     // Check local separator first, then local terminator, then enclosing in-scope delimiters.
                     if let Some(sep) = sep_str {
                         if !sep.is_empty() && self.peek_literal_delimiter(sep) {
@@ -966,7 +973,7 @@ impl<'a> ParserEngine<'a> {
                 let mut pair = [0u8; 2];
                 let mut got = 0usize;
                 for slot in &mut pair {
-                    if self.reader.available_bits() < 8 {
+                    if !self.reader.has_bits(8) {
                         // Under `encodingErrorPolicy="replace"`, keep a partial trailing byte of a
                         // 2-byte UTF-16 unit so downstream decoding emits a replacement character.
                         if got > 0 && !term.framing.encoding_error_policy_error {
@@ -992,7 +999,7 @@ impl<'a> ParserEngine<'a> {
                         u16::from_le_bytes(pair)
                     };
                     // Speculatively read 2 more bytes only when `u1` is a high surrogate and >= 16 bits remain.
-                    if (0xD800..=0xDBFF).contains(&u1) && self.reader.available_bits() >= 16 {
+                    if (0xD800..=0xDBFF).contains(&u1) && self.reader.has_bits(16) {
                         let cp = self.reader.checkpoint();
                         let b2 = self.reader.read_bits(8)? as u8;
                         let b3 = self.reader.read_bits(8)? as u8;
@@ -1018,7 +1025,7 @@ impl<'a> ParserEngine<'a> {
                 // Track how many bytes of the current 4-byte code unit were read before EOF.
                 let mut got = 0usize;
                 for _ in 0..4 {
-                    if self.reader.available_bits() < 8 {
+                    if !self.reader.has_bits(8) {
                         // A truncated 1..=3 byte tail is kept only under `encodingErrorPolicy="replace"`;
                         // 0 bytes read or `"error"` policy signals insufficient explicit-length data.
                         if got > 0 && !term.framing.encoding_error_policy_error {
@@ -1038,7 +1045,13 @@ impl<'a> ParserEngine<'a> {
             }
         } else if term.framing.length_units == LengthUnits::Bits {
             // Bit-length text: verify total bits upfront and record bit shortage for backtracking/diagnostics.
-            if char_or_byte_len > self.reader.available_bits() {
+            if !self.reader.has_bits(char_or_byte_len) {
+                if self.reader.is_limit_exceeded() {
+                    return Err(DFDLError::limit_static(
+                        dfdl_core::LimitKind::OutOfMemory,
+                        "Implementation Limit: Streaming byte source buffer limit exceeded",
+                    ));
+                }
                 return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                     &alloc::format!(
                         "Parse Error: Insufficient text data for explicit length scalar (needed {}; Insufficient bits in data: Needed {} bit(s))",
@@ -1065,8 +1078,14 @@ impl<'a> ParserEngine<'a> {
             // attaching bit shortage metadata (`len * 8`) for streaming/point-of-uncertainty diagnostics.
             // Note: `byte_len` is `Some(len)` whenever `raw_len` was `Some(_)`, covering SBCS `Characters`
             // and all `Bytes` fields.
-            if len > self.reader.remaining_bytes() {
-                let needed_bits = len.saturating_mul(8);
+            let needed_bits = len.saturating_mul(8);
+            if !self.reader.has_bits(needed_bits) {
+                if self.reader.is_limit_exceeded() {
+                    return Err(DFDLError::limit_static(
+                        dfdl_core::LimitKind::OutOfMemory,
+                        "Implementation Limit: Streaming byte source buffer limit exceeded",
+                    ));
+                }
                 return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                     &alloc::format!(
                         "Parse Error: Insufficient text data for explicit length scalar (needed {}; Insufficient bits in data: Needed {} bit(s))",
@@ -1091,7 +1110,7 @@ impl<'a> ParserEngine<'a> {
                 // Unaligned path: read `len` bytes one 8-bit chunk at a time across bit boundaries.
                 for _ in 0..len {
                     // Guard against truncated sub-byte remainder bits at stream end.
-                    if self.reader.is_eof() {
+                    if self.reader.is_at_eof() {
                         return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                             &alloc::format!(
                                 "Parse Error: Insufficient text data for explicit length scalar (needed {})",
@@ -1160,7 +1179,7 @@ impl<'a> ParserEngine<'a> {
             .then(|| self.build_ascii_stop_table(sep_str, term_str))
             .flatten()
         {
-            while !self.reader.is_eof() {
+            while !self.reader.is_at_eof() {
                 // Peek up to 4 KiB of contiguous bytes to scan without per-byte bit-reader overhead.
                 let rem = self.reader.remaining_bytes();
                 let chunk = if rem > 0 {
@@ -1205,7 +1224,7 @@ impl<'a> ParserEngine<'a> {
                     break;
                 }
                 // Stop if fewer than 8 bits remain before EOF/endOfParent.
-                if self.reader.available_bits() < 8 {
+                if !self.reader.has_bits(8) {
                     break;
                 }
                 let b = self.reader.read_bits(8)? as u8;
@@ -1247,7 +1266,7 @@ impl<'a> ParserEngine<'a> {
                     })
                     .flatten()
             {
-                while !self.reader.is_eof() {
+                while !self.reader.is_at_eof() {
                     // Peek up to 4 KiB to locate the next candidate stop byte in bulk.
                     let rem = self.reader.remaining_bytes();
                     let chunk = if rem > 0 {
@@ -1276,7 +1295,7 @@ impl<'a> ParserEngine<'a> {
                                     break;
                                 }
                                 // Fewer than `unit_bits` remain: flush whole tail bytes and stop.
-                                if self.reader.available_bits() < layout.unit_bits {
+                                if !self.reader.has_bits(layout.unit_bits) {
                                     let tail_bytes = self.reader.available_bits() / 8;
                                     for _ in 0..tail_bytes {
                                         let b = self.reader.read_bits(8)? as u8;
@@ -1310,7 +1329,7 @@ impl<'a> ParserEngine<'a> {
                         break;
                     }
                     // Handle partial tail at EOF when remaining bits are smaller than one unit.
-                    if self.reader.available_bits() < layout.unit_bits {
+                    if !self.reader.has_bits(layout.unit_bits) {
                         let tail_bytes = self.reader.available_bits() / 8;
                         for _ in 0..tail_bytes {
                             let b = self.reader.read_bits(8)? as u8;
@@ -1330,7 +1349,7 @@ impl<'a> ParserEngine<'a> {
             } else {
                 // Tier 3: General per-character-unit loop for multi-byte (`UTF-16`/`UTF-32`),
                 // EBCDIC, unaligned readers, or delimiters outside stop-table coverage.
-                while !self.reader.is_eof() {
+                while !self.reader.is_at_eof() {
                     // Check local and in-scope delimiters before consuming the next character unit.
                     if self.is_at_any_compiled_delimiter(
                         compiled_sep.as_deref(),
@@ -1340,7 +1359,7 @@ impl<'a> ParserEngine<'a> {
                     }
                     // Flush remaining whole bytes and exit if fewer bits than `unit_bits` remain.
                     // Any trailing sub-byte bits (< 8) are left unread on the stream.
-                    if self.reader.available_bits() < layout.unit_bits {
+                    if !self.reader.has_bits(layout.unit_bits) {
                         let tail_bytes = self.reader.available_bits() / 8;
                         for _ in 0..tail_bytes {
                             let b = self.reader.read_bits(8)? as u8;

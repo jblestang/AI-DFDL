@@ -447,7 +447,7 @@ impl<'a> ParserEngine<'a> {
         // Ensure at least `bits` remain in the bitstream before reading characters or bytes.
         // Note: for variable-width UTF-8/UTF-16 character counts, `bits` is a lower-bound byte/word
         // count (`target_chars * 8` or `target_chars * 16`), so this check is still sound.
-        if self.reader.available_bits() < bits {
+        if !self.reader.has_bits(bits) {
             return Err(self.reader.insufficient_bits_err(bits));
         }
         // Decode raw bitstream into a Rust `String` via either the sub-byte or byte-aligned path.
@@ -878,7 +878,7 @@ impl<'a> ParserEngine<'a> {
             }
             dfdl_sir::types::BinaryNumberRep::Binary => {
                 // Verify enough bits exist before consuming from the reader.
-                if self.reader.available_bits() < bits {
+                if !self.reader.has_bits(bits) {
                     return Err(self.reader.insufficient_bits_err(bits));
                 }
                 // Strip any XML namespace prefix (e.g., `"xs:int"` -> `"int"`) and treat standard

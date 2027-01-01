@@ -220,7 +220,7 @@ impl<'a> ParserEngine<'a> {
                     consume_bytes(self.reader, bs_bytes.len())?;
                     loop {
                         // EOF inside an open escape block is always a parse error per DFDL §13.2.1.
-                        if self.reader.is_eof() {
+                        if self.reader.is_at_eof() {
                             return Err(DFDLError::parse(dfdl_core::ParseKind::EscapeSchemeError,
                                 "Parse Error: Unclosed escape block: end of data reached before escapeBlockEnd",
                             ));
@@ -267,7 +267,7 @@ impl<'a> ParserEngine<'a> {
                                                 consume_bytes(self.reader, pad_bytes.len())?;
                                             }
                                         }
-                                        let closes = self.reader.is_eof()
+                                        let closes = self.reader.is_at_eof()
                                             || self.is_at_any_active_delimiter(sep_str, term_str);
                                         let _ = self.reader.rollback(cp_close);
                                         // Non-pad body bytes follow `be_bytes`: treat `be_bytes` as literal body content.
@@ -310,7 +310,7 @@ impl<'a> ParserEngine<'a> {
                                                     consume_bytes(self.reader, pad_bytes.len())?;
                                                 }
                                             }
-                                            self.reader.is_eof()
+                                            self.reader.is_at_eof()
                                                 || self
                                                     .is_at_any_active_delimiter(sep_str, term_str)
                                         } else {
@@ -365,7 +365,7 @@ impl<'a> ParserEngine<'a> {
                                 }
                             }
                             // Only optional padding may appear between `escapeBlockEnd` and the delimiter/EOF.
-                            if !self.reader.is_eof()
+                            if !self.reader.is_at_eof()
                                 && !self.is_at_any_active_delimiter(sep_str, term_str)
                             {
                                 return Err(DFDLError::parse_static(dfdl_core::ParseKind::DelimiterMismatch,
@@ -378,7 +378,7 @@ impl<'a> ParserEngine<'a> {
 
                         // Require at least one full character code unit (`unit_bits`) before `escapeBlockEnd`.
                         // Trailing partial bits mean `escapeBlockEnd` can never be matched.
-                        if self.reader.available_bits() < unit_bits {
+                        if !self.reader.has_bits(unit_bits) {
                             return Err(DFDLError::parse(dfdl_core::ParseKind::EscapeSchemeError,
                                 "Parse Error: Unclosed escape block: end of data reached before escapeBlockEnd",
                             ));
@@ -394,12 +394,12 @@ impl<'a> ParserEngine<'a> {
                 } else {
                     // Input did not start with `escapeBlockStart`: scan normally until an active delimiter or EOF.
                     // `already_trimmed` stays `false` so the caller trims unblocked payload padding.
-                    while !self.reader.is_eof() {
+                    while !self.reader.is_at_eof() {
                         if self.is_at_any_active_delimiter(sep_str, term_str) {
                             break;
                         }
                         // Flush any partial trailing bytes smaller than `unit_bits` at EOF.
-                        if self.reader.available_bits() < unit_bits {
+                        if !self.reader.has_bits(unit_bits) {
                             let tail_bytes = self.reader.available_bits() / 8;
                             for _ in 0..tail_bytes {
                                 let b = self.reader.read_bits(8)? as u8;
@@ -447,7 +447,7 @@ impl<'a> ParserEngine<'a> {
                     }
                 }
 
-                while !self.reader.is_eof() {
+                while !self.reader.is_at_eof() {
                     // Fast path: copy contiguous non-stop bytes (up to 4096 at a time) without per-byte branching.
                     // Bound chunk size to 4096 bytes so peek slices stay bounded on large streams.
                     if let Some(ref tbl) = ec_stop_table {
@@ -586,7 +586,7 @@ impl<'a> ParserEngine<'a> {
                         // Under `all` policy, `ec` escapes the single following character unit:
                         // for UTF-8, consume a full variable-length scalar (`read_utf8_char_bytes`)
                         // rather than a single byte so multi-byte characters are not split.
-                        if self.reader.available_bits() >= unit_bits {
+                        if self.reader.has_bits(unit_bits) {
                             self.read_one_delimited_char_unit(
                                 is_utf8,
                                 utf16_var,
@@ -607,7 +607,7 @@ impl<'a> ParserEngine<'a> {
                     }
                     // Flush trailing partial bytes `< unit_bits` at EOF so the decoder can apply
                     // `encodingErrorPolicy` to truncated multi-byte sequences.
-                    if self.reader.available_bits() < unit_bits {
+                    if !self.reader.has_bits(unit_bits) {
                         let tail_bytes = self.reader.available_bits() / 8;
                         for _ in 0..tail_bytes {
                             let b = self.reader.read_bits(8)? as u8;

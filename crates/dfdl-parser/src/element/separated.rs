@@ -110,7 +110,7 @@ impl<'a> ParserEngine<'a> {
                         // `total_element_count == 0`).
                         // Each suppressed leading empty slot consumes one occurrence slot
                         // against maxOccurs so e.g. ',,,a' cannot bypass maxOccurs="1".
-                        while !self.reader.is_eof()
+                        while !self.reader.is_at_eof()
                             && state.slots_processed.saturating_add(1) < state.max_occurs
                         {
                             if let Some(sep_len) = self.peek_delimiter_match_length(sep) {
@@ -291,7 +291,7 @@ impl<'a> ParserEngine<'a> {
             && state.count >= state.min_occurs
             && state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
             && (attempt.sep_consumed || state.sep_ctx.sep_pos == SeparatorPosition::Postfix)
-            && (self.reader.is_eof()
+            && (self.reader.is_at_eof()
                 || match state.sep_ctx.sep_opt {
                     Some(sep) => self.peek_only_separators_to_group_end(sep)?,
                     None => false,
@@ -326,7 +326,7 @@ impl<'a> ParserEngine<'a> {
             state.slots_processed = state.slots_processed.saturating_add(1);
             state.sep_ctx.total_element_count = state.sep_ctx.total_element_count.saturating_add(1);
             return Ok(!(elem_max_occurs == Some(1)
-                || self.reader.is_eof()
+                || self.reader.is_at_eof()
                 || (new_reader_cp == cp.reader_cp && !has_next_sep)));
         }
         // Re-borrow the appended child to detect an empty optional complex element with no children
@@ -354,7 +354,7 @@ impl<'a> ParserEngine<'a> {
             state.slots_processed = state.slots_processed.saturating_add(1);
             state.sep_ctx.total_element_count = state.sep_ctx.total_element_count.saturating_add(1);
             return Ok(!(elem_max_occurs == Some(1)
-                || self.reader.is_eof()
+                || self.reader.is_at_eof()
                 || (new_reader_cp == cp.reader_cp && !has_next_sep)));
         }
         // Enforce tunable `maxOccursBounds` and runtime `max_array_occurrences` before committing
@@ -404,7 +404,8 @@ impl<'a> ParserEngine<'a> {
                         || state.occ.occurs_count_kind == OccursCountKind::Parsed
                         || state.occ.occurs_count_kind == OccursCountKind::Implicit)
                     && state.count >= state.min_occurs
-                    && (self.reader.is_eof() || (new_reader_cp == cp.reader_cp && !has_next_sep)))),
+                    && (self.reader.is_at_eof()
+                        || (new_reader_cp == cp.reader_cp && !has_next_sep)))),
         )
     }
     /// Dispatches a failed `try_parse_separated_attempt` through fatal/discriminated checks and
@@ -525,7 +526,7 @@ impl<'a> ParserEngine<'a> {
             return Ok(None);
         }
         // A slot is "trailing" if no non-separator content remains before EOF or the enclosing terminator.
-        let is_trailing = self.reader.is_eof()
+        let is_trailing = self.reader.is_at_eof()
             || match state.sep_ctx.sep_opt {
                 Some(sep) => self.peek_only_separators_to_group_end(sep)?,
                 None => false,
@@ -656,7 +657,7 @@ impl<'a> ParserEngine<'a> {
         }
         // End of input after at least one processed slot or consumed separator: finish cleanly
         // while keeping the already-consumed separator position.
-        if (attempt.sep_consumed || state.slots_processed > 0) && self.reader.is_eof() {
+        if (attempt.sep_consumed || state.slots_processed > 0) && self.reader.is_at_eof() {
             self.rollback_checkpoint(builder, cp, RollbackMode::KeepReaderPos)?;
             state.slots_processed = state.slots_processed.saturating_add(1);
             return Ok(Some(false));
@@ -725,7 +726,7 @@ impl<'a> ParserEngine<'a> {
             return Ok(None);
         }
         // Check if nothing other than separators remains between here and the enclosing group end.
-        let is_trailing = self.reader.is_eof()
+        let is_trailing = self.reader.is_at_eof()
             || match state.sep_ctx.sep_opt {
                 Some(sep) => self.peek_only_separators_to_group_end(sep)?,
                 None => false,
@@ -807,7 +808,7 @@ impl<'a> ParserEngine<'a> {
                     cp,
                     RollbackMode::ToReaderPosResetBitOrder(attempt.pre_elem_cp),
                 )?;
-                let at_slot_end = self.reader.is_eof()
+                let at_slot_end = self.reader.is_at_eof()
                     || self.peek_any_in_scope_delimiter()
                     || self.peek_literal_delimiter(sep);
                 if !at_slot_end {
@@ -898,7 +899,8 @@ impl<'a> ParserEngine<'a> {
         // ends the loop so `finalize_separated_element` can report "Stop value not found";
         // if a separator was already consumed or no enclosing delimiter sits ahead, surface `e`.
         if state.occ.is_stop_value {
-            if !attempt.sep_consumed && (self.reader.is_eof() || self.peek_any_in_scope_delimiter())
+            if !attempt.sep_consumed
+                && (self.reader.is_at_eof() || self.peek_any_in_scope_delimiter())
             {
                 return Ok(false);
             }

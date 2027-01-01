@@ -275,7 +275,7 @@ impl<'a> ParserEngine<'a> {
                                         let mut got = 0usize;
                                         // Read up to 2 bytes for the leading 16-bit UTF-16 code unit.
                                         for slot in &mut pair {
-                                            if self.reader.available_bits() < 8 {
+                                            if !self.reader.has_bits(8) {
                                                 // A trailing lone byte is tolerated as a replacement
                                                 // character under `encodingErrorPolicy="replace"`,
                                                 // but fails under `encodingErrorPolicy="error"`.

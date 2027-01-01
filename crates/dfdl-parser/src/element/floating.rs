@@ -158,7 +158,7 @@ impl<'a> ParserEngine<'a> {
         if sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict {
             if let Some(sep) = sep_opt {
                 if !sep.is_empty()
-                    && !self.reader.is_eof()
+                    && !self.reader.is_at_eof()
                     && !self.peek_any_in_scope_terminator()
                     && self.peek_literal_delimiter(sep)
                 {
@@ -215,7 +215,7 @@ impl<'a> ParserEngine<'a> {
                 .semantic_term(member.member_id)
                 .is_none_or(|m_term| counts.get(idx).copied().unwrap_or(0) >= m_term.min_occurs())
         });
-        if !self.reader.is_eof()
+        if !self.reader.is_at_eof()
             && !self.peek_any_in_scope_terminator()
             && (!self.frame_flags.has_following_enclosing_sibling || !all_floating_min_satisfied)
         {
@@ -343,7 +343,7 @@ impl<'a> ParserEngine<'a> {
             initiated_content,
         } = ctx;
         loop {
-            let at_eof = self.reader.is_eof();
+            let at_eof = self.reader.is_at_eof();
             let mut matched_any = false;
             for &idx in floating_indices {
                 let Some(member) = seq.members.get(idx) else {

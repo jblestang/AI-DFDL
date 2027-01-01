@@ -258,7 +258,7 @@ impl<'a> ParserEngine<'a> {
             for _ in 0..MAX_PEEK {
                 // Stop cleanly if fewer than `cb` bits remain before EOF (partial trailing bits
                 // do not form a complete sub-byte character).
-                if self.reader.available_bits() < cb {
+                if !self.reader.has_bits(cb) {
                     break;
                 }
                 match self.reader.read_bits(cb) {
@@ -284,7 +284,7 @@ impl<'a> ParserEngine<'a> {
                 }
             }
             // Capture EOF status before rolling back so we can detect truncated lookahead windows (`AUD-M05`).
-            let at_eof = self.reader.available_bits() < cb;
+            let at_eof = !self.reader.has_bits(cb);
             // Restore reader position and original bit order before running the regex VM.
             let _ = self.reader.rollback(reader_cp);
             if switched_bo {
@@ -451,7 +451,7 @@ impl<'a> ParserEngine<'a> {
         let mut hit_eof = false;
         for _ in 0..probe_len {
             // Stop once the reader hits bit/byte EOF so `hit_eof` accurately reflects end of input.
-            if self.reader.is_eof() {
+            if self.reader.is_at_eof() {
                 hit_eof = true;
                 break;
             }
@@ -525,7 +525,7 @@ impl<'a> ParserEngine<'a> {
                 self.ensure_bit_order(bo)?;
             }
             // Fewer than `cb` bits left means no complete character exists (EOF for `.`).
-            if self.reader.available_bits() < cb {
+            if !self.reader.has_bits(cb) {
                 // Restore caller's bit order before returning `Ok(None)`.
                 if switched_bo {
                     self.reader.set_bit_order(prev_bo);
@@ -555,7 +555,7 @@ impl<'a> ParserEngine<'a> {
             )));
         }
         // No bytes remain in the stream.
-        if self.reader.is_eof() {
+        if self.reader.is_at_eof() {
             return Ok(None);
         }
         // Zero-alloc byte-aligned slice fast path delegated to `EncodingKind::peek_one_char_with_utf16_width`.
@@ -590,13 +590,13 @@ impl<'a> ParserEngine<'a> {
         match encoding {
             dfdl_core::encoding::EncodingKind::Utf8 => {
                 // Read UTF-8 lead byte and derive expected sequence length (`1..=4` bytes).
-                if self.reader.available_bits() >= 8 {
+                if self.reader.has_bits(8) {
                     let lead = self.reader.read_bits(8)? as u8;
                     push_stack(&mut stack, &mut buf_len, lead);
                     let expected_len = dfdl_core::encoding::utf8_sequence_len(lead);
                     // Consume only valid continuation bytes obeying RFC 3629 maximal-subpart bounds.
                     for cont_idx in 0..expected_len.saturating_sub(1) {
-                        if self.reader.available_bits() < 8 {
+                        if !self.reader.has_bits(8) {
                             break;
                         }
                         let cont = self.reader.read_bits(8)? as u8;
@@ -626,7 +626,7 @@ impl<'a> ParserEngine<'a> {
                 // (`0xD800..=0xDBFF`), also read the low-surrogate pair when at least 16 more bits
                 // remain. Under `utf16Width="fixed"`, each 16-bit code unit is decoded independently
                 // without pairing surrogates (`AUD-M08`).
-                if is_utf16_variable_width && buf_len == 2 && self.reader.available_bits() >= 16 {
+                if is_utf16_variable_width && buf_len == 2 && self.reader.has_bits(16) {
                     let is_be = *encoding == dfdl_core::encoding::EncodingKind::Utf16Be;
                     let u = if is_be {
                         u16::from_be_bytes([stack[0], stack[1]])
@@ -666,7 +666,7 @@ impl<'a> ParserEngine<'a> {
             }
             _ => {
                 // Fixed 8-bit single-byte encodings (ASCII, ISO-8859-1, EBCDIC variants, etc.).
-                if self.reader.available_bits() >= 8 {
+                if self.reader.has_bits(8) {
                     let b = self.reader.read_bits(8)? as u8;
                     push_stack(&mut stack, &mut buf_len, b);
                 }

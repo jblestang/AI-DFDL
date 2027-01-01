@@ -700,7 +700,7 @@ impl<'a> ParserEngine<'a> {
             }
             // Extract `Option<usize>` budget without altering `inner_seq_res` (`Ok(Some(n))` or `Ok(None)`).
             let mut remaining_seps = inner_seq_res.as_ref().ok().copied().flatten();
-            while !self.reader.is_eof() {
+            while !self.reader.is_at_eof() {
                 // Stop once the static/dynamic empty-slot budget reaches 0 so outer delimiters remain unconsumed.
                 if remaining_seps == Some(0) {
                     break;
@@ -1289,7 +1289,7 @@ impl<'a> ParserEngine<'a> {
             && member_consumed_zero
             && builder.sink_checkpoint() == pre_cp.builder_cp
             && sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
-            && (self.reader.is_eof()
+            && (self.reader.is_at_eof()
                 || match sep_ctx.sep_opt {
                     Some(s) => self.peek_only_separators_to_group_end(s)?,
                     None => false,
@@ -1334,7 +1334,7 @@ impl<'a> ParserEngine<'a> {
                         sep_ctx.sep_policy,
                         SeparatorSuppressionPolicy::TrailingEmpty
                             | SeparatorSuppressionPolicy::TrailingEmptyStrict
-                    ) && !(self.reader.is_eof()
+                    ) && !(self.reader.is_at_eof()
                         || self.peek_only_separators_to_group_end(sep)?));
                 // Enter postfix matching only for non-empty-only separators when mandatory or optionally present.
                 if sep_ctx.sep_pos == SeparatorPosition::Postfix

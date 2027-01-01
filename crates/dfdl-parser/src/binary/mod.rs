@@ -1232,7 +1232,7 @@ impl<'a> ParserEngine<'a> {
                 _ => l.saturating_mul(8),
             };
             // Reject truncated inputs before advancing the `BitReader`.
-            if self.reader.available_bits() < needed_bits {
+            if !self.reader.has_bits(needed_bits) {
                 return Err(self.reader.insufficient_bits_err(needed_bits));
             }
             if eff_units == LengthUnits::Bits && !needed_bits.is_multiple_of(8) {
@@ -1275,7 +1275,7 @@ impl<'a> ParserEngine<'a> {
             };
             // Verify all 32 or 64 bits remain in the bitstream.
             let needed_bits = len_bytes.saturating_mul(8);
-            if self.reader.available_bits() < needed_bits {
+            if !self.reader.has_bits(needed_bits) {
                 return Err(self.reader.insufficient_bits_err(needed_bits));
             }
             // Consume the fixed 4-byte or 8-byte epoch timestamp payload.

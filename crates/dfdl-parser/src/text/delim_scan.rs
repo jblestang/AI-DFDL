@@ -658,7 +658,7 @@ impl<'a> ParserEngine<'a> {
                 )
             }
         };
-        if self.reader.is_eof() {
+        if self.reader.is_at_eof() {
             return Err(eof_err());
         }
         // Consume and push the mandatory leading byte first.
@@ -669,7 +669,7 @@ impl<'a> ParserEngine<'a> {
         // Read up to `extra` continuation bytes while enforcing UTF-8 maximal-subpart bounds.
         for pos in 0..extra {
             // Truncated sequence at EOF: return what was read so far as one subpart.
-            if self.reader.available_bits() < 8 {
+            if !self.reader.has_bits(8) {
                 break;
             }
             let cp = self.reader.checkpoint();

@@ -215,7 +215,7 @@ pub fn exec_fixed_binary_parse<B: ByteSource + ?Sized, S: FixedBinaryParseSink>(
         || !opts
             .align_bit_pos
             .is_multiple_of(fb.required_alignment_bits)
-        || reader.available_bits() < fb.total_bits
+        || !reader.has_bits(fb.total_bits)
     {
         return Ok(false);
     }

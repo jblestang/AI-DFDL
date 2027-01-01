@@ -35,6 +35,7 @@ pub mod bitstream;
 pub mod byte_order;
 pub mod sink;
 pub mod source;
+pub mod stream;
 pub mod traits;
 
 // Primary public API re-exports for convenient access from `dfdl_core::io`.
@@ -42,4 +43,8 @@ pub use bitstream::{BitReader, BitWriter};
 pub use byte_order::{order_integer_bytes, order_integer_bytes_unparse};
 pub use sink::{FixedSliceByteSink, VecByteSink};
 pub use source::{BoundedSource, SliceByteSource};
+pub use stream::{
+    push_all, BytePuller, BytePusher, DisconnectReason, PullResult, PushResult, SlicePuller,
+    StreamingByteSource, StreamingConfig,
+};
 pub use traits::{BitCursor, BitOrder, ByteOrder, ByteSink, ByteSource, Checkpoint};

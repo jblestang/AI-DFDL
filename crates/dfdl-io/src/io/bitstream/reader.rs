@@ -228,7 +228,19 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
         if space_bytes == 0 {
             return Ok(());
         }
-        let source_rem = self.source.remaining_bytes();
+        let source_rem = if self.source.remaining_bytes() == 0 && self.source.is_streaming() {
+            let can_pull = match self.bit_limit {
+                Some(limit) => self.source.position().0 < limit,
+                None => true,
+            };
+            if can_pull {
+                self.source.ensure_available(1)
+            } else {
+                0
+            }
+        } else {
+            self.source.remaining_bytes()
+        };
         // Round any remaining bit-limit budget up to whole bytes so the final partial byte is loaded.
         let limit_bytes = if let Some(limit) = self.bit_limit {
             limit.saturating_sub(self.source.position().0).div_ceil(8)
@@ -465,9 +477,16 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
     ///
     /// # Returns
     ///
-    /// A populated `DFDLError` describing the requested vs. available bit counts.
+    /// A populated `DFDLError` describing the requested vs. available bit counts, or
+    /// `LimitKind::OutOfMemory` if the underlying streaming source exceeded its buffer cap.
     #[cold]
     pub fn insufficient_bits_err(&self, needed: usize) -> DFDLError {
+        if self.source.is_limit_exceeded() {
+            return DFDLError::limit_static(
+                dfdl_types::LimitKind::OutOfMemory,
+                "Implementation Limit: Streaming byte source buffer limit exceeded",
+            );
+        }
         let available = self.available_bits();
         let msg = alloc::format!(
             "Parse Error: Insufficient bits in data. Needed {} bit(s) but found only {} available (Insufficient binary data for primitive scalar)",
@@ -475,6 +494,115 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
             available
         );
         DFDLError::parse(dfdl_types::ParseKind::InsufficientData, &msg).with_shortage_bits(needed)
+    }
+
+    /// Returns `true` if the backing source is an open pull stream.
+    #[inline]
+    #[must_use]
+    pub fn is_streaming(&self) -> bool {
+        self.source.is_streaming()
+    }
+
+    /// Returns `true` if the backing streaming source hit its buffer cap or OOM limit.
+    #[inline]
+    #[must_use]
+    pub fn is_limit_exceeded(&self) -> bool {
+        self.source.is_limit_exceeded()
+    }
+
+    /// Returns a shared reference to the underlying `ByteSource`.
+    #[inline]
+    #[must_use]
+    pub fn source(&self) -> &S {
+        &self.source
+    }
+
+    /// Returns a mutable reference to the underlying `ByteSource`.
+    #[inline]
+    pub fn source_mut(&mut self) -> &mut S {
+        &mut self.source
+    }
+
+    /// Consumes this `BitReader` and returns the underlying `ByteSource`.
+    #[inline]
+    pub fn into_source(self) -> S
+    where
+        S: Sized,
+    {
+        self.source
+    }
+
+    /// Ensures at least `needed_bits` are readable from the current position (Daffodil `isDefinedForLength`).
+    ///
+    /// Checks `bit_limit` first and never pulls past it. For non-streaming sources this is an O(1)
+    /// comparison against `available_bits()`.
+    #[inline]
+    pub fn has_bits(&mut self, needed_bits: usize) -> bool {
+        if needed_bits == 0 {
+            return true;
+        }
+        if let Some(limit) = self.bit_limit {
+            if self.position().0.saturating_add(needed_bits) > limit {
+                return false;
+            }
+        }
+        if self.available_bits() >= needed_bits {
+            return true;
+        }
+        if !self.source.is_streaming() {
+            return false;
+        }
+        // Account for already-buffered whole/partial bits before asking the source for more bytes.
+        let deficit_bits = needed_bits.saturating_sub(self.bits_in_buf);
+        let min_bytes = deficit_bits.div_ceil(8);
+        let _ = self.source.ensure_available(min_bytes);
+        self.available_bits() >= needed_bits
+    }
+
+    /// Returns `true` only when no more bits remain before `bit_limit` or true stream EOF.
+    ///
+    /// On streaming sources with an empty buffer, pulls at least 1 byte to check for EOF.
+    #[inline]
+    pub fn is_at_eof(&mut self) -> bool {
+        !self.has_bits(1)
+    }
+
+    /// Pulls on demand so at least `min_bytes` whole bytes are readable (clamped to `bit_limit`).
+    ///
+    /// Returns the number of whole remaining bytes now available.
+    #[inline]
+    pub fn ensure_bytes(&mut self, min_bytes: usize) -> usize {
+        if min_bytes == 0 || !self.source.is_streaming() {
+            return self.remaining_bytes();
+        }
+        let allowed = if let Some(limit) = self.bit_limit {
+            let rem_bits = limit.saturating_sub(self.position().0);
+            min_bytes.min(rem_bits / 8)
+        } else {
+            min_bytes
+        };
+        let buf_whole = self.bits_in_buf / 8;
+        if allowed > buf_whole {
+            let need_from_src = allowed.saturating_sub(buf_whole);
+            let _ = self.source.ensure_available(need_from_src);
+        }
+        self.remaining_bytes()
+    }
+
+    /// Rewinds any whole prefetched bytes into `source`, keeping sub-byte remainder bits intact.
+    ///
+    /// Exposes the existing internal helper so streaming sessions can safely rebase the source
+    /// between messages without dropping prefetched bytes belonging to the next frame.
+    #[inline]
+    pub fn rewind_whole_bytes(&mut self) -> DFDLResult<()> {
+        self.rewind_unread_whole_bytes()
+    }
+
+    /// Releases buffered bytes strictly before the current logical position on streaming sources.
+    #[inline]
+    pub fn discard_before_current(&mut self) {
+        let pos = self.position();
+        self.source.discard_before(pos);
     }
 
     /// Reads `num_bits` (`0..=64`) from the stream and returns them right-aligned in a `u64`.
@@ -623,6 +751,11 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
             }
         }
 
+        // Pull on demand if this is a streaming source before failing on insufficient bits.
+        if !self.has_bits(num_bits) {
+            return Err(self.insufficient_bits_err(num_bits));
+        }
+
         // Refill up to 64 bits and retry the fast buffered pop.
         self.refill_bits()?;
         if num_bits <= self.bits_in_buf {
@@ -684,12 +817,19 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
             return Ok(());
         }
 
-        // Pre-validate availability so insufficient-data skips fail fast without side effects.
-        if bits > self.available_bits() {
+        // Pre-validate availability (pulling on demand for streams) so insufficient-data skips fail fast.
+        if !self.has_bits(bits) {
+            if self.source.is_limit_exceeded() {
+                return Err(DFDLError::limit_static(
+                    dfdl_types::LimitKind::OutOfMemory,
+                    "Implementation Limit: Streaming byte source buffer limit exceeded",
+                ));
+            }
             return Err(DFDLError::parse_static(
                 dfdl_types::ParseKind::InsufficientData,
                 "Insufficient binary data to skip bits",
-            ));
+            )
+            .with_shortage_bits(bits));
         }
 
         let cp = self.checkpoint();
@@ -759,7 +899,8 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
                 return Err(DFDLError::parse_static(
                     dfdl_types::ParseKind::InsufficientData,
                     "Insufficient binary data for byte block",
-                ));
+                )
+                .with_shortage_bits(total_bits));
             }
         }
 
@@ -768,12 +909,19 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
             // Byte-aligned bulk read directly from the underlying `ByteSource`.
             self.source.read_bytes(buf)
         } else {
-            // Unaligned read: verify total bits before checkpointing per-byte extraction.
-            if total_bits > self.available_bits() {
+            // Unaligned read: verify total bits (pulling on demand) before checkpointing extraction.
+            if !self.has_bits(total_bits) {
+                if self.source.is_limit_exceeded() {
+                    return Err(DFDLError::limit_static(
+                        dfdl_types::LimitKind::OutOfMemory,
+                        "Implementation Limit: Streaming byte source buffer limit exceeded",
+                    ));
+                }
                 return Err(DFDLError::parse_static(
                     dfdl_types::ParseKind::InsufficientData,
                     "Insufficient binary data for byte block",
-                ));
+                )
+                .with_shortage_bits(total_bits));
             }
             let cp = self.checkpoint();
             for b in buf.iter_mut() {
@@ -1009,9 +1157,9 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
                 "Look-ahead distance exceeds 128 bits limit",
             ));
         }
-        // Check `offset + num_bits` without overflow before touching the stream.
+        // Check `offset + num_bits` without overflow (pulling on demand for streaming sources).
         let needed = offset.checked_add(num_bits);
-        if needed.is_none_or(|n| self.available_bits() < n) {
+        if needed.is_none_or(|n| !self.has_bits(n)) {
             return Err(self.insufficient_bits_err(needed.unwrap_or(usize::MAX)));
         }
         if num_bits == 0 {

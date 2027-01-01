@@ -85,6 +85,9 @@ pub(crate) mod groups;
 // Bit-length measurement helpers for `dfdl:contentLength` and `dfdl:valueLength`.
 pub(crate) mod measure;
 pub use measure::{MeasurementRequest, UnparserContentMeasurer, UNPARSER_CONTENT_MEASURER};
+// Symmetric TX streaming adapter over `BytePusher`.
+pub mod stream;
+pub use stream::{MessageSink, SendOutcome};
 // Suspension records, variable/OVC rollback checkpoints, and `UndoMap`.
 pub(crate) mod suspensions;
 // Unit tests covering unparser semantics, framing, OVC, choices, and layers.

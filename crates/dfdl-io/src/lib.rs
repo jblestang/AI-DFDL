@@ -17,7 +17,8 @@ pub mod io;
 
 pub use dfdl_types::{BinaryNumberCheckPolicy, BitOffset, ByteOffset};
 pub use io::{
-    order_integer_bytes, order_integer_bytes_unparse, BitCursor, BitOrder, BitReader, BitWriter,
-    BoundedSource, ByteOrder, ByteSink, ByteSource, Checkpoint, FixedSliceByteSink,
-    SliceByteSource, VecByteSink,
+    order_integer_bytes, order_integer_bytes_unparse, push_all, BitCursor, BitOrder, BitReader,
+    BitWriter, BoundedSource, ByteOrder, BytePuller, BytePusher, ByteSink, ByteSource, Checkpoint,
+    DisconnectReason, FixedSliceByteSink, PullResult, PushResult, SliceByteSource, SlicePuller,
+    StreamingByteSource, StreamingConfig, VecByteSink,
 };

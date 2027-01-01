@@ -360,7 +360,7 @@ impl<'a> ParserEngine<'a> {
         if let Some(imp_len) = imp_byte_len {
             // Implicit facet length: verify sufficient bits before reading `imp_len` bytes.
             let need_bits = imp_len.saturating_mul(8);
-            if self.reader.available_bits() < need_bits {
+            if !self.reader.has_bits(need_bits) {
                 return Err(self.reader.insufficient_bits_err(need_bits));
             }
             // Read each octet sequentially into the byte vector.
@@ -371,7 +371,7 @@ impl<'a> ParserEngine<'a> {
         } else if eff_units == LengthUnits::Bits {
             if let Some(mut bits_left) = dynamic_len {
                 // Bit-measured hexBinary: verify total bit count before reading.
-                if self.reader.available_bits() < bits_left {
+                if !self.reader.has_bits(bits_left) {
                     return Err(self.reader.insufficient_bits_err(bits_left));
                 }
                 // Consume up to 8 bits per iteration until `bits_left` reaches zero.
@@ -393,7 +393,7 @@ impl<'a> ParserEngine<'a> {
                 }
             } else if term.framing.length_kind == LengthKind::EndOfParent {
                 // Read remaining bits in `endOfParent` scope up to 8 bits at a time until EOF.
-                while !self.reader.is_eof() {
+                while !self.reader.is_at_eof() {
                     let avail = self.reader.available_bits();
                     // Stop cleanly if bit cursor reached EOF between checks.
                     let chunk = avail.min(8);
@@ -414,7 +414,7 @@ impl<'a> ParserEngine<'a> {
                 }
             } else {
                 // Delimited bit-unit fallback: read whole octets until an in-scope delimiter or EOF.
-                while !self.reader.is_eof() && !self.peek_any_in_scope_delimiter() {
+                while !self.reader.is_at_eof() && !self.peek_any_in_scope_delimiter() {
                     let b = self.read_binary_bits(8)? as u8;
                     try_push(&mut bytes, b)?;
                 }
@@ -423,14 +423,14 @@ impl<'a> ParserEngine<'a> {
             && term.framing.length_units == LengthUnits::Characters
         {
             // DFDL §12.3.8: lengthUnits="characters" is ignored for hexBinary endOfParent.
-            while !self.reader.is_eof() {
+            while !self.reader.is_at_eof() {
                 let b = self.read_binary_bits(8)? as u8;
                 try_push(&mut bytes, b)?;
             }
         } else if let Some(len) = dynamic_len {
             // Byte-measured explicit/prefixed length: verify bits and read `len` octets.
             let need_bits = len.saturating_mul(8);
-            if self.reader.available_bits() < need_bits {
+            if !self.reader.has_bits(need_bits) {
                 return Err(self.reader.insufficient_bits_err(need_bits));
             }
             // Read each byte via 8-bit reads to respect active bit order.
@@ -440,7 +440,7 @@ impl<'a> ParserEngine<'a> {
             }
         } else if term.framing.length_kind == LengthKind::EndOfParent {
             // Byte-measured `endOfParent`: consume octets to parent boundary EOF.
-            while !self.reader.is_eof() {
+            while !self.reader.is_at_eof() {
                 let b = self.read_binary_bits(8)? as u8;
                 try_push(&mut bytes, b)?;
             }
@@ -545,7 +545,7 @@ impl<'a> ParserEngine<'a> {
                 }
             } else {
                 // Without explicit length, consume `char_bits`-wide characters until EOF.
-                while !self.reader.is_eof() {
+                while !self.reader.is_at_eof() {
                     if let Ok(val) = self.read_binary_bits(char_bits) {
                         push_sub_byte(val)?;
                     } else {
@@ -565,7 +565,7 @@ impl<'a> ParserEngine<'a> {
                 let extra = dfdl_core::encoding::utf8_sequence_len(lead).saturating_sub(1);
                 // Consume only valid continuation bytes, rolling back on truncated/invalid sequences.
                 for pos in 0..extra {
-                    if self.reader.available_bits() < 8 {
+                    if !self.reader.has_bits(8) {
                         break;
                     }
                     let cp_cont = self.reader.checkpoint();
@@ -776,14 +776,21 @@ impl<'a> ParserEngine<'a> {
         } else {
             // Wide path (`> 64` bits): assemble big-endian magnitude bytes in `raw_bytes`.
             // Guard against wire-driven multi-GiB preallocation before reading (`AUD-F04`).
-            if bits > self.reader.available_bits() {
+            if !self.reader.has_bits(bits) {
+                if self.reader.is_limit_exceeded() {
+                    return Err(DFDLError::limit_static(
+                        dfdl_core::LimitKind::OutOfMemory,
+                        "Implementation Limit: Streaming byte source buffer limit exceeded",
+                    ));
+                }
                 return Err(DFDLError::parse(dfdl_core::ParseKind::InsufficientData,
                     &alloc::format!(
                         "Parse Error: Insufficient bits for binary numeric scalar (needed {}, available {})",
                         bits,
                         self.reader.available_bits()
                     ),
-                ));
+                )
+                .with_shortage_bits(bits));
             }
             let total_bytes = (bits.saturating_add(7)).checked_div(8).unwrap_or(0);
             let rem8 = bits.checked_rem(8).unwrap_or(0);

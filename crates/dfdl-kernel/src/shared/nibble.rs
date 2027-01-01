@@ -158,7 +158,7 @@ impl NibbleRep {
                     ),
                 ));
             }
-            if reader.available_bits() < length_val {
+            if !reader.has_bits(length_val) {
                 return Err(reader.insufficient_bits_err(length_val));
             }
             let rem8 = length_val % 8;
@@ -173,7 +173,7 @@ impl NibbleRep {
             }
         } else {
             let needed_bits = length_val.saturating_mul(8);
-            if reader.available_bits() < needed_bits {
+            if !reader.has_bits(needed_bits) {
                 return Err(reader.insufficient_bits_err(needed_bits));
             }
             for _ in 0..length_val {

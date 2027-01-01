@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Example Management Protocol Schema (protocolId = 0).
+
+  Intended to be imported into `tcp_multilayer_envelope.dfdl.xsd` via:
+    <xs:import namespace="urn:dfdl:example:management" schemaLocation="tcp_management.dfdl.xsd"/>
+-->
+<xs:schema
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+    xmlns:mgmt="urn:dfdl:example:management"
+    targetNamespace="urn:dfdl:example:management"
+    elementFormDefault="qualified">
+
+  <xs:annotation>
+    <xs:appinfo source="http://www.ogf.org/dfdl/">
+      <dfdl:format
+          representation="binary"
+          byteOrder="bigEndian"
+          bitOrder="mostSignificantBitFirst"
+          binaryNumberRep="binary"
+          binaryFloatRep="ieee"
+          binaryBooleanTrueRep="1"
+          binaryBooleanFalseRep="0"
+          binaryNumberCheckPolicy="lax"
+          lengthUnits="bytes"
+          lengthKind="implicit"
+          alignment="1"
+          alignmentUnits="bytes"
+          leadingSkip="0"
+          trailingSkip="0"
+          initiator=""
+          terminator=""
+          separator=""
+          encoding="ASCII"
+          encodingErrorPolicy="replace"
+          textBidi="no"
+          textPadKind="none"
+          textTrimKind="none"
+          textStringJustification="left"
+          truncateSpecifiedLengthString="no"
+          fillByte="%#r00;"
+          floating="no"
+          ignoreCase="no"
+          outputNewLine="%LF;"
+          initiatedContent="no"
+          sequenceKind="ordered"
+          occursCountKind="implicit"
+          choiceLengthKind="implicit"
+          documentFinalTerminatorCanBeMissing="no"
+          emptyValueDelimiterPolicy="both"
+          escapeSchemeRef=""/>
+    </xs:appinfo>
+  </xs:annotation>
+
+  <!-- Management message payload carried inside TcpFrame when protocolId = 0 -->
+  <xs:complexType name="ManagementMessageType">
+    <xs:annotation>
+      <xs:documentation>
+        Compact binary management message:
+        - command: 0 = Heartbeat, 1 = Config, 2 = Status
+        - nodeId: 16-bit big-endian platform/node identifier
+        - timestampMs: 32-bit big-endian millisecond timestamp
+        - detailLen: byte length of the ASCII detail string
+        - detail: variable-length ASCII status/detail text
+      </xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="command" type="xs:unsignedByte"/>
+      <xs:element name="nodeId" type="xs:unsignedShort"/>
+      <xs:element name="timestampMs" type="xs:unsignedInt"/>
+      <xs:element name="detailLen" type="xs:unsignedByte"/>
+      <xs:element name="detail" type="xs:string"
+                  dfdl:representation="text"
+                  dfdl:encoding="ASCII"
+                  dfdl:lengthKind="explicit"
+                  dfdl:length="{ ../mgmt:detailLen }"/>
+    </xs:sequence>
+  </xs:complexType>
+
+</xs:schema>

@@ -1237,7 +1237,7 @@ impl<'a> ParserEngine<'a> {
             || state.sep_ctx.parent_initiated_content
             || state.min_occurs != 0
             || state.occ.nillable_allows_empty_at_eof
-            || !self.reader.is_eof()
+            || !self.reader.is_at_eof()
         {
             return None;
         }
@@ -1351,7 +1351,10 @@ impl<'a> ParserEngine<'a> {
     /// # Returns
     ///
     /// `true` if the loop should terminate before attempting another slot at EOF; `false` otherwise.
-    pub(super) fn should_skip_slot_at_eof(&self, state: &mut SeparatedLoopState<'_, '_>) -> bool {
+    pub(super) fn should_skip_slot_at_eof(
+        &mut self,
+        state: &mut SeparatedLoopState<'_, '_>,
+    ) -> bool {
         // Under `parent_initiated_content`, only a static non-whitespace initiator is guaranteed to
         // fail at EOF; empty or expression-based initiators still require an actual parse attempt.
         let ic_has_non_empty_const_init = !state.sep_ctx.parent_initiated_content
@@ -1388,7 +1391,7 @@ impl<'a> ParserEngine<'a> {
         // rather than skipping straight to the missing-stop-value error.
         let at_es_stop_eof = state.occ.is_stop_value
             && !state.found_stop_value
-            && self.reader.is_eof()
+            && self.reader.is_at_eof()
             && stop_value_allows_es(
                 state
                     .term
@@ -1400,7 +1403,7 @@ impl<'a> ParserEngine<'a> {
         if skip_at_eof
             && !at_es_stop_eof
             && state.count >= state.min_occurs
-            && self.reader.is_eof()
+            && self.reader.is_at_eof()
             && !slot_requires_sep
         {
             // Account for the trailing suppressed slot under `Never` policy within `max_occurs`.

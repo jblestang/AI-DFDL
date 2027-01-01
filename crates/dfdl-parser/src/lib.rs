@@ -115,6 +115,12 @@ pub(crate) mod groups;
 pub(crate) mod numbers;
 // Shared half-even / decimal rounding helpers used by both parser and unparser.
 pub(crate) use dfdl_kernel::shared::rounding;
+// Pull-streaming message framing (TCP/UDP) and decoupled multi-layer protocol routing.
+pub mod stream;
+pub use stream::{
+    DecodedLayer, DecodedStack, DisconnectReport, LayeredRouter, MessageStream, RouteRule,
+    StreamItem, StreamMode,
+};
 // Text string extraction, padding/trimming, escape schemes, and entity handling.
 pub(crate) mod text;
 // Parser unit test suite covering framing, backtracking, delimiters, and expressions.
@@ -477,7 +483,7 @@ pub struct ParserEngine<'a> {
     pub(crate) dynamic_overrides: DynamicPropOverrides,
 }
 
-/// Enforces DFDL §9.1 / §9.3 full-input consumption (`reader.is_eof()`), formatting a diagnostic
+/// Enforces DFDL §9.1 / §9.3 full-input consumption (`reader.is_at_eof()`), formatting a diagnostic
 /// leftover-data preview when unconsumed bits remain after parsing `root_id`.
 #[inline]
 pub(crate) fn check_eof_leftover<B: ByteSource + ?Sized>(
@@ -485,7 +491,7 @@ pub(crate) fn check_eof_leftover<B: ByteSource + ?Sized>(
     reader: &mut BitReader<B>,
     root_id: NodeId,
 ) -> DFDLResult<()> {
-    if reader.is_eof() {
+    if reader.is_at_eof() {
         return Ok(());
     }
     let pos = reader.position().0;
@@ -1113,6 +1119,38 @@ impl<'a> ParserEngine<'a> {
         self.parse_into_sink(builder)
     }
 
+    /// Parses a single top-level PDU into `sink` without requiring end-of-stream (`check_eof_leftover`).
+    ///
+    /// Leaves any subsequent bytes untouched in the reader so callers can loop across concatenated
+    /// frames on an open TCP or file stream. Still strips hidden groups and normalizes
+    /// `ValidationMode::Full` byte offsets just like [`Self::parse_into_sink`].
+    pub fn parse_one_into_sink(
+        &mut self,
+        sink: &mut dyn ParseInfosetSink,
+    ) -> DFDLResult<Vec<DFDLError>> {
+        sink.sink_reset();
+        sink.push_event(InfosetEvent::StartDocument)?;
+
+        let root_id = self.core.schema.root_element_id();
+        self.parse_term_into_sink(root_id, sink)?;
+
+        sink.push_event(InfosetEvent::EndDocument)?;
+        if self.core.schema.capabilities().has_hidden_groups() {
+            sink.try_strip_hidden_in_place()?;
+        }
+
+        self.finalize_validation_offsets();
+        Ok(core::mem::take(&mut self.core.diagnostics.errors))
+    }
+
+    /// Parses a single top-level PDU into an owned [`InfosetDocument`] without requiring EOF.
+    pub fn parse_one_document(&mut self) -> DFDLResult<(InfosetDocument, Vec<DFDLError>)> {
+        let mut builder = InfosetBuilder::with_limits(self.core.limits);
+        let errs = self.parse_one_into_sink(&mut builder)?;
+        let doc = builder.take_document()?;
+        Ok((doc, errs))
+    }
+
     /// Validates an input stream without constructing an `InfosetDocument` when possible.
     ///
     /// Routes expression-free schemas straight through [`dfdl_core::infoset::NullInfosetSink`]
@@ -1125,12 +1163,8 @@ impl<'a> ParserEngine<'a> {
         self.parse_document_with_diagnostics().map(|(_, errs)| errs)
     }
 
-    /// Completes top-level document parsing by enforcing full-input consumption (`!is_eof`)
-    /// and finalizing `ValidationMode::Full` error byte offsets.
-    pub(crate) fn finish_document_parse(&mut self, root_id: NodeId) -> DFDLResult<Vec<DFDLError>> {
-        // DFDL §9.1 / §9.3: top-level parsing must consume the entire input stream.
-        check_eof_leftover(self.core.schema, self.reader, root_id)?;
-
+    /// Rewrites `ValidationMode::Full` byte offsets to the current end-of-parse byte cursor.
+    fn finalize_validation_offsets(&mut self) {
         // In Full validation mode, Daffodil reports validation errors relative to document completion byte.
         if self.core.validation_mode == ValidationMode::Full
             && !self.core.diagnostics.errors.is_empty()
@@ -1150,6 +1184,14 @@ impl<'a> ParserEngine<'a> {
                 }
             }
         }
+    }
+
+    /// Completes top-level document parsing by enforcing full-input consumption (`!is_eof`)
+    /// and finalizing `ValidationMode::Full` error byte offsets.
+    pub(crate) fn finish_document_parse(&mut self, root_id: NodeId) -> DFDLResult<Vec<DFDLError>> {
+        // DFDL §9.1 / §9.3: top-level parsing must consume the entire input stream.
+        check_eof_leftover(self.core.schema, self.reader, root_id)?;
+        self.finalize_validation_offsets();
         Ok(core::mem::take(&mut self.core.diagnostics.errors))
     }
 

@@ -239,10 +239,12 @@ impl Layer for IPv4ChecksumLayer {
     ) -> DFDLResult<LayerParseInput> {
         // Fail with a DFDL parse error if fewer than 20 bytes remain for the base header.
         if raw_bytes.len() < 20 {
+            let shortage_bits = 20usize.saturating_sub(raw_bytes.len()).saturating_mul(8);
             return Err(DFDLError::parse(
-                dfdl_core::ParseKind::LayerError,
+                dfdl_core::ParseKind::InsufficientData,
                 "Parse Error: Insufficient data for IPv4 layer (expected 20 bytes)",
-            ));
+            )
+            .with_shortage_bits(shortage_bits));
         }
 
         // Compute the RFC 791 checksum over the 20-byte header and publish it to the variable map.

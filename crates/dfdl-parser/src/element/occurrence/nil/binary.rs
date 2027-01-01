@@ -241,7 +241,7 @@ impl<'a> ParserEngine<'a> {
                         } else {
                             // Without an own terminator, `%ES;` is valid at EOF or right before
                             // any non-empty in-scope enclosing delimiter.
-                            if self.reader.is_eof() {
+                            if self.reader.is_at_eof() {
                                 nil_matched = true;
                                 break;
                             }
@@ -303,7 +303,7 @@ impl<'a> ParserEngine<'a> {
                                     self.peek_literal_delimiter(term_eval)
                                         || self.can_omit_document_final_terminator_sir(term)
                                 } else {
-                                    self.reader.is_eof() || self.peek_any_in_scope_delimiter()
+                                    self.reader.is_at_eof() || self.peek_any_in_scope_delimiter()
                                 };
                             // Require exact consumption of `bounded_bits_opt` so partial prefix
                             // matches inside fixed-length binary fields are rejected.
