@@ -33,7 +33,7 @@
         <xs:element name="magic" type="xs:unsignedShort">
           <xs:annotation>
             <xs:appinfo source="http://www.ogf.org/dfdl/">
-              <dfdl:assert>{ . eq 57089 }</dfdl:assert>
+              <dfdl:assert message="Invalid TcpFrame magic header (expected 0xDF01)">{ . eq 57089 }</dfdl:assert>
             </xs:appinfo>
           </xs:annotation>
         </xs:element>

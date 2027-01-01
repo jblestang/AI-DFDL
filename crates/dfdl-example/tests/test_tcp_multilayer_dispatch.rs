@@ -14,10 +14,11 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-use dfdl_core::error::DFDLErrorKind;
+use dfdl_core::error::ErrorClass;
 use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
 use dfdl_core::infoset::{DfdlValue, ElementState};
 use dfdl_core::io::{BytePuller, DisconnectReason, PullResult, SlicePuller};
+use dfdl_core::ParseKind;
 use dfdl_parser::{MessageStream, StreamItem};
 use dfdl_schema::SchemaCompiler;
 
@@ -232,7 +233,12 @@ fn test_unknown_protocol_id_fails_choice_dispatch() {
     let bad = build_frame(9, 1, &build_mgmt_payload(0, 1, 0, "BAD"));
     let mut stream = MessageStream::new_datagram(&schema, SlicePuller::new(&bad));
     let err = stream.next_document().unwrap_err();
-    assert_eq!(err.kind, DFDLErrorKind::Parse);
+    assert_eq!(err.class(), ErrorClass::Parse(ParseKind::ChoiceExhausted));
+    let msg = err.message.as_str();
+    assert!(
+        msg.contains("Choice dispatch key (9) failed to match any of the branch keys"),
+        "unexpected choice dispatch error message: {msg}"
+    );
 }
 
 #[test]
@@ -244,5 +250,14 @@ fn test_invalid_magic_rejected_by_assert() {
     bad[1] = 0xD0;
     let mut stream = MessageStream::new_datagram(&schema, SlicePuller::new(&bad));
     let err = stream.next_document().unwrap_err();
-    assert_eq!(err.kind, DFDLErrorKind::Parse);
+    assert_eq!(err.class(), ErrorClass::Parse(ParseKind::AssertionFailed));
+    let msg = err.message.as_str();
+    assert!(
+        msg.contains("Assertion failed for 'magic'"),
+        "missing field name in error message: {msg}"
+    );
+    assert!(
+        msg.contains("Invalid TcpFrame magic header (expected 0xDF01)"),
+        "missing custom assert message in error message: {msg}"
+    );
 }
